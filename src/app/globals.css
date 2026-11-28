@@ -1,0 +1,232 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  /* Typography (DESIGN.md §2) */
+  --font-sans: var(--font-plus-jakarta-sans), "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-plus-jakarta-sans), "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Appoteker Brand & Surface Tokens (DESIGN.md §1A) */
+  --color-brand-primary: var(--brand-primary);
+  --color-brand-hover: var(--brand-hover);
+  --color-bg-canvas: var(--bg-canvas);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-border-default: var(--border-default);
+  --color-text-primary: var(--text-primary);
+  --color-text-muted: var(--text-muted);
+
+  /* Clinical Risk Semantic Tokens (DESIGN.md §1B) */
+  --color-clinical-danger: var(--clinical-danger);
+  --color-clinical-danger-bg: var(--clinical-danger-bg);
+  --color-clinical-danger-border: var(--clinical-danger-border);
+  --color-clinical-danger-foreground: var(--clinical-danger-foreground);
+
+  --color-clinical-warning: var(--clinical-warning);
+  --color-clinical-warning-bg: var(--clinical-warning-bg);
+  --color-clinical-warning-border: var(--clinical-warning-border);
+  --color-clinical-warning-foreground: var(--clinical-warning-foreground);
+
+  --color-clinical-safe: var(--clinical-safe);
+  --color-clinical-safe-bg: var(--clinical-safe-bg);
+  --color-clinical-safe-border: var(--clinical-safe-border);
+  --color-clinical-safe-foreground: var(--clinical-safe-foreground);
+
+  --color-clinical-info: var(--clinical-info);
+  --color-clinical-info-bg: var(--clinical-info-bg);
+  --color-clinical-info-border: var(--clinical-info-border);
+  --color-clinical-info-foreground: var(--clinical-info-foreground);
+
+  /* shadcn/ui Semantic Mappings */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Radii (Flat clinical surfaces, rounded-xl cards per DESIGN.md §3) */
+  --radius-sm: calc(var(--radius) * 0.5);
+  --radius-md: calc(var(--radius) * 0.75);
+  --radius-lg: var(--radius);
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+}
+
+/* ============================================================================
+ * Light Mode Tokens (DESIGN.md §1)
+ * ========================================================================== */
+:root {
+  /* Brand & Surface */
+  --brand-primary: #0f766e;
+  --brand-hover: #0d9488;
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --border-default: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+
+  /* Clinical Risk Colors */
+  --clinical-danger: #dc2626;
+  --clinical-danger-bg: #fef2f2;
+  --clinical-danger-border: #fecaca;
+  --clinical-danger-foreground: #dc2626;
+
+  --clinical-warning: #d97706;
+  --clinical-warning-bg: #fffbeb;
+  --clinical-warning-border: #fde68a;
+  --clinical-warning-foreground: #d97706;
+
+  --clinical-safe: #16a34a;
+  --clinical-safe-bg: #f0fdf4;
+  --clinical-safe-border: #bbf7d0;
+  --clinical-safe-foreground: #16a34a;
+
+  --clinical-info: #2563eb;
+  --clinical-info-bg: #eff6ff;
+  --clinical-info-border: #bfdbfe;
+  --clinical-info-foreground: #2563eb;
+
+  /* shadcn/ui Mapped Tokens */
+  --background: var(--bg-canvas);
+  --foreground: var(--text-primary);
+  --card: var(--bg-surface);
+  --card-foreground: var(--text-primary);
+  --popover: var(--bg-surface);
+  --popover-foreground: var(--text-primary);
+  --primary: var(--brand-primary);
+  --primary-foreground: #ffffff;
+  --secondary: var(--bg-subtle);
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--bg-subtle);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--bg-subtle);
+  --accent-foreground: var(--text-primary);
+  --destructive: var(--clinical-danger);
+  --destructive-foreground: #ffffff;
+  --border: var(--border-default);
+  --input: var(--border-default);
+  --ring: var(--brand-primary);
+  --radius: 0.625rem;
+
+  --sidebar: var(--bg-surface);
+  --sidebar-foreground: var(--text-primary);
+  --sidebar-primary: var(--brand-primary);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: var(--bg-subtle);
+  --sidebar-accent-foreground: var(--text-primary);
+  --sidebar-border: var(--border-default);
+  --sidebar-ring: var(--brand-primary);
+}
+
+/* ============================================================================
+ * Dark Mode Tokens (DESIGN.md §1 — class-based via next-themes)
+ * ========================================================================== */
+.dark {
+  /* Brand & Surface */
+  --brand-primary: #14b8a6;
+  --brand-hover: #2dd4bf;
+  --bg-canvas: #0f172a;
+  --bg-surface: #1e293b;
+  --bg-subtle: #0f172a;
+  --border-default: #334155;
+  --text-primary: #f8fafc;
+  --text-muted: #94a3b8;
+
+  /* Clinical Risk Colors (accent locked to DESIGN.md, surface at 950/60) */
+  --clinical-danger: #dc2626;
+  --clinical-danger-bg: rgb(69 10 10 / 0.6);
+  --clinical-danger-border: rgb(220 38 38 / 0.45);
+  --clinical-danger-foreground: #fca5a5;
+
+  --clinical-warning: #d97706;
+  --clinical-warning-bg: rgb(69 26 3 / 0.6);
+  --clinical-warning-border: rgb(217 119 6 / 0.45);
+  --clinical-warning-foreground: #fcd34d;
+
+  --clinical-safe: #16a34a;
+  --clinical-safe-bg: rgb(5 46 22 / 0.6);
+  --clinical-safe-border: rgb(22 163 74 / 0.45);
+  --clinical-safe-foreground: #86efac;
+
+  --clinical-info: #2563eb;
+  --clinical-info-bg: rgb(23 37 84 / 0.6);
+  --clinical-info-border: rgb(37 99 235 / 0.45);
+  --clinical-info-foreground: #93c5fd;
+
+  /* shadcn/ui Mapped Tokens */
+  --background: var(--bg-canvas);
+  --foreground: var(--text-primary);
+  --card: var(--bg-surface);
+  --card-foreground: var(--text-primary);
+  --popover: var(--bg-surface);
+  --popover-foreground: var(--text-primary);
+  --primary: var(--brand-primary);
+  --primary-foreground: #0f172a;
+  --secondary: var(--bg-subtle);
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--bg-subtle);
+  --muted-foreground: var(--text-muted);
+  --accent: #334155;
+  --accent-foreground: var(--text-primary);
+  --destructive: var(--clinical-danger);
+  --destructive-foreground: #f8fafc;
+  --border: var(--border-default);
+  --input: var(--border-default);
+  --ring: var(--brand-primary);
+
+  --sidebar: var(--bg-surface);
+  --sidebar-foreground: var(--text-primary);
+  --sidebar-primary: var(--brand-primary);
+  --sidebar-primary-foreground: #0f172a;
+  --sidebar-accent: var(--bg-subtle);
+  --sidebar-accent-foreground: var(--text-primary);
+  --sidebar-border: var(--border-default);
+  --sidebar-ring: var(--brand-primary);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply font-sans;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Utility class untuk angka klinis, kekuatan sediaan, dosis, dan kode PCNE (DESIGN.md §2) */
+@utility clinical-numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
