@@ -1,0 +1,1122 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  FlaskConical,
+  Globe,
+  Loader2,
+  Package,
+  Pill,
+  ScanLine,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import {
+  ClinicalSafetyStrip,
+  DrugCombinationTabs,
+  CatalogSourceBadge,
+  SourceCitationList,
+  SuggestBrandEmptyState,
+  extractLactationLevel,
+  extractPregnancyCategory,
+  formatStrength,
+} from "@/components/clinical";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type {
+  ActiveIngredientRecord,
+  BrandDiscoveryResult,
+  DrugProductRecord,
+  GenericDiscoveryResult,
+} from "@/lib/services/drug-lazy-cache";
+import type {
+  BrandSearchItem,
+  DrugSearchResult,
+  GenericSearchItem,
+} from "@/lib/services/drug-search";
+
+type SearchMode = "brand" | "generic";
+
+interface DiscoveredBrandPayload {
+  product: DrugProductRecord;
+  ingredients: ActiveIngredientRecord[];
+}
+
+function SearchSkeletonGrid({ statusText }: { statusText: string }) {
+  return (
+    <div className="flex flex-col gap-3" aria-busy="true">
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground"
+      >
+        <Loader2
+          className="size-4 shrink-0 animate-spin text-brand-primary"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+        <span>{statusText}</span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 md:gap-4 xl:grid-cols-2">
+        {[0, 1, 2, 3].map((slot) => (
+          <div
+            key={slot}
+            aria-hidden="true"
+            className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 md:p-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="h-5 w-48 rounded-md bg-muted" />
+              <div className="h-5 w-28 rounded-full bg-muted" />
+            </div>
+            <div className="h-4 w-64 max-w-full rounded-md bg-muted" />
+            <div className="flex flex-wrap gap-2">
+              <div className="h-6 w-28 rounded-full bg-muted" />
+              <div className="h-6 w-32 rounded-full bg-muted" />
+              <div className="h-6 w-24 rounded-full bg-muted" />
+            </div>
+            <div className="mt-1 border-t border-border pt-3">
+              <div className="h-4 w-36 rounded-md bg-muted" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function BrandResultCard({ item }: { item: BrandSearchItem }) {
+  const isCombination = item.ingredients.length > 1;
+  const primaryIngredient = item.ingredients[0] ?? null;
+
+  const primaryStrength = primaryIngredient
+    ? formatStrength(
+        primaryIngredient.strength_value,
+        primaryIngredient.strength_unit,
+      )
+    : null;
+
+  return (
+    <article className="flex flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-colors hover:border-brand-primary/40 md:p-5">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-base font-semibold tracking-tight text-foreground">
+              {item.brand_name}
+            </h3>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {item.manufacturer ? (
+                <span className="inline-flex items-center gap-1">
+                  <Building2
+                    className="size-3.5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>{item.manufacturer}</span>
+                </span>
+              ) : null}
+              {item.packaging ? (
+                <span className="inline-flex items-center gap-1">
+                  <Package
+                    className="size-3.5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>{item.packaging}</span>
+                </span>
+              ) : null}
+              {item.nie_bpom ? (
+                <span className="font-mono tabular-nums">
+                  NIE: {item.nie_bpom}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <CatalogSourceBadge sourceType={item.source_type} />
+        </div>
+
+        <ClinicalSafetyStrip
+          compact
+          tgaCategory={
+            !isCombination ? primaryIngredient?.pregnancy_category : null
+          }
+          dosageForm={item.dosage_form}
+          strengthText={!isCombination ? primaryStrength : null}
+          verifiedLabel={
+            item.ingredients.some((ing) => ing.has_clinical_profile)
+              ? "Profil Klinis Tersedia"
+              : null
+          }
+        />
+
+        {isCombination ? (
+          <div className="rounded-lg border border-border bg-muted/40 p-3">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">
+              Komposisi Kombinasi (
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {item.ingredients.length}
+              </span>{" "}
+              zat aktif)
+            </p>
+            <DrugCombinationTabs
+              ingredients={item.ingredients.map((ing) => ({
+                id: ing.id,
+                slug: ing.slug,
+                innName: ing.inn_name,
+                usanName: ing.usan_name,
+                strengthValue: ing.strength_value,
+                strengthUnit: ing.strength_unit,
+              }))}
+              renderContent={(ing) => {
+                const matched = item.ingredients.find((x) => x.id === ing.id);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                    <ClinicalSafetyStrip
+                      compact
+                      tgaCategory={matched?.pregnancy_category}
+                      strengthValue={matched?.strength_value}
+                      strengthUnit={matched?.strength_unit}
+                    />
+                    <Link
+                      href={`/obat/generik/${ing.slug}`}
+                      className="inline-flex items-center gap-1 font-medium text-brand-primary hover:underline"
+                    >
+                      <span>Monografi {ing.innName}</span>
+                      <ArrowRight
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    </Link>
+                  </div>
+                );
+              }}
+            />
+          </div>
+        ) : primaryIngredient ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">Zat Aktif:</span>
+            <span className="font-medium text-foreground">
+              {primaryIngredient.inn_name}
+            </span>
+            {primaryStrength ? (
+              <span className="rounded border border-border bg-card px-1.5 py-0.5 font-mono font-medium tabular-nums text-foreground">
+                {primaryStrength}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex items-center justify-between border-t border-border pt-3">
+        <span className="text-xs text-muted-foreground">
+          Status: {item.registration_status}
+        </span>
+        <Link
+          href={`/obat/merek/${item.slug}`}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <span>Lihat Profil Merek</span>
+          <ArrowRight
+            className="size-4"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </Link>
+      </div>
+    </article>
+  );
+}
+
+function GenericResultCard({ item }: { item: GenericSearchItem }) {
+  const tgaCategory = extractPregnancyCategory(item.pregnancy_profile);
+  const lactationLevel = extractLactationLevel(item.lactation_profile);
+
+  return (
+    <article className="flex flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-colors hover:border-brand-primary/40 md:p-5">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-base font-semibold tracking-tight text-foreground">
+              {item.inn_name}
+            </h3>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+              {item.usan_name &&
+              item.usan_name.toLowerCase() !== item.inn_name.toLowerCase() ? (
+                <span>USAN: {item.usan_name}</span>
+              ) : null}
+              {item.drug_class ? <span>{item.drug_class}</span> : null}
+            </div>
+          </div>
+
+          {item.atc_code ? (
+            <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground">
+              ATC {item.atc_code}
+            </span>
+          ) : null}
+        </div>
+
+        <ClinicalSafetyStrip
+          tgaCategory={tgaCategory}
+          lactationLevel={lactationLevel}
+          needsReview={item.needs_review}
+          verifiedLabel={
+            item.clinical_synced_at ? "Referensi Klinis Tersimpan" : null
+          }
+          compact={!item.clinical_synced_at}
+        />
+
+        {item.matched_via === "synonym" ? (
+          <p className="text-xs text-muted-foreground">
+            Cocok melalui sinonim:{" "}
+            <span className="font-medium text-foreground">
+              {item.matched_term}
+            </span>
+          </p>
+        ) : null}
+      </div>
+
+      <div className="flex items-center justify-between border-t border-border pt-3">
+        <span className="text-xs text-muted-foreground">
+          {item.rxcui ? (
+            <>
+              RxCUI{" "}
+              <span className="font-mono tabular-nums text-foreground">
+                {item.rxcui}
+              </span>
+            </>
+          ) : (
+            "Monografi zat aktif generik"
+          )}
+        </span>
+        <Link
+          href={`/obat/generik/${item.slug}`}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <span>Buka Monografi</span>
+          <ArrowRight
+            className="size-4"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </Link>
+      </div>
+    </article>
+  );
+}
+
+function DiscoveredGenericCard({
+  ingredient,
+}: {
+  ingredient: ActiveIngredientRecord;
+}) {
+  const tgaCategory = extractPregnancyCategory(ingredient.pregnancy_profile);
+  const lactationLevel = extractLactationLevel(ingredient.lactation_profile);
+
+  return (
+    <article className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-semibold tracking-tight text-foreground">
+            {ingredient.inn_name}
+          </h3>
+          {ingredient.drug_class ? (
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              {ingredient.drug_class}
+            </p>
+          ) : null}
+        </div>
+        {ingredient.rxcui ? (
+          <span className="rounded-md border border-border bg-muted px-2 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
+            RxCUI {ingredient.rxcui}
+          </span>
+        ) : null}
+      </div>
+
+      <ClinicalSafetyStrip
+        tgaCategory={tgaCategory}
+        lactationLevel={lactationLevel}
+        needsReview={ingredient.needs_review}
+        verifiedSources={ingredient.source_citations.map((c) => c.source)}
+      />
+
+      {ingredient.indications ? (
+        <div className="flex flex-col gap-1">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Indikasi Klinis
+          </h4>
+          <p className="max-w-[68ch] text-sm leading-relaxed text-foreground">
+            {ingredient.indications}
+          </p>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+        <SourceCitationList citations={ingredient.source_citations} />
+        <Link
+          href={`/obat/generik/${ingredient.slug}`}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <span>Buka Monografi Lengkap</span>
+          <ArrowRight
+            className="size-4"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </Link>
+      </div>
+    </article>
+  );
+}
+
+function DiscoveredBrandCard({ data }: { data: DiscoveredBrandPayload }) {
+  const { product, ingredients } = data;
+  const firstIngredient = ingredients[0] ?? null;
+
+  return (
+    <article className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-semibold tracking-tight text-foreground">
+            {product.brand_name}
+          </h3>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {product.manufacturer ? <span>{product.manufacturer}</span> : null}
+            {product.dosage_form ? <span>{product.dosage_form}</span> : null}
+          </div>
+        </div>
+        <CatalogSourceBadge sourceType={product.source_type} />
+      </div>
+
+      {ingredients.length > 1 ? (
+        <DrugCombinationTabs
+          ingredients={ingredients.map((ing) => ({
+            id: ing.id,
+            slug: ing.slug,
+            innName: ing.inn_name,
+            usanName: ing.usan_name,
+          }))}
+          renderContent={(ing) => {
+            const full = ingredients.find((x) => x.id === ing.id);
+            if (!full) return null;
+            return (
+              <div className="flex flex-col gap-3">
+                <ClinicalSafetyStrip
+                  tgaCategory={extractPregnancyCategory(full.pregnancy_profile)}
+                  lactationLevel={extractLactationLevel(full.lactation_profile)}
+                  dosageForm={product.dosage_form}
+                  needsReview={full.needs_review}
+                  verifiedSources={full.source_citations.map((c) => c.source)}
+                />
+                {full.indications ? (
+                  <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+                    {full.indications}
+                  </p>
+                ) : null}
+                <SourceCitationList citations={full.source_citations} />
+              </div>
+            );
+          }}
+        />
+      ) : firstIngredient ? (
+        <div className="flex flex-col gap-3">
+          <ClinicalSafetyStrip
+            tgaCategory={extractPregnancyCategory(
+              firstIngredient.pregnancy_profile,
+            )}
+            lactationLevel={extractLactationLevel(
+              firstIngredient.lactation_profile,
+            )}
+            dosageForm={product.dosage_form}
+            needsReview={firstIngredient.needs_review}
+            verifiedSources={firstIngredient.source_citations.map(
+              (c) => c.source,
+            )}
+          />
+          {firstIngredient.indications ? (
+            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+              {firstIngredient.indications}
+            </p>
+          ) : null}
+          <SourceCitationList citations={firstIngredient.source_citations} />
+        </div>
+      ) : null}
+
+      <div className="flex justify-end border-t border-border pt-3">
+        <Link
+          href={`/obat/merek/${product.slug}`}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <span>Lihat Profil Merek</span>
+          <ArrowRight
+            className="size-4"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </Link>
+      </div>
+    </article>
+  );
+}
+
+export function DrugSearchWorkspace() {
+  const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const inputId = React.useId();
+
+  const [mode, setMode] = React.useState<SearchMode>("brand");
+  const [query, setQuery] = React.useState("");
+  const [lastSearchedQuery, setLastSearchedQuery] = React.useState("");
+  const [validationMessage, setValidationMessage] = React.useState<
+    string | null
+  >(null);
+
+  const [isSearching, setIsSearching] = React.useState(false);
+  const [loadingStageText, setLoadingStageText] = React.useState(
+    "Mencari di katalog obat...",
+  );
+  const [searchResult, setSearchResult] =
+    React.useState<DrugSearchResult | null>(null);
+  const [discoveredGeneric, setDiscoveredGeneric] =
+    React.useState<ActiveIngredientRecord | null>(null);
+  const [discoveredBrand, setDiscoveredBrand] =
+    React.useState<DiscoveredBrandPayload | null>(null);
+  const [showSuggestBrand, setShowSuggestBrand] = React.useState(false);
+  const [genericNotFoundMessage, setGenericNotFoundMessage] = React.useState<
+    string | null
+  >(null);
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  function resetResults() {
+    setSearchResult(null);
+    setDiscoveredGeneric(null);
+    setDiscoveredBrand(null);
+    setShowSuggestBrand(false);
+    setGenericNotFoundMessage(null);
+    setErrorMessage(null);
+  }
+
+  function handleModeChange(nextMode: string) {
+    if (nextMode !== "brand" && nextMode !== "generic") return;
+    setMode(nextMode);
+    setValidationMessage(null);
+    resetResults();
+  }
+
+  async function executeSearch(targetMode: SearchMode, rawTerm: string) {
+    const cleaned = rawTerm.trim();
+    if (cleaned.length < 2) {
+      setValidationMessage("Masukkan minimal 2 karakter nama obat.");
+      searchInputRef.current?.focus();
+      return;
+    }
+
+    setValidationMessage(null);
+    resetResults();
+    setLastSearchedQuery(cleaned);
+    setIsSearching(true);
+    setLoadingStageText("Mencari di katalog obat...");
+
+    try {
+      const response = await fetch(
+        `/api/drugs/search?mode=${encodeURIComponent(targetMode)}&q=${encodeURIComponent(cleaned)}`,
+      );
+
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setErrorMessage(
+          errPayload.error ??
+            "Pencarian katalog sedang mengalami kendala. Silakan coba kembali sebentar lagi.",
+        );
+        return;
+      }
+
+      const data = (await response.json()) as DrugSearchResult;
+
+      if (data.items.length > 0) {
+        setSearchResult(data);
+        return;
+      }
+
+      // Tidak ditemukan di katalog lokal
+      if (targetMode === "brand") {
+        setLoadingStageText(
+          "Memeriksa referensi openFDA untuk merek global...",
+        );
+        const discoverResponse = await fetch(
+          `/api/drugs/discover?mode=brand&q=${encodeURIComponent(cleaned)}`,
+        );
+
+        if (discoverResponse.ok) {
+          const discoverData =
+            (await discoverResponse.json()) as BrandDiscoveryResult;
+          if (discoverData.found) {
+            setDiscoveredBrand({
+              product: discoverData.product,
+              ingredients: discoverData.ingredients,
+            });
+            return;
+          }
+          setShowSuggestBrand(true);
+          return;
+        }
+
+        // Bila rate-limited atau layanan eksternal tidak tersedia, tetap tampilkan empty state usulan merek lokal
+        setShowSuggestBrand(true);
+        return;
+      }
+
+      // Mode generik kosong -> izinkan pengguna memicu pencarian referensi internasional (openFDA & LactMed)
+      setSearchResult(data);
+    } catch {
+      setErrorMessage(
+        "Koneksi terputus saat mencari data obat. Periksa jaringan lalu coba kembali.",
+      );
+    } finally {
+      setIsSearching(false);
+    }
+  }
+
+  async function handleGenericReferenceLookup() {
+    const cleaned = lastSearchedQuery.trim();
+    if (cleaned.length < 2) return;
+
+    setIsSearching(true);
+    setErrorMessage(null);
+    setGenericNotFoundMessage(null);
+    setLoadingStageText("Memeriksa referensi openFDA & LactMed...");
+
+    try {
+      const response = await fetch(
+        `/api/drugs/discover?mode=generic&q=${encodeURIComponent(cleaned)}`,
+      );
+
+      const data = (await response.json().catch(() => ({}))) as
+        | GenericDiscoveryResult
+        | { error?: string };
+
+      if (response.ok && "found" in data && data.found) {
+        setDiscoveredGeneric(data.ingredient);
+        setSearchResult(null);
+        return;
+      }
+
+      if (response.status === 404) {
+        setGenericNotFoundMessage(
+          `Zat aktif "${cleaned}" tidak ditemukan pada referensi klinis resmi openFDA maupun RxNorm. Periksa kembali ejaan nama generik obat.`,
+        );
+        setSearchResult(null);
+        return;
+      }
+
+      setErrorMessage(
+        "error" in data && data.error
+          ? data.error
+          : "Gagal mengambil profil klinis dari referensi internasional. Silakan coba kembali.",
+      );
+    } catch {
+      setErrorMessage(
+        "Koneksi terputus saat menghubungi referensi klinis internasional.",
+      );
+    } finally {
+      setIsSearching(false);
+    }
+  }
+
+  function handleFormSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void executeSearch(mode, query);
+  }
+
+  function handleSwitchToGeneric(suggestedTerm?: string) {
+    setMode("generic");
+    resetResults();
+    setValidationMessage(null);
+    if (suggestedTerm && suggestedTerm.trim().length > 0) {
+      setQuery(suggestedTerm.trim());
+    }
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  }
+
+  function focusSearchInMode(targetMode: SearchMode) {
+    setMode(targetMode);
+    setValidationMessage(null);
+    resetResults();
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  }
+
+  const isGenericEmptyPromptVisible =
+    !isSearching &&
+    searchResult !== null &&
+    searchResult.mode === "generic" &&
+    searchResult.items.length === 0 &&
+    !discoveredGeneric &&
+    !genericNotFoundMessage;
+
+  // Pastikan maksimal 1 tombol Primary (--brand-primary) per viewport (DESIGN.md §6.5)
+  const hasSecondaryPanelPrimaryAction =
+    (showSuggestBrand || isGenericEmptyPromptVisible) &&
+    query.trim().toLowerCase() === lastSearchedQuery.trim().toLowerCase();
+
+  const isIdleState =
+    !isSearching &&
+    !searchResult &&
+    !discoveredGeneric &&
+    !discoveredBrand &&
+    !showSuggestBrand &&
+    !genericNotFoundMessage &&
+    !errorMessage;
+
+  return (
+    <div className="flex w-full flex-1 flex-col gap-6">
+      {/* Header Ringkas & Kotak Pencarian langsung Above the Fold */}
+      <section aria-labelledby="pusat-obat-heading" className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <h1
+            id="pusat-obat-heading"
+            className="text-balance text-2xl font-semibold tracking-tight text-foreground md:text-3xl"
+          >
+            Pusat Informasi Obat
+          </h1>
+          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-muted-foreground md:text-[15px]">
+            Cari merek lokal, cek keamanan kehamilan dan menyusui, serta tinjau
+            monografi dosis klinis dalam satu ruang kerja.
+          </p>
+        </div>
+
+        {/* Kartu Pencarian Full-Width */}
+        <div className="w-full rounded-xl border border-border bg-card p-4 md:p-5">
+          <div className="flex flex-col gap-3.5">
+            {/* Segmented Control Mode Merek | Mode Generik */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <Tabs
+                value={mode}
+                onValueChange={handleModeChange}
+                className="w-full sm:w-auto"
+              >
+                <TabsList
+                  aria-label="Mode pencarian obat"
+                  className="grid h-10 w-full grid-cols-2 rounded-lg border border-border bg-muted p-1 sm:w-[290px]"
+                >
+                  <TabsTrigger
+                    value="brand"
+                    className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
+                  >
+                    <Pill
+                      className="size-4 shrink-0"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>Mode Merek</span>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="generic"
+                    className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
+                  >
+                    <FlaskConical
+                      className="size-4 shrink-0"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>Mode Generik</span>
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+
+              <p className="text-xs text-muted-foreground">
+                {mode === "brand"
+                  ? "Katalog merek dagang Indonesia dan referensi global"
+                  : "Profil zat aktif klinis, dosis, kehamilan TGA, dan LactMed"}
+              </p>
+            </div>
+
+            {/* Form Pencarian */}
+            <form
+              role="search"
+              onSubmit={handleFormSubmit}
+              className="flex flex-col gap-2.5 sm:flex-row"
+              noValidate
+            >
+              <div className="relative flex-1">
+                <label htmlFor={inputId} className="sr-only">
+                  {mode === "brand"
+                    ? "Cari nama merek obat"
+                    : "Cari nama zat aktif generik"}
+                </label>
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <Input
+                  ref={searchInputRef}
+                  id={inputId}
+                  name="q"
+                  type="search"
+                  autoComplete="off"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    if (validationMessage) setValidationMessage(null);
+                  }}
+                  placeholder={
+                    mode === "brand"
+                      ? "Ketik nama merek dagang lokal atau global..."
+                      : "Ketik nama zat aktif generik atau sinonimnya..."
+                  }
+                  aria-invalid={Boolean(validationMessage)}
+                  aria-describedby={
+                    validationMessage ? `${inputId}-error` : `${inputId}-hint`
+                  }
+                  className="h-11 bg-background pr-10 pl-10"
+                />
+                {query.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery("");
+                      setValidationMessage(null);
+                      resetResults();
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="Hapus kata kunci pencarian"
+                    className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <X className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+
+              <Button
+                type="submit"
+                variant={
+                  hasSecondaryPanelPrimaryAction ? "outline" : "default"
+                }
+                disabled={isSearching}
+                className="h-11 gap-2 px-5 sm:w-auto"
+              >
+                <Search
+                  className="size-4"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Cari Obat</span>
+              </Button>
+            </form>
+
+            {validationMessage ? (
+              <p
+                id={`${inputId}-error`}
+                role="alert"
+                className="text-xs font-medium text-clinical-danger-foreground"
+              >
+                {validationMessage}
+              </p>
+            ) : (
+              <p
+                id={`${inputId}-hint`}
+                className="text-xs leading-relaxed text-muted-foreground"
+              >
+                {mode === "brand"
+                  ? "Menampilkan komposisi zat aktif, kekuatan sediaan, pabrik, dan pemisahan tab otomatis untuk obat kombinasi."
+                  : "Mendukung perbedaan ejaan internasional dan sinonim klinis (misalnya Parasetamol, Acetaminophen, atau PCT)."}
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Area Hasil / Status Pencarian */}
+      {isSearching ? (
+        <SearchSkeletonGrid statusText={loadingStageText} />
+      ) : null}
+
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-clinical-danger-border bg-clinical-danger-bg px-4 py-3 text-sm text-clinical-danger-foreground"
+        >
+          <ShieldAlert
+            className="mt-0.5 size-4 shrink-0"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <span>{errorMessage}</span>
+        </div>
+      ) : null}
+
+      {/* Hasil Katalog Mode Merek */}
+      {!isSearching &&
+      searchResult &&
+      searchResult.mode === "brand" &&
+      searchResult.items.length > 0 ? (
+        <section aria-label="Hasil pencarian merek obat" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              Hasil Mode Merek
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Menampilkan{" "}
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {searchResult.total}
+              </span>{" "}
+              produk untuk &ldquo;{searchResult.query}&rdquo;
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:gap-4 xl:grid-cols-2">
+            {searchResult.items.map((item) => (
+              <BrandResultCard key={item.id} item={item} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Hasil Katalog Mode Generik */}
+      {!isSearching &&
+      searchResult &&
+      searchResult.mode === "generic" &&
+      searchResult.items.length > 0 ? (
+        <section
+          aria-label="Hasil pencarian zat aktif generik"
+          className="flex flex-col gap-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              Hasil Mode Generik
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Menampilkan{" "}
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {searchResult.total}
+              </span>{" "}
+              zat aktif untuk &ldquo;{searchResult.query}&rdquo;
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:gap-4 xl:grid-cols-2">
+            {searchResult.items.map((item) => (
+              <GenericResultCard key={item.id} item={item} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Hasil Pencarian Merek Global dari openFDA */}
+      {!isSearching && discoveredBrand ? (
+        <section
+          aria-label="Hasil merek dari referensi global"
+          className="flex flex-col gap-3"
+        >
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+            Ditemukan pada Referensi Global
+          </h2>
+          <DiscoveredBrandCard data={discoveredBrand} />
+        </section>
+      ) : null}
+
+      {/* Hasil Pencarian Generik dari Referensi Internasional */}
+      {!isSearching && discoveredGeneric ? (
+        <section
+          aria-label="Hasil monografi dari referensi internasional"
+          className="flex flex-col gap-3"
+        >
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+            Profil Klinis Referensi Internasional
+          </h2>
+          <DiscoveredGenericCard ingredient={discoveredGeneric} />
+        </section>
+      ) : null}
+
+      {/* Empty State Mode Merek: Pindah ke Mode Generik + Usulkan Merek Lokal */}
+      {!isSearching && showSuggestBrand ? (
+        <SuggestBrandEmptyState
+          key={lastSearchedQuery}
+          initialBrandName={lastSearchedQuery}
+          onSwitchToGeneric={handleSwitchToGeneric}
+        />
+      ) : null}
+
+      {/* Empty State Mode Generik: Tawarkan Pencarian Referensi Internasional */}
+      {isGenericEmptyPromptVisible ? (
+        <section
+          aria-label="Zat aktif belum tersimpan di katalog lokal"
+          className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+              <Globe className="size-5" strokeWidth={1.75} aria-hidden="true" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <h2 className="text-base font-semibold tracking-tight text-foreground">
+                &ldquo;{lastSearchedQuery}&rdquo; belum ada di katalog lokal
+              </h2>
+              <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+                Anda dapat menarik profil klinis terbaru langsung dari referensi
+                resmi openFDA dan NCBI LactMed untuk zat aktif ini.
+              </p>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            onClick={() => void handleGenericReferenceLookup()}
+            className="h-10 shrink-0 gap-2 px-4"
+          >
+            <Globe className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            <span>Cari di Referensi Internasional</span>
+          </Button>
+        </section>
+      ) : null}
+
+      {/* Pesan Zat Aktif Tidak Valid / Tidak Ditemukan di Referensi Resmi */}
+      {!isSearching && genericNotFoundMessage ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-3 rounded-xl border border-clinical-warning-border bg-clinical-warning-bg px-4 py-3.5 text-sm text-clinical-warning-foreground"
+        >
+          <AlertTriangle
+            className="mt-0.5 size-4 shrink-0"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <p className="max-w-[68ch] leading-relaxed">
+            {genericNotFoundMessage}
+          </p>
+        </div>
+      ) : null}
+
+      {/* Panduan Ruang Kerja Awal (Tampil saat belum ada kueri — tanpa data obat palsu) */}
+      {isIdleState ? (
+        <section
+          aria-label="Panduan cepat ruang kerja klinis"
+          className="grid grid-cols-1 gap-3 md:grid-cols-3 md:gap-4"
+        >
+          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 md:p-5">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2 text-foreground">
+                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                  <Pill
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </span>
+                <h2 className="text-sm font-semibold tracking-tight">
+                  Katalog Merek &amp; Kombinasi
+                </h2>
+              </div>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Telusuri merek dagang lokal maupun global untuk memindai zat
+                aktif penyusun, kekuatan sediaan, serta label asal katalog.
+              </p>
+            </div>
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => focusSearchInMode("brand")}
+                className="h-9 gap-1.5 px-3 text-xs"
+              >
+                <span>Mulai di Mode Merek</span>
+                <ArrowRight
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 md:p-5">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2 text-foreground">
+                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                  <ShieldCheck
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </span>
+                <h2 className="text-sm font-semibold tracking-tight">
+                  Kehamilan TGA &amp; Menyusui LactMed
+                </h2>
+              </div>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Bandingkan profil keamanan ibu hamil, laktasi, penyesuaian
+                ginjal atau hati, serta sitasi rujukan pada setiap zat aktif.
+              </p>
+            </div>
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => focusSearchInMode("generic")}
+                className="h-9 gap-1.5 px-3 text-xs"
+              >
+                <span>Mulai di Mode Generik</span>
+                <ArrowRight
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 md:p-5">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2 text-foreground">
+                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                  <ScanLine
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </span>
+                <h2 className="text-sm font-semibold tracking-tight">
+                  Skrining Interaksi Resep
+                </h2>
+              </div>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Unggah foto resep untuk mendeteksi duplikasi zat aktif serta
+                interaksi mayor, moderat, dan minor sebelum penyerahan obat.
+              </p>
+            </div>
+            <div>
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-9 gap-1.5 px-3 text-xs"
+              >
+                <Link href="/scan-resep">
+                  <span>Buka Scan Resep</span>
+                  <ArrowRight
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </Link>
+              </Button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}

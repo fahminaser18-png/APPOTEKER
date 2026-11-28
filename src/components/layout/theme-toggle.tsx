@@ -3,12 +3,49 @@
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
-export function ThemeToggle() {
+interface ThemeToggleProps {
+  showLabel?: boolean;
+  className?: string;
+}
+
+export function ThemeToggle({
+  showLabel = false,
+  className,
+}: ThemeToggleProps) {
   const { resolvedTheme, setTheme } = useTheme();
 
   function handleToggle() {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
+  }
+
+  if (showLabel) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        onClick={handleToggle}
+        aria-label="Ganti tema terang atau gelap"
+        className={cn(
+          "h-9 w-full justify-start gap-2.5 px-3 text-xs font-medium text-foreground",
+          className,
+        )}
+      >
+        <Moon
+          className="size-4 shrink-0 text-muted-foreground dark:hidden"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+        <Sun
+          className="hidden size-4 shrink-0 text-muted-foreground dark:block"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+        <span className="truncate dark:hidden">Mode Gelap</span>
+        <span className="hidden truncate dark:inline">Mode Terang</span>
+      </Button>
+    );
   }
 
   return (
@@ -19,6 +56,7 @@ export function ThemeToggle() {
       onClick={handleToggle}
       aria-label="Ganti tema terang atau gelap"
       title="Ganti tema terang atau gelap"
+      className={cn("size-9 shrink-0", className)}
     >
       <Moon
         className="size-4 dark:hidden"
