@@ -80,12 +80,15 @@ export const MOBILE_BOTTOM_NAV_ITEMS: MobileNavItem[] = [
   DESKTOP_NAV_ITEMS[5], // Berita (Farmagazine)
 ];
 
-export type AccountTier = "guest" | "tester" | "byok" | "pro";
+export type AccountTier = "guest" | "tester" | "byok" | "pro" | "admin";
 
 export interface AccountStatusInfo {
   tier: AccountTier;
+  fullName?: string | null;
+  email?: string | null;
   testerCreditsUsed?: number;
   testerCreditsLimit?: number;
+  hasByokKey?: boolean;
   proExpiresAt?: string | null;
 }
 

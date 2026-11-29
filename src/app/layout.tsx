@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { AccountProvider } from "@/components/providers/account-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { getSiteUrl } from "@/lib/seo/site-url";
 import { cn } from "@/lib/utils";
@@ -47,7 +48,7 @@ export default function RootLayout({
           enableSystem
           disableTransitionOnChange
         >
-          {children}
+          <AccountProvider>{children}</AccountProvider>
         </ThemeProvider>
       </body>
     </html>

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowLeft, Lock, ShieldAlert } from "lucide-react";
+import { ArrowLeft, Lock, LogIn, ShieldAlert } from "lucide-react";
 import {
   AdminDrugModerationWorkspace,
   type QueueStatusCounts,
@@ -90,16 +90,63 @@ function AdminAccessGateCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 border-t border-border pt-4">
-          <Button asChild className="h-10 gap-2 px-4">
-            <Link href="/">
-              <ArrowLeft
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Kembali ke Pusat Informasi Obat</span>
-            </Link>
-          </Button>
+          {mode === "unauthenticated" ? (
+            <>
+              <Button asChild className="h-11 gap-2 px-4 sm:h-10">
+                <Link href="/login?next=/admin/drugs">
+                  <LogIn
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Masuk sebagai Admin</span>
+                </Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                className="h-11 gap-2 px-4 sm:h-10"
+              >
+                <Link href="/">
+                  <ArrowLeft
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Kembali ke Pusat Informasi Obat</span>
+                </Link>
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button asChild className="h-11 gap-2 px-4 sm:h-10">
+                <Link href="/">
+                  <ArrowLeft
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Kembali ke Pusat Informasi Obat</span>
+                </Link>
+              </Button>
+              {isForbidden ? (
+                <Button
+                  asChild
+                  variant="outline"
+                  className="h-11 gap-2 px-4 sm:h-10"
+                >
+                  <Link href="/login?next=/admin/drugs">
+                    <LogIn
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>Ganti ke Akun Admin</span>
+                  </Link>
+                </Button>
+              ) : null}
+            </>
+          )}
         </div>
       </section>
     </AppShell>

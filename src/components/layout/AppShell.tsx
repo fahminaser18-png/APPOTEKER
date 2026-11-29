@@ -2,6 +2,7 @@ import * as React from "react";
 import Link from "next/link";
 import { Stethoscope } from "lucide-react";
 import { DesktopSidebar } from "@/components/layout/DesktopSidebar";
+import { MobileAccountMenu } from "@/components/layout/MobileAccountMenu";
 import { MobileBottomNav } from "@/components/layout/MobileBottomNav";
 import type { AccountStatusInfo } from "@/components/layout/navigation";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
@@ -50,7 +51,10 @@ export function AppShell({
             </span>
           </Link>
 
-          <ThemeToggle />
+          <div className="flex items-center gap-2">
+            <MobileAccountMenu />
+            <ThemeToggle />
+          </div>
         </header>
 
         {/* Optional full-width desktop context bar */}

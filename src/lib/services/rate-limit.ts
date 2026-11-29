@@ -96,6 +96,7 @@ export function extractClientIp(headers: Headers): string {
 const globalForRateLimit = globalThis as unknown as {
   __appotekerDiscoverLimiter?: RateLimiter;
   __appotekerBrandRequestLimiter?: RateLimiter;
+  __appotekerByokVerifyLimiter?: RateLimiter;
 };
 
 /**
@@ -116,5 +117,15 @@ export const brandRequestRateLimiter: RateLimiter =
   globalForRateLimit.__appotekerBrandRequestLimiter ??
   (globalForRateLimit.__appotekerBrandRequestLimiter = createInMemoryRateLimiter({
     maxRequests: 5,
+    windowMs: 60_000,
+  }));
+
+/**
+ * Langkah 8: Rate limit live BYOK Gemini API key verification per IP.
+ */
+export const byokVerifyRateLimiter: RateLimiter =
+  globalForRateLimit.__appotekerByokVerifyLimiter ??
+  (globalForRateLimit.__appotekerByokVerifyLimiter = createInMemoryRateLimiter({
+    maxRequests: 10,
     windowMs: 60_000,
   }));
