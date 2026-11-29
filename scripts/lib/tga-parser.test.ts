@@ -98,5 +98,19 @@ describe("tga-parser", () => {
     expect(bySlug.get("pseudoephedrine")?.pregnancyProfile.category).toBe("B2");
     expect(bySlug.get("aciclovir")?.pregnancyProfile.category).toBe("B3");
     expect(bySlug.get("haemophilus-influenzae-type-b-conjugate-vaccine")?.pregnancyProfile.category).toBe("B2");
+    expect(bySlug.get("carbazochrome-sodium-sulfonate")).toBeUndefined();
+  });
+
+  it("skips rows with blank TGA category and never defaults to B2", () => {
+    const csv = [
+      "Name,Category,Safety statement,Classification 1,Classification 2,Classification 3",
+      "carbazochrome,,,Cardiovascular System,,",
+      "paracetamol,A,,Central Nervous System,,",
+    ].join("\n");
+
+    const parsed = parseTgaPregnancyCsv(csv);
+    expect(parsed.ingredients).toHaveLength(1);
+    expect(parsed.ingredients[0]?.slug).toBe("paracetamol");
+    expect(parsed.ingredients[0]?.pregnancyProfile.category).toBe("A");
   });
 });

@@ -1,16 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CLINICAL_REFRESH_TTL_DAYS,
+  buildLactationProfile,
+  classifyOpenFdaLactationStatus,
   discoverBrandDrug,
   discoverGenericDrug,
+  extractFdaLactationProfile,
+  extractFdaPregnancyProfile,
+  extractLactMedSummaryFromHtml,
   isClinicalSyncStale,
+  isOtcConsumerBoilerplate,
+  parseLactMedSummaryFromPubChemView,
   parseLactMedXmlSummary,
   resolveGeminiApiKey,
   runWithGeminiModelFallback,
+  scoreOpenFdaLabelRichness,
+  selectBestOpenFdaResult,
   type ActiveIngredientRecord,
   type DrugLazyCacheDeps,
   type DrugProductRecord,
   type OpenFdaLabelData,
+  type RawOpenFdaResult,
 } from "./drug-lazy-cache";
 
 function makeIngredient(
@@ -381,10 +391,197 @@ describe("discoverGenericDrug", () => {
         expect.objectContaining({
           source: "TGA Australia",
           category: "A",
+          safety_statement: "Drugs which have been taken by a large number of pregnant women.",
           openfda_summary: "Data klinis tidak menunjukkan peningkatan risiko cacat lahir.",
+          fda: expect.objectContaining({
+            format: "pllr",
+            category: null,
+            risk_summary_id: "Data klinis tidak menunjukkan peningkatan risiko cacat lahir.",
+          }),
         }),
       );
     }
+  });
+
+  it("extracts legacy FDA letter deterministically while preserving existing TGA profile", async () => {
+    const existingTgaRow = makeIngredient({
+      id: "ing-tga-legacy",
+      slug: "ciprofloxacin",
+      inn_name: "Ciprofloxacin",
+      usan_name: "Ciprofloxacin",
+      clinical_synced_at: null,
+      pregnancy_profile: {
+        source: "TGA Australia",
+        category: "B3",
+        safety_statement: "Fluoroquinolones cause arthropathy in juvenile animals.",
+        classifications: ["Antimicrobials"],
+        entries: [{ tga_name: "ciprofloxacin", category: "B3", safety_statement: null }],
+      },
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(existingTgaRow),
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "2551",
+        canonicalName: "Ciprofloxacin",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          genericNames: ["CIPROFLOXACIN"],
+          substanceNames: ["CIPROFLOXACIN"],
+          pregnancy: "Teratogenic Effects. Pregnancy Category C: There are no adequate studies in pregnant women.",
+        }),
+      ),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Antibiotik Fluorokuinolon",
+        indications: "Infeksi bakteri rentan.",
+        adult_dosing: "500 mg tiap 12 jam.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Sesuaikan bila CrCl < 50 mL/menit.",
+        adverse_effects: { common: ["Mual"], serious: ["Tendinitis"], summary: "Umumnya ringan." },
+        lactation_profile: { safety_level: "Waspada", summary: "Gunakan hati-hati.", infant_monitoring: null },
+        pregnancy_summary_openfda: "Belum ada studi terkontrol memadai pada wanita hamil.",
+      }),
+    });
+
+    const result = await discoverGenericDrug("Ciprofloxacin", deps);
+
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.ingredient.pregnancy_profile).toEqual(
+        expect.objectContaining({
+          source: "TGA Australia",
+          category: "B3",
+          safety_statement: "Fluoroquinolones cause arthropathy in juvenile animals.",
+          entries: [{ tga_name: "ciprofloxacin", category: "B3", safety_statement: null }],
+          fda: expect.objectContaining({
+            format: "legacy_letter",
+            category: "C",
+            risk_summary_id: "Belum ada studi terkontrol memadai pada wanita hamil.",
+          }),
+        }),
+      );
+    }
+  });
+
+  it("never falls back to TGA category B2 when enriching an ingredient without official TGA data", async () => {
+    const existingWithoutTga = makeIngredient({
+      id: "ing-no-tga-1",
+      slug: "carbazochrome-sodium-sulfonate",
+      inn_name: "Carbazochrome sodium sulfonate",
+      usan_name: null,
+      rxcui: null,
+      clinical_synced_at: null,
+      pregnancy_profile: null,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(existingWithoutTga),
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "999999",
+        canonicalName: "Carbazochrome sodium sulfonate",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          genericNames: ["CARBAZOCHROME SODIUM SULFONATE"],
+          substanceNames: ["CARBAZOCHROME SODIUM SULFONATE"],
+          pregnancy: "No adequate and well-controlled studies in pregnant women.",
+        }),
+      ),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Hemostatik",
+        indications: "Terapi perdarahan kapiler.",
+        adult_dosing: "30-90 mg per hari.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+        adverse_effects: { common: [], serious: [], summary: "Reaksi ringan." },
+        lactation_profile: { safety_level: "Data Terbatas", summary: "Informasi tidak tersedia pada referensi", infant_monitoring: null },
+        pregnancy_summary_openfda: "Belum ada studi terkontrol memadai pada wanita hamil.",
+      }),
+    });
+
+    const result = await discoverGenericDrug("Carbazochrome sodium sulfonate", deps);
+
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.ingredient.pregnancy_profile).toEqual({
+        source: "openFDA",
+        category: null,
+        safety_statement: "Belum ada studi terkontrol memadai pada wanita hamil.",
+        fda: {
+          format: "pllr",
+          category: null,
+          risk_summary_id: "Belum ada studi terkontrol memadai pada wanita hamil.",
+          raw_text: "No adequate and well-controlled studies in pregnant women.",
+          source_url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=set-id-123",
+        },
+      });
+    }
+  });
+});
+
+describe("extractFdaPregnancyProfile", () => {
+  it('extracts explicit legacy FDA letter when "Pregnancy Category C" is present', () => {
+    const result = extractFdaPregnancyProfile({
+      pregnancy:
+        "PREGNANCY: Teratogenic Effects: Pregnancy Category C. Animal reproduction studies have shown an adverse effect on the fetus.",
+    });
+
+    expect(result).toEqual({
+      format: "legacy_letter",
+      category: "C",
+      raw_text:
+        "PREGNANCY: Teratogenic Effects: Pregnancy Category C. Animal reproduction studies have shown an adverse effect on the fetus.",
+    });
+  });
+
+  it("checks teratogenic_effects and pregnancy_or_breast_feeding fields as well", () => {
+    const fromTeratogenic = extractFdaPregnancyProfile({
+      pregnancy: "",
+      teratogenic_effects: ["Teratogenic Effects: Category B — No evidence of harm to the fetus."],
+    });
+    expect(fromTeratogenic.format).toBe("legacy_letter");
+    expect(fromTeratogenic.category).toBe("B");
+
+    const fromPregOrBf = extractFdaPregnancyProfile({
+      pregnancy: "",
+      pregnancy_or_breast_feeding: ["Contraindicated in pregnancy. Pregnancy Category X."],
+    });
+    expect(fromPregOrBf.format).toBe("legacy_letter");
+    expect(fromPregOrBf.category).toBe("X");
+  });
+
+  it("classifies modern post-2015 PLLR narratives without letter as pllr and never guesses a letter", () => {
+    const result = extractFdaPregnancyProfile({
+      pregnancy:
+        "8.1 Pregnancy Risk Summary: Available data on use in pregnant women with Hepatitis B or Vitamin B deficiency are insufficient to evaluate a drug-associated risk of major birth defects. In this risk category a clinician should discuss Child-Pugh Category B status and note TGA Category B2 in Australia.",
+    });
+
+    expect(result.format).toBe("pllr");
+    expect(result.category).toBeNull();
+    expect(result.raw_text).toContain("8.1 Pregnancy Risk Summary");
+  });
+
+  it("returns unavailable with null category and raw_text when all FDA pregnancy fields are empty", () => {
+    expect(
+      extractFdaPregnancyProfile({
+        pregnancy: "",
+        teratogenicEffects: "   ",
+        pregnancyOrBreastFeeding: "",
+      }),
+    ).toEqual({
+      format: "unavailable",
+      category: null,
+      raw_text: null,
+    });
+
+    expect(extractFdaPregnancyProfile(null)).toEqual({
+      format: "unavailable",
+      category: null,
+      raw_text: null,
+    });
   });
 });
 
@@ -547,5 +744,535 @@ describe("parseLactMedXmlSummary", () => {
   it("extracts Summary of Use during Lactation text when clinical XML section is present", () => {
     const bookXml = `<book-part><sec><title>Summary of Use during Lactation</title><p>No published information is available on the clinical use of tirzepatide during breastfeeding.</p></sec></book-part>`;
     expect(parseLactMedXmlSummary(bookXml)).toContain("clinical use of tirzepatide");
+  });
+});
+
+describe("extractFdaLactationProfile and openFDA lactation fallback", () => {
+  it("prioritizes lactation (PLLR 8.2), then nursing_mothers, then pregnancy_or_breast_feeding", () => {
+    const fromLactation = extractFdaLactationProfile({
+      lactation: ["8.2 Lactation: There are no data on presence in human milk."],
+      nursing_mothers: ["Legacy nursing mothers text."],
+      pregnancy_or_breast_feeding: ["OTC ask health professional."],
+    });
+    expect(fromLactation).toEqual({
+      available: true,
+      openfda_field: "lactation",
+      raw_text: "8.2 Lactation: There are no data on presence in human milk.",
+    });
+
+    const fromNursing = extractFdaLactationProfile({
+      lactation: [],
+      nursing_mothers: ["It is not known whether this drug is excreted in human milk."],
+      pregnancy_or_breast_feeding: ["OTC text."],
+    });
+    expect(fromNursing).toEqual({
+      available: true,
+      openfda_field: "nursing_mothers",
+      raw_text: "It is not known whether this drug is excreted in human milk.",
+    });
+
+    const fromOtcClinical = extractFdaLactationProfile({
+      lactation: null,
+      nursing_mothers: "",
+      pregnancy_or_breast_feeding: [
+        "Excreted in human milk in small amounts; monitor breastfed infants for drowsiness.",
+      ],
+    });
+    expect(fromOtcClinical).toEqual({
+      available: true,
+      openfda_field: "pregnancy_or_breast_feeding",
+      raw_text:
+        "Excreted in human milk in small amounts; monitor breastfed infants for drowsiness.",
+    });
+
+    // Boilerplate kemasan konsumen OTC WAJIB ditolak (bukan fallback menyusui)
+    expect(
+      extractFdaLactationProfile({
+        lactation: null,
+        nursing_mothers: "",
+        pregnancy_or_breast_feeding: [
+          "If pregnant or breast-feeding, ask a health professional before use.",
+        ],
+      }),
+    ).toEqual({
+      available: false,
+      openfda_field: null,
+      raw_text: null,
+    });
+
+    expect(
+      extractFdaLactationProfile({
+        lactation: "",
+        nursing_mothers: [],
+        pregnancy_or_breast_feeding: null,
+      }),
+    ).toEqual({
+      available: false,
+      openfda_field: null,
+      raw_text: null,
+    });
+  });
+
+  it("never classifies unknown/missing human milk data as safe and restricts avoid to explicit prohibitions", () => {
+    expect(
+      classifyOpenFdaLactationStatus(
+        "There are no data on the presence of tirzepatide in human milk, the effects on the breastfed infant, or the effects on milk production.",
+        "Aman",
+      ),
+    ).toEqual({ status: "caution", safetyLevel: "Waspada" });
+
+    expect(
+      classifyOpenFdaLactationStatus(
+        "It is not known whether this drug is excreted in human milk.",
+        "Aman",
+      ),
+    ).toEqual({ status: "caution", safetyLevel: "Waspada" });
+
+    expect(
+      classifyOpenFdaLactationStatus(
+        "Breastfeeding is not recommended during treatment with this drug and for 2 weeks after the final dose.",
+        "Waspada",
+      ),
+    ).toEqual({ status: "avoid", safetyLevel: "Hindari" });
+
+    expect(
+      classifyOpenFdaLactationStatus(
+        "Contraindicated in nursing mothers.",
+        "Waspada",
+      ),
+    ).toEqual({ status: "avoid", safetyLevel: "Hindari" });
+
+    expect(
+      classifyOpenFdaLactationStatus(
+        "Because of the potential for serious adverse reactions in nursing infants, discontinue nursing.",
+        "Waspada",
+      ),
+    ).toEqual({ status: "avoid", safetyLevel: "Hindari" });
+
+    // Neutral PLLR narrative without explicit prohibition -> info ("Lihat Ringkasan FDA")
+    expect(
+      classifyOpenFdaLactationStatus(
+        "Drug X is present in human milk at 0.2 mcg/mL. The developmental and health benefits of breastfeeding should be considered along with the mother's clinical need.",
+        "Lihat Ringkasan FDA",
+      ),
+    ).toEqual({ status: "info", safetyLevel: "Lihat Ringkasan FDA" });
+
+    // Never escalates to avoid without explicit prohibition
+    expect(
+      classifyOpenFdaLactationStatus(
+        "Drug X is present in human milk at 0.2 mcg/mL. Consider maternal clinical need.",
+        "Hindari",
+      ),
+    ).toEqual({ status: "caution", safetyLevel: "Waspada" });
+
+    // Explicit compatible/safe evidence + Gemini Aman -> safe
+    expect(
+      classifyOpenFdaLactationStatus(
+        "Published data indicate this drug is compatible with breastfeeding with no adverse effects in breastfed infants.",
+        "Aman",
+      ),
+    ).toEqual({ status: "safe", safetyLevel: "Aman" });
+  });
+
+  it("uses NCBI LactMed as primary source when clinical summary text is available", () => {
+    const profile = buildLactationProfile({
+      lactMed: {
+        accessionId: "NBK501922",
+        title: "Amoxicillin",
+        summaryText: "Limited information indicates maternal doses produce low levels in milk and would not be expected to cause adverse effects in breastfed infants.",
+        citationUrl: "https://www.ncbi.nlm.nih.gov/books/NBK501922/",
+      },
+      openFda: makeOpenFdaLabel({
+        lactation: "8.2 Lactation: Excreted in human milk.",
+      }),
+      extractedFdaLactation: {
+        available: true,
+        openfda_field: "lactation",
+        raw_text: "8.2 Lactation: Excreted in human milk.",
+      },
+      geminiLactation: {
+        safety_level: "Aman",
+        summary: "Kadar dalam ASI sangat rendah dan umumnya aman untuk bayi menyusu.",
+        infant_monitoring: "Pantau diare ringan atau kandidiasis oral pada bayi.",
+      },
+    });
+
+    expect(profile).toEqual({
+      source: "lactmed",
+      status: "safe",
+      safety_level: "Aman",
+      summary: "Kadar dalam ASI sangat rendah dan umumnya aman untuk bayi menyusu.",
+      infant_monitoring: "Pantau diare ringan atau kandidiasis oral pada bayi.",
+      openfda_field: null,
+      raw_text: null,
+      openfda_url: null,
+      accession_id: "NBK501922",
+      lactmed_url: "https://www.ncbi.nlm.nih.gov/books/NBK501922/",
+      url: "https://www.ncbi.nlm.nih.gov/books/NBK501922/",
+    });
+  });
+
+  it("falls back to openFDA lactation when LactMed returns UID/NBK link without clinical text, while preserving LactMed link", async () => {
+    const openFdaLabel = makeOpenFdaLabel({
+      lactation:
+        "8.2 Lactation: There are no data on the presence of tirzepatide in human milk, the effects on the breastfed infant, or the effects on milk production.",
+      nursingMothers: "",
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "2601723",
+        canonicalName: "Tirzepatide",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(openFdaLabel),
+      fetchLactMed: vi.fn().mockResolvedValue({
+        accessionId: "NBK585000",
+        title: "Tirzepatide",
+        summaryText: "", // UID/NBK ditemukan, namun efetch hanya mengembalikan IdList tanpa teks klinis
+        citationUrl: "https://www.ncbi.nlm.nih.gov/books/NBK585000/",
+      }),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Agonis reseptor GIP dan GLP-1",
+        indications: "Terapi diabetes melitus tipe 2.",
+        adult_dosing: "Dosis awal 2,5 mg subkutan sekali seminggu, maksimal 15 mg sekali seminggu.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Tidak diperlukan penyesuaian dosis khusus.",
+        adverse_effects: { common: ["Mual"], serious: ["Pankreatitis"], summary: "Efek GI umum." },
+        lactation_profile: {
+          safety_level: "Aman", // Sengaja disimulasikan salah -> wajib diturunkan deterministik, bukan safe!
+          summary: "Belum tersedia data keberadaan tirzepatide dalam ASI manusia maupun efeknya pada bayi menyusu.",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: "Berdasarkan studi hewan, berpotensi menyebabkan bahaya janin.",
+      }),
+    });
+
+    const result = await discoverGenericDrug("Tirzepatide", deps);
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.ingredient.lactation_profile).toEqual({
+        source: "openfda",
+        status: "caution",
+        safety_level: "Waspada",
+        summary: "Belum tersedia data keberadaan tirzepatide dalam ASI manusia maupun efeknya pada bayi menyusu.",
+        infant_monitoring: null,
+        openfda_field: "lactation",
+        raw_text:
+          "8.2 Lactation: There are no data on the presence of tirzepatide in human milk, the effects on the breastfed infant, or the effects on milk production.",
+        openfda_url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=set-id-123",
+        accession_id: "NBK585000",
+        lactmed_url: "https://www.ncbi.nlm.nih.gov/books/NBK585000/",
+        url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=set-id-123",
+      });
+    }
+  });
+
+  it("returns unavailable with Data tidak tersedia and null summary when both LactMed and openFDA lactation are empty", async () => {
+    const openFdaWithoutLactation = makeOpenFdaLabel({
+      lactation: "",
+      nursingMothers: "",
+      pregnancyOrBreastFeeding: "",
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "2601723",
+        canonicalName: "Tirzepatide",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(openFdaWithoutLactation),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Agonis reseptor GIP dan GLP-1",
+        indications: "Terapi diabetes melitus tipe 2.",
+        adult_dosing: "Dosis awal 2,5 mg subkutan sekali seminggu, maksimal 15 mg sekali seminggu.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Tidak diperlukan penyesuaian dosis khusus.",
+        adverse_effects: { common: ["Mual"], serious: [], summary: "Efek GI ringan." },
+        lactation_profile: {
+          safety_level: "Aman", // Halusinasi model wajib diabaikan saat sumber kosong!
+          summary: "Diasumsikan aman.",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: null,
+      }),
+    });
+
+    const result = await discoverGenericDrug("Tirzepatide", deps);
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.ingredient.lactation_profile).toEqual({
+        source: "unavailable",
+        status: "unavailable",
+        safety_level: "Data tidak tersedia",
+        summary: null,
+        infant_monitoring: null,
+        openfda_field: null,
+        raw_text: null,
+        openfda_url: null,
+        accession_id: null,
+        lactmed_url: null,
+        url: null,
+      });
+    }
+  });
+});
+
+describe("openFDA Rx priority, OTC consumer boilerplate filter, and LactMed HTML/PubChem extraction", () => {
+  it("prioritizes HUMAN PRESCRIPTION DRUG labels over HUMAN OTC DRUG labels and prefers single-ingredient clinical richness", () => {
+    const otcLabel: RawOpenFdaResult = {
+      set_id: "otc-1",
+      openfda: {
+        product_type: ["HUMAN OTC DRUG"],
+        generic_name: ["ACETAMINOPHEN"],
+        substance_name: ["ACETAMINOPHEN"],
+      },
+      pregnancy_or_breast_feeding: [
+        "If pregnant or breast-feeding, ask a health professional before use.",
+      ],
+      dosage_and_administration: ["Take 2 tablets every 6 hours. Ask a doctor before use."],
+    };
+
+    const sparseRxLabel: RawOpenFdaResult = {
+      set_id: "rx-sparse",
+      openfda: {
+        product_type: ["HUMAN PRESCRIPTION DRUG"],
+        generic_name: ["ACETAMINOPHEN"],
+        substance_name: ["ACETAMINOPHEN"],
+      },
+      indications_and_usage: ["Management of mild to moderate pain."],
+    };
+
+    const richRxLabel: RawOpenFdaResult = {
+      set_id: "rx-rich",
+      openfda: {
+        product_type: ["HUMAN PRESCRIPTION DRUG"],
+        generic_name: ["ACETAMINOPHEN"],
+        substance_name: ["ACETAMINOPHEN"],
+      },
+      pregnancy: [
+        "8.1 Pregnancy Risk Summary: Published epidemiological studies with oral acetaminophen use during pregnancy have not reported a clear association with major birth defects.",
+      ],
+      lactation: [
+        "8.2 Lactation: Limited published studies report that acetaminophen passes rapidly into human milk with similar levels in milk and plasma.",
+      ],
+      dosage_and_administration: [
+        "Adults weighing 50 kg and over: 1000 mg every 6 hours or 650 mg every 4 hours. Maximum daily dose 4000 mg.",
+      ],
+    };
+
+    const comboOpioidRxLabel: RawOpenFdaResult = {
+      set_id: "rx-combo-oxy",
+      openfda: {
+        product_type: ["HUMAN PRESCRIPTION DRUG"],
+        generic_name: ["OXYCODONE AND ACETAMINOPHEN"],
+        substance_name: ["OXYCODONE HYDROCHLORIDE", "ACETAMINOPHEN"],
+      },
+      pregnancy: ["Pregnancy Category C."],
+      nursing_mothers: ["Nursing should not be undertaken."],
+      dosage_and_administration: ["One tablet every 6 hours."],
+    };
+
+    expect(scoreOpenFdaLabelRichness(richRxLabel)).toBeGreaterThan(
+      scoreOpenFdaLabelRichness(sparseRxLabel),
+    );
+    expect(scoreOpenFdaLabelRichness(sparseRxLabel)).toBeGreaterThan(
+      scoreOpenFdaLabelRichness(otcLabel),
+    );
+
+    const best = selectBestOpenFdaResult(
+      [otcLabel, comboOpioidRxLabel, sparseRxLabel, richRxLabel],
+      { preferSingleIngredient: true },
+    );
+    expect(best?.set_id).toBe("rx-rich");
+
+    // Falls back to OTC only when no Rx label exists
+    const otcOnly = selectBestOpenFdaResult([otcLabel], { preferSingleIngredient: true });
+    expect(otcOnly?.set_id).toBe("otc-1");
+  });
+
+  it("detects OTC consumer boilerplate and prevents it from becoming FDA PLLR or Menyusui: Waspada", async () => {
+    const boilerplateSamples = [
+      "If pregnant or breast-feeding, ask a health professional before use.",
+      "Ask a doctor or pharmacist before use if you are pregnant or breastfeeding.",
+      "Consult a health professional before use.",
+      "If pregnant or breast-feeding, ask a health professional before use. It is especially important not to use ibuprofen at 20 weeks or later in pregnancy unless definitely directed to do so by a doctor.",
+    ];
+
+    for (const sample of boilerplateSamples) {
+      expect(isOtcConsumerBoilerplate(sample)).toBe(true);
+      expect(extractFdaPregnancyProfile({ pregnancy_or_breast_feeding: sample })).toEqual({
+        format: "unavailable",
+        category: null,
+        raw_text: null,
+      });
+      expect(extractFdaLactationProfile({ pregnancy_or_breast_feeding: sample })).toEqual({
+        available: false,
+        openfda_field: null,
+        raw_text: null,
+      });
+      expect(classifyOpenFdaLactationStatus(sample, "Waspada")).toEqual({
+        status: "unavailable",
+        safetyLevel: "Data tidak tersedia",
+      });
+    }
+
+    // Real professional clinical text must NOT be flagged as OTC consumer boilerplate
+    expect(
+      isOtcConsumerBoilerplate(
+        "8.1 Pregnancy Risk Summary: Use of NSAIDs at about 20 weeks gestation or later may cause fetal renal dysfunction leading to oligohydramnios and premature closure of the fetal ductus arteriosus.",
+      ),
+    ).toBe(false);
+    expect(
+      isOtcConsumerBoilerplate(
+        "Teratogenic Effects: Pregnancy Category C. Animal reproduction studies have shown an adverse effect on the fetus.",
+      ),
+    ).toBe(false);
+
+    // End-to-end: OTC-only boilerplate label without LactMed -> FDA unavailable (bukan PLLR) & Lactation unavailable (bukan Waspada)
+    const otcOnlyLabel = makeOpenFdaLabel({
+      productType: "HUMAN OTC DRUG",
+      pregnancy: "",
+      teratogenicEffects: "",
+      pregnancyOrBreastFeeding:
+        "If pregnant or breast-feeding, ask a health professional before use.",
+      lactation: "",
+      nursingMothers: "",
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "2601723",
+        canonicalName: "ContohOtc",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(otcOnlyLabel),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Antihistamin",
+        indications: "Meredakan gejala rinitis alergi.",
+        adult_dosing: "10 mg sekali sehari.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+        adverse_effects: { common: ["Mengantuk"], serious: [], summary: "Umumnya ringan." },
+        lactation_profile: {
+          safety_level: "Waspada",
+          summary: "Konsultasikan dengan tenaga kesehatan sebelum penggunaan.",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: "Konsultasikan dengan tenaga kesehatan sebelum penggunaan.",
+      }),
+    });
+
+    const result = await discoverGenericDrug("ContohOtc", deps);
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.ingredient.pregnancy_profile).toEqual(
+        expect.objectContaining({
+          fda: expect.objectContaining({
+            format: "unavailable",
+            category: null,
+            risk_summary_id: null,
+          }),
+        }),
+      );
+      expect(result.ingredient.lactation_profile).toEqual(
+        expect.objectContaining({
+          source: "unavailable",
+          status: "unavailable",
+          safety_level: "Data tidak tersedia",
+          summary: null,
+        }),
+      );
+    }
+  });
+
+  it('extracts "Summary of Use during Lactation" cleanly from LactMed HTML, XML, and PubChem PUG-View JSON while rejecting reCAPTCHA pages', () => {
+    const booksHtml = `
+      <!doctype html>
+      <html>
+        <head><style>.hidden{display:none}</style><script>var x=1;</script></head>
+        <body>
+          <div id="sec1">
+            <h2>Summary of Use during Lactation</h2>
+            <p>Acetaminophen is a good choice for analgesia &amp; fever reduction in nursing mothers. Amounts in milk (10&ndash;15 mcg/mL) are much less than doses usually given to infants.</p>
+          </div>
+          <h2>Drug Levels</h2>
+          <p>Maternal levels measured across 12 women.</p>
+        </body>
+      </html>
+    `;
+    const fromHtml = extractLactMedSummaryFromHtml(booksHtml);
+    expect(fromHtml).toContain("Acetaminophen is a good choice for analgesia & fever reduction");
+    expect(fromHtml).toContain("10–15 mcg/mL");
+    expect(fromHtml).not.toContain("Maternal levels measured across 12 women");
+    expect(fromHtml).not.toContain("<p>");
+
+    const recaptchaHtml = `<!doctype html><html><head><base href="https://www.google.com/recaptcha/challengepage/"><script>window['ppConfig']={productName:'RecaptchaChallengePageUi'};</script></head><body></body></html>`;
+    expect(extractLactMedSummaryFromHtml(recaptchaHtml)).toBe("");
+
+    const pubChemJson = {
+      Record: {
+        Reference: [
+          {
+            ReferenceNumber: 10,
+            SourceName: "Mother To Baby Fact Sheets",
+            Name: "Acetaminophen",
+            URL: "https://www.ncbi.nlm.nih.gov/books/n/mtb/acetaminophen-en/",
+          },
+          {
+            ReferenceNumber: 58,
+            SourceName: "Drugs and Lactation Database (LactMed)",
+            SourceID: "LM330",
+            Name: "Acetaminophen",
+            URL: "https://www.ncbi.nlm.nih.gov/books/n/lactmed/LM330/",
+          },
+        ],
+        Section: [
+          {
+            Section: [
+              {
+                Information: [
+                  {
+                    ReferenceNumber: 10,
+                    Value: {
+                      StringWithMarkup: [{ String: "Non-LactMed text should be ignored." }],
+                    },
+                  },
+                  {
+                    ReferenceNumber: 58,
+                    Value: {
+                      StringWithMarkup: [
+                        { String: "◉ Summary of Use during Lactation" },
+                        {
+                          String:
+                            "Acetaminophen is a good choice for analgesia and fever reduction in nursing mothers.",
+                        },
+                        { String: "◉ Effects in Breastfed Infants" },
+                        {
+                          String:
+                            "Adverse effects in breastfed infants appear to be rare; a maculopapular rash was reported once.",
+                        },
+                        { String: "◉ Effects on Lactation and Breastmilk" },
+                        { String: "No effect on milk supply." },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const parsedPubChem = parseLactMedSummaryFromPubChemView(pubChemJson);
+    expect(parsedPubChem).not.toBeNull();
+    expect(parsedPubChem?.sourceId).toBe("LM330");
+    expect(parsedPubChem?.summaryText).toContain("Acetaminophen is a good choice for analgesia");
+    expect(parsedPubChem?.summaryText).toContain("Effects in Breastfed Infants:");
+    expect(parsedPubChem?.summaryText).not.toContain("Non-LactMed text");
+    expect(parsedPubChem?.summaryText).not.toContain("No effect on milk supply");
   });
 });

@@ -19,13 +19,22 @@ export const clinicalAdverseEffectsSchema = z.object({
 
 export const clinicalLactationProfileSchema = z.object({
   safety_level: z
-    .enum(["Aman", "Waspada", "Hindari", "Data Terbatas"])
-    .describe("Klasifikasi ringkas keamanan menyusui berbasis NCBI LactMed dan openFDA."),
+    .enum([
+      "Aman",
+      "Waspada",
+      "Hindari",
+      "Lihat Ringkasan FDA",
+      "Data Terbatas",
+      "Data tidak tersedia",
+    ])
+    .describe(
+      "Klasifikasi ringkas keamanan menyusui berbasis NCBI LactMed sebagai sumber utama atau fallback label resmi openFDA. Jangan menandai Aman bila data pada ASI belum tersedia/belum diketahui.",
+    ),
   summary: z
     .string()
     .min(1)
     .describe(
-      `Ringkasan keamanan menyusui dalam Bahasa Indonesia dari LactMed/openFDA, atau "${MISSING_REFERENCE_FALLBACK}".`,
+      `Ringkasan keamanan menyusui dalam Bahasa Indonesia dari LactMed atau openFDA, atau "${MISSING_REFERENCE_FALLBACK}".`,
     ),
   infant_monitoring: z
     .string()
@@ -68,7 +77,7 @@ export const clinicalMonographSummarySchema = z.object({
     .string()
     .nullable()
     .describe(
-      "Ringkasan profil kehamilan dari label openFDA dalam Bahasa Indonesia bila tersedia, atau null.",
+      "Ringkasan profil risiko kehamilan dari teks label resmi openFDA dalam Bahasa Indonesia bila tersedia, atau null. DILARANG mengarang, menebak, atau mengonversi narasi PLLR menjadi huruf kategori kehamilan US FDA (A/B/C/D/X) maupun TGA Australia (A/B1/B2/B3/C/D/X).",
     ),
 });
 

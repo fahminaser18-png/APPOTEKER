@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseDrugSearchParams, searchDrugs } from "./drug-search";
+import {
+  computeLevenshteinDistance,
+  filterAndPruneBrandResults,
+  filterAndPruneGenericResults,
+  parseDrugSearchParams,
+  searchDrugs,
+  type BrandSearchItem,
+  type GenericSearchItem,
+} from "./drug-search";
 
 describe("parseDrugSearchParams", () => {
   it("parses valid brand and generic queries and normalizes whitespace", () => {
@@ -153,5 +161,187 @@ describe("searchDrugs", () => {
         { rpc } as unknown as Parameters<typeof searchDrugs>[1],
       ),
     ).rejects.toThrow(/statement timeout/);
+  });
+});
+
+function makeGenericCandidate(
+  overrides: Partial<GenericSearchItem> & { inn_name: string; matched_term: string },
+): GenericSearchItem {
+  return {
+    id: `id-${overrides.inn_name.toLowerCase().replace(/\s+/g, "-")}`,
+    slug: overrides.inn_name.toLowerCase().replace(/\s+/g, "-"),
+    usan_name: null,
+    rxcui: null,
+    atc_code: null,
+    drug_class: null,
+    pregnancy_profile: null,
+    lactation_profile: null,
+    clinical_synced_at: null,
+    needs_review: false,
+    matched_via: "inn_name",
+    similarity_score: 0.4,
+    synonyms: [],
+    ...overrides,
+  };
+}
+
+function makeBrandCandidate(
+  overrides: Partial<BrandSearchItem> & { brand_name: string },
+): BrandSearchItem {
+  return {
+    id: `prod-${overrides.brand_name.toLowerCase().replace(/\s+/g, "-")}`,
+    slug: overrides.brand_name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    source_type: "indeks_obat_2021",
+    is_generic_branded: false,
+    manufacturer: "Industri Farmasi",
+    dosage_form: "Tablet",
+    packaging: null,
+    nie_bpom: null,
+    registration_status: "Aktif",
+    similarity_score: 0.5,
+    ingredients: [],
+    ...overrides,
+  };
+}
+
+describe("fuzzy search precision and dominant-match pruning (regression)", () => {
+  it("computes exact Levenshtein edit distance", () => {
+    expect(computeLevenshteinDistance("paracetmol", "paracetamol")).toBe(1);
+    expect(computeLevenshteinDistance("parasetamol", "salbutamol")).toBe(5);
+    expect(computeLevenshteinDistance("actfed", "actifed")).toBe(1);
+    expect(computeLevenshteinDistance("adna", "adona")).toBe(1);
+    expect(computeLevenshteinDistance("adna", "adacel")).toBe(4);
+    expect(computeLevenshteinDistance("mounjro", "mounjaro")).toBe(1);
+  });
+
+  it('returns ONLY Paracetamol for "paracetmol", "parasetmol", and "parasetamol" (prunes Salbutamol, Fosfomycin trometamol, Lodoxamide trometamol, Paraldehyde, Brivaracetam)', () => {
+    const noisyPoolForParasetamol: GenericSearchItem[] = [
+      makeGenericCandidate({
+        inn_name: "Paracetamol",
+        usan_name: "Acetaminophen",
+        matched_term: "Parasetamol",
+        matched_via: "synonym",
+        similarity_score: 1.0,
+        synonyms: ["Parasetamol", "Acetaminophen", "PCT"],
+        pregnancy_profile: { source: "TGA Australia", category: "A" },
+      }),
+      makeGenericCandidate({
+        inn_name: "Fosfomycin trometamol",
+        matched_term: "Fosfomycin trometamol",
+        similarity_score: 0.416667,
+        pregnancy_profile: { source: "TGA Australia", category: "B2" },
+      }),
+      makeGenericCandidate({
+        inn_name: "Lodoxamide trometamol",
+        matched_term: "Lodoxamide trometamol",
+        similarity_score: 0.416667,
+      }),
+      makeGenericCandidate({
+        inn_name: "Paraldehyde",
+        matched_term: "Paraldehyde",
+        similarity_score: 0.333333,
+      }),
+      makeGenericCandidate({
+        inn_name: "Salbutamol",
+        matched_term: "Salbutamol",
+        similarity_score: 0.333333,
+      }),
+    ];
+
+    const exactRes = filterAndPruneGenericResults("parasetamol", noisyPoolForParasetamol);
+    expect(exactRes.map((r) => r.inn_name)).toEqual(["Paracetamol"]);
+
+    const noisyPoolForParacetmol: GenericSearchItem[] = [
+      makeGenericCandidate({
+        inn_name: "Paracetamol",
+        usan_name: "Acetaminophen",
+        matched_term: "Paracetamol",
+        matched_via: "inn_name",
+        similarity_score: 0.642857,
+        synonyms: ["Parasetamol", "Acetaminophen", "PCT"],
+      }),
+      makeGenericCandidate({
+        inn_name: "Brivaracetam",
+        matched_term: "Brivaracetam",
+        similarity_score: 0.363636,
+      }),
+      makeGenericCandidate({
+        inn_name: "Paraldehyde",
+        matched_term: "Paraldehyde",
+        similarity_score: 0.363636,
+      }),
+      makeGenericCandidate({
+        inn_name: "Paricalcitol",
+        matched_term: "Paricalcitol",
+        similarity_score: 0.272727,
+      }),
+      makeGenericCandidate({
+        inn_name: "Salbutamol",
+        matched_term: "Salbutamol",
+        similarity_score: 0.3,
+      }),
+      makeGenericCandidate({
+        inn_name: "Fosfomycin trometamol",
+        matched_term: "Fosfomycin trometamol",
+        similarity_score: 0.35,
+      }),
+    ];
+
+    const typoRes1 = filterAndPruneGenericResults("paracetmol", noisyPoolForParacetmol);
+    expect(typoRes1.map((r) => r.inn_name)).toEqual(["Paracetamol"]);
+
+    const typoRes2 = filterAndPruneGenericResults("parasetmol", noisyPoolForParacetmol);
+    expect(typoRes2.map((r) => r.inn_name)).toEqual(["Paracetamol"]);
+  });
+
+  it('matches genuine 1-2 char brand typos ("Actfed" -> ACTIFED, "Adna" -> ADONA, "Mounjro" -> MOUNJARO) while pruning unrelated noise', () => {
+    const actfedResults = filterAndPruneBrandResults("Actfed", [
+      makeBrandCandidate({
+        brand_name: "ACTIFED (Sirup Kuning / Reguler)",
+        similarity_score: 0.5,
+      }),
+      makeBrandCandidate({
+        brand_name: "ACT-HIB",
+        similarity_score: 0.428571,
+      }),
+    ]);
+    expect(actfedResults.map((r) => r.brand_name)).toEqual([
+      "ACTIFED (Sirup Kuning / Reguler)",
+    ]);
+
+    const adnaResults = filterAndPruneBrandResults("Adna", [
+      makeBrandCandidate({
+        brand_name: "ADACEL",
+        similarity_score: 0.4,
+      }),
+      makeBrandCandidate({
+        brand_name: "ADONA (AC-17) & ADONA FORTE",
+        similarity_score: 0.4,
+      }),
+    ]);
+    expect(adnaResults.map((r) => r.brand_name)).toEqual([
+      "ADONA (AC-17) & ADONA FORTE",
+    ]);
+
+    const mounjroResults = filterAndPruneBrandResults("Mounjro", [
+      makeBrandCandidate({
+        brand_name: "MOUNJARO",
+        source_type: "openfda_global",
+        similarity_score: 0.625,
+      }),
+    ]);
+    expect(mounjroResults.map((r) => r.brand_name)).toEqual(["MOUNJARO"]);
+  });
+
+  it("preserves multiple valid variants for exact brand prefix searches like Acran", () => {
+    const acranResults = filterAndPruneBrandResults("Acran", [
+      makeBrandCandidate({ brand_name: "ACRAN 300 Caplet", similarity_score: 1 }),
+      makeBrandCandidate({ brand_name: "ACRAN Injeksi", similarity_score: 1 }),
+      makeBrandCandidate({ brand_name: "ACETIN 600 Effervescent", similarity_score: 0.35 }),
+    ]);
+    expect(acranResults.map((r) => r.brand_name)).toEqual([
+      "ACRAN 300 Caplet",
+      "ACRAN Injeksi",
+    ]);
   });
 });

@@ -80,9 +80,73 @@ export interface RxNavValidationResult {
   synonyms: string[];
 }
 
+export type FdaPregnancyFormat = "legacy_letter" | "pllr" | "unavailable";
+export type FdaPregnancyLetter = "A" | "B" | "C" | "D" | "X";
+
+export interface ExtractedFdaPregnancyProfile {
+  format: FdaPregnancyFormat;
+  category: FdaPregnancyLetter | null;
+  raw_text: string | null;
+}
+
+export interface StoredFdaPregnancyProfile extends ExtractedFdaPregnancyProfile {
+  risk_summary_id: string | null;
+  source_url: string | null;
+}
+
+export interface OpenFdaPregnancyInput {
+  pregnancy?: string | string[] | null;
+  teratogenicEffects?: string | null;
+  teratogenic_effects?: string | string[] | null;
+  pregnancyOrBreastFeeding?: string | null;
+  pregnancy_or_breast_feeding?: string | string[] | null;
+}
+
+export type OpenFdaLactationField =
+  | "lactation"
+  | "nursing_mothers"
+  | "pregnancy_or_breast_feeding";
+
+export type LactationSource = "lactmed" | "openfda" | "unavailable";
+export type LactationSafetyStatus =
+  | "safe"
+  | "caution"
+  | "avoid"
+  | "info"
+  | "unavailable";
+
+export interface OpenFdaLactationInput {
+  lactation?: string | string[] | null;
+  nursingMothers?: string | null;
+  nursing_mothers?: string | string[] | null;
+  pregnancyOrBreastFeeding?: string | null;
+  pregnancy_or_breast_feeding?: string | string[] | null;
+}
+
+export interface ExtractedFdaLactationProfile {
+  available: boolean;
+  openfda_field: OpenFdaLactationField | null;
+  raw_text: string | null;
+}
+
+export type StoredLactationProfile = {
+  source: LactationSource;
+  status: LactationSafetyStatus;
+  safety_level: string;
+  summary: string | null;
+  infant_monitoring: string | null;
+  openfda_field: OpenFdaLactationField | null;
+  raw_text: string | null;
+  openfda_url: string | null;
+  accession_id: string | null;
+  lactmed_url: string | null;
+  url: string | null;
+};
+
 export interface OpenFdaLabelData {
   setId: string | null;
   citationUrl: string;
+  productType?: string | null;
   brandNames: string[];
   genericNames: string[];
   substanceNames: string[];
@@ -96,6 +160,9 @@ export interface OpenFdaLabelData {
   specificPopulations: string;
   adverseReactions: string;
   pregnancy: string;
+  teratogenicEffects?: string;
+  pregnancyOrBreastFeeding?: string;
+  lactation?: string;
   nursingMothers: string;
   drugInteractions: string;
 }
@@ -120,7 +187,7 @@ export interface UpsertIngredientPayload {
   renal_hepatic_adjustment: string;
   adverse_effects: Record<string, unknown>;
   pregnancy_profile: Record<string, unknown> | null;
-  lactation_profile: Record<string, unknown>;
+  lactation_profile: StoredLactationProfile | Record<string, unknown>;
   raw_openfda_interactions: string | null;
   source_citations: SourceCitation[];
   needs_review: boolean;
@@ -248,6 +315,403 @@ function escapeIlikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
 }
 
+function flattenPregnancyField(value: string | string[] | null | undefined): string {
+  if (typeof value === "string") {
+    return normalizeWhitespace(value);
+  }
+  if (Array.isArray(value)) {
+    return normalizeWhitespace(
+      value
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .join("\n\n"),
+    );
+  }
+  return "";
+}
+
+const OTC_CONSUMER_BOILERPLATE_PATTERNS: readonly RegExp[] = [
+  /\bask\s+a\s+(?:health\s+professional|doctor|physician|pharmacist|doctor\s+or\s+pharmacist)\s+before\s+use\b/i,
+  /\bconsult\s+a\s+(?:health\s+professional|doctor|physician|pharmacist|healthcare\s+provider)\s+before\s+use\b/i,
+  /\bif\s+pregnant\s+or\s+breast\s*-?\s*feeding\s*,?\s*(?:ask|consult)\b/i,
+  /\bstop\s+use\s+and\s+ask\s+a\s+doctor\b/i,
+  /\bkeep\s+out\s+of\s+reach\s+of\s+children\b/i,
+];
+
+const CLINICAL_SUBSTANCE_EVIDENCE_PATTERNS: readonly RegExp[] = [
+  /(?<!\b(?:TGA|Tga|tga|Australian|AUSTRALIAN|australian)\s)\b(?:Pregnancy|PREGNANCY|pregnancy)\s+(?:Category|CATEGORY|category)\s*(?:[:\-–—]\s*)?[ABCDX](?![0-9A-Za-z])/,
+  /\b8\.[123]\s+(?:Pregnancy|Lactation|Nursing\s+Mothers)\b/i,
+  /\b(?:Pregnancy\s+Risk\s+Summary|Teratogenic\s+Effects|Clinical\s+Considerations)\b/i,
+  /\b(?:animal\s+(?:reproduction\s+)?stud(?:y|ies)|human\s+stud(?:y|ies)|epidemiolog(?:ic|ical)|clinical\s+(?:stud(?:y|ies)|trials?)|published\s+(?:data|literature|studies)|pharmacokinetic|placenta(?:l)?|excreted\s+in\s+(?:human|breast)\s+milk|present\s+in\s+(?:human|breast)\s+milk|concentration(?:s)?\s+in\s+(?:human\s+|breast\s*)?milk|relative\s+infant\s+dose|half-life|ductus\s+arteriosus|oligohydramnios|teratogen(?:ic|icity)?|congenital\s+malformation|birth\s+defects?|fetal\s+(?:harm|toxicity|risk)|mg\/kg|mcg\/mL|ng\/mL)\b/i,
+];
+
+const CLINICAL_LACTATION_SPECIFIC_PATTERNS: readonly RegExp[] = [
+  /\b(?:human\s+milk|breast\s*milk|milk\s+production|milk\s+supply|lactation|breast\s*-?\s*fed\s+infants?|nursing\s+infants?|nursing\s+mothers?|discontinue\s+(?:nursing|breast\s*-?\s*feeding)|not\s+recommended\b[^.]{0,60}\b(?:breast\s*-?\s*feed(?:ing)?|nursing)|contraindicated\b[^.]{0,60}\b(?:breast\s*-?\s*feed(?:ing)?|nursing))\b/i,
+];
+
+/**
+ * Mendeteksi teks boilerplate kemasan konsumen OTC ("Drug Facts") seperti
+ * "If pregnant or breast-feeding, ask a health professional before use"
+ * yang tidak memuat data klinis, studi, maupun farmakokinetik profesional.
+ */
+export function isOtcConsumerBoilerplate(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const cleaned = normalizeWhitespace(text);
+  if (!cleaned) return false;
+
+  const hasConsumerPhrase = OTC_CONSUMER_BOILERPLATE_PATTERNS.some((pattern) =>
+    pattern.test(cleaned),
+  );
+  if (!hasConsumerPhrase) {
+    return false;
+  }
+
+  const hasClinicalSubstance = CLINICAL_SUBSTANCE_EVIDENCE_PATTERNS.some((pattern) =>
+    pattern.test(cleaned),
+  );
+  return !hasClinicalSubstance;
+}
+
+const FDA_EXPLICIT_PREGNANCY_CATEGORY_REGEX =
+  /(?<!\b(?:TGA|Tga|tga|Australian|AUSTRALIAN|australian)\s)\b(?:Pregnancy|PREGNANCY|pregnancy)\s+(?:Category|CATEGORY|category)\s*(?:[:\-–—]\s*)?([ABCDX])(?![0-9A-Za-z])/;
+
+const FDA_SECTION_CATEGORY_REGEX =
+  /(?<!\b(?:TGA|Tga|tga|Australian|AUSTRALIAN|australian|Child-Pugh|CHILD-PUGH|NYHA|WHO)\s)\b(?:Category|CATEGORY)\s*(?:[:\-–—]\s*)?([ABCDX])(?![0-9A-Za-z])/;
+
+/**
+ * Ekstraksi deterministik kategori kehamilan US FDA dari field kehamilan label openFDA
+ * (`pregnancy`, `teratogenic_effects`, `pregnancy_or_breast_feeding`).
+ * - Menolak teks boilerplate kemasan konsumen OTC (set `unavailable`, BUKAN `pllr`).
+ * - Huruf A/B/C/D/X hanya diekstrak bila tertulis eksplisit pada teks resmi openFDA.
+ * - Label modern PLLR (pasca-2015) tanpa huruf diklasifikasikan sebagai `format: "pllr"` dengan `category: null`.
+ * - Tanpa teks kehamilan klinis -> `format: "unavailable", category: null, raw_text: null`.
+ */
+export function extractFdaPregnancyProfile(
+  openFdaLabel: OpenFdaPregnancyInput | null | undefined,
+): ExtractedFdaPregnancyProfile {
+  if (!openFdaLabel) {
+    return { format: "unavailable", category: null, raw_text: null };
+  }
+
+  const pregnancyText = flattenPregnancyField(openFdaLabel.pregnancy);
+  const teratogenicText = flattenPregnancyField(
+    openFdaLabel.teratogenicEffects ?? openFdaLabel.teratogenic_effects,
+  );
+  const pregnancyOrBfText = flattenPregnancyField(
+    openFdaLabel.pregnancyOrBreastFeeding ?? openFdaLabel.pregnancy_or_breast_feeding,
+  );
+
+  const nonBoilerplateSections = [
+    pregnancyText,
+    teratogenicText,
+    pregnancyOrBfText,
+  ].filter((section) => section.length > 0 && !isOtcConsumerBoilerplate(section));
+
+  const uniqueSections = dedupeCaseInsensitive(nonBoilerplateSections);
+
+  if (uniqueSections.length === 0) {
+    return { format: "unavailable", category: null, raw_text: null };
+  }
+
+  const combinedRawText = uniqueSections.join("\n\n");
+
+  const primaryMatch = combinedRawText.match(FDA_EXPLICIT_PREGNANCY_CATEGORY_REGEX);
+  const fallbackMatch = primaryMatch
+    ? null
+    : combinedRawText.match(FDA_SECTION_CATEGORY_REGEX);
+  const matchedLetter = (primaryMatch?.[1] ?? fallbackMatch?.[1])?.toUpperCase();
+
+  if (
+    matchedLetter === "A" ||
+    matchedLetter === "B" ||
+    matchedLetter === "C" ||
+    matchedLetter === "D" ||
+    matchedLetter === "X"
+  ) {
+    return {
+      format: "legacy_letter",
+      category: matchedLetter,
+      raw_text: combinedRawText,
+    };
+  }
+
+  return {
+    format: "pllr",
+    category: null,
+    raw_text: combinedRawText,
+  };
+}
+
+/**
+ * Ekstraksi deterministik teks menyusui dari label openFDA sesuai urutan prioritas:
+ * 1. `lactation` (PLLR Section 8.2)
+ * 2. `nursing_mothers` (label lama)
+ * 3. `pregnancy_or_breast_feeding` (label OTC — hanya bila memuat informasi klinis, bukan boilerplate konsumen)
+ */
+export function extractFdaLactationProfile(
+  openFdaLabel: OpenFdaLactationInput | null | undefined,
+): ExtractedFdaLactationProfile {
+  if (!openFdaLabel) {
+    return { available: false, openfda_field: null, raw_text: null };
+  }
+
+  const lactationText = flattenPregnancyField(openFdaLabel.lactation);
+  if (lactationText && !isOtcConsumerBoilerplate(lactationText)) {
+    return {
+      available: true,
+      openfda_field: "lactation",
+      raw_text: lactationText,
+    };
+  }
+
+  const nursingMothersText = flattenPregnancyField(
+    openFdaLabel.nursingMothers ?? openFdaLabel.nursing_mothers,
+  );
+  if (nursingMothersText && !isOtcConsumerBoilerplate(nursingMothersText)) {
+    return {
+      available: true,
+      openfda_field: "nursing_mothers",
+      raw_text: nursingMothersText,
+    };
+  }
+
+  const pregnancyOrBfText = flattenPregnancyField(
+    openFdaLabel.pregnancyOrBreastFeeding ?? openFdaLabel.pregnancy_or_breast_feeding,
+  );
+  if (
+    pregnancyOrBfText &&
+    !isOtcConsumerBoilerplate(pregnancyOrBfText) &&
+    CLINICAL_LACTATION_SPECIFIC_PATTERNS.some((pattern) => pattern.test(pregnancyOrBfText))
+  ) {
+    return {
+      available: true,
+      openfda_field: "pregnancy_or_breast_feeding",
+      raw_text: pregnancyOrBfText,
+    };
+  }
+
+  return { available: false, openfda_field: null, raw_text: null };
+}
+
+const OPENFDA_LACTATION_AVOID_PATTERNS: readonly RegExp[] = [
+  /(?<!\bnot\s+)\bcontraindicated\b/i,
+  /\b(?:breast\s*-?\s*feeding|nursing|lactation)\s+(?:is\s+)?not\s+recommended\b/i,
+  /\bnot\s+recommended\b[^.]{0,90}\b(?:breast\s*-?\s*feed(?:ing)?|nursing|lactat(?:ing|ion)|breast\s*-?\s*fed)\b/i,
+  /\b(?:advise|instruct|caution)\s+(?:women|mothers|patients|lactating\s+women)\s+not\s+to\s+breast\s*-?\s*feed\b/i,
+  /\b(?:do\s+not|should\s+not)\s+(?:breast\s*-?\s*feed|nurse)\b/i,
+  /(?<!\bnot\s+necessary\s+to\s+)(?<!\bno\s+need\s+to\s+)(?<!\bneed\s+not\s+)\bdiscontinue\s+(?:nursing|breast\s*-?\s*feeding)\b/i,
+  /\bavoid\s+(?:breast\s*-?\s*feeding|nursing)\b/i,
+];
+
+const LACTATION_UNKNOWN_DATA_PATTERNS: readonly RegExp[] = [
+  /\bno\s+(?:published\s+|available\s+|adequate\s+)?(?:clinical\s+)?(?:data|information)\b[^.]{0,110}\b(?:human\s+milk|breast\s+milk|breast\s*-?\s*fed|breast\s*-?\s*feeding|lactation|milk\s+production)\b/i,
+  /\bno\s+(?:published\s+|clinical\s+)?(?:data|information)\s+(?:are|is)\s+available\b/i,
+  /\bthere\s+(?:are|is)\s+no\s+(?:published\s+|available\s+)?(?:data|information)\b/i,
+  /\b(?:not\s+known|unknown)\s+(?:whether|if|to\s+be\s+excreted)\b/i,
+  /\b(?:insufficient|lacking)\s+(?:published\s+|clinical\s+)?(?:data|information)\b/i,
+  /\bavailable\s+(?:published\s+|clinical\s+)?(?:data|information)\s+(?:are|is)\s+(?:insufficient|limited)\b/i,
+  /\blimited\s+(?:published\s+|clinical\s+)?(?:data|information)\s+(?:are|is)\s+available\b/i,
+];
+
+const OPENFDA_LACTATION_CAUTION_PATTERNS: readonly RegExp[] = [
+  /\bcaution\s+should\s+be\s+exercised\b/i,
+  /\bexercise\s+caution\b/i,
+  /\bmonitor\s+(?:the\s+)?(?:breast\s*-?\s*fed|nursing)\s+infants?\b/i,
+  /\bpotential\s+for\s+(?:serious\s+)?adverse\s+(?:reactions?|effects?|events?)\b/i,
+  /(?<!\bno\s+)(?<!\bwithout\s+)\badverse\s+(?:reactions?|effects?|events?)\b[^.]{0,80}\b(?:breast\s*-?\s*fed|nursing|infant)\b/i,
+  /\bconsult\s+(?:a\s+)?(?:physician|doctor|health\s+professional|healthcare\s+provider)\b/i,
+];
+
+const OPENFDA_LACTATION_EXPLICIT_SAFE_PATTERNS: readonly RegExp[] = [
+  /\bcompatible\s+with\s+breast\s*-?\s*feeding\b/i,
+  /\bconsidered\s+safe\s+(?:during|in)\s+(?:breast\s*-?\s*feeding|lactation)\b/i,
+  /\bno\s+adverse\s+(?:effects?|reactions?)\b[^.]{0,60}\b(?:breast\s*-?\s*fed|nursing)\s+infants?\b/i,
+];
+
+const LACTATION_STATUS_TO_LABEL: Record<LactationSafetyStatus, string> = {
+  safe: "Aman",
+  caution: "Waspada",
+  avoid: "Hindari",
+  info: "Lihat Ringkasan FDA",
+  unavailable: "Data tidak tersedia",
+};
+
+function matchesAnyPattern(text: string, patterns: readonly RegExp[]): boolean {
+  return patterns.some((pattern) => pattern.test(text));
+}
+
+function mapGeminiLactationLevelToStatus(
+  level: string | null | undefined,
+): LactationSafetyStatus {
+  const norm = (level ?? "").trim().toLowerCase();
+  if (norm === "aman" || norm === "safe" || norm === "compatible") return "safe";
+  if (norm === "hindari" || norm === "avoid" || norm === "contraindicated") {
+    return "avoid";
+  }
+  if (norm === "lihat ringkasan fda" || norm === "info") return "info";
+  if (norm === "waspada" || norm === "data terbatas" || norm === "caution") {
+    return "caution";
+  }
+  return "unavailable";
+}
+
+/**
+ * Klasifikasi deterministik & konservatif untuk fallback menyusui dari teks openFDA:
+ * - `avoid` ("Hindari") HANYA bila label secara eksplisit melarang menyusui.
+ * - DILARANG menandai `safe` ("Aman") bila teks menyatakan data pada ASI belum tersedia/belum diketahui.
+ * - Narasi PLLR netral tanpa larangan maupun indikasi waspada -> `info` ("Lihat Ringkasan FDA").
+ */
+export function classifyOpenFdaLactationStatus(
+  rawText: string,
+  geminiSuggestedLevel?: string | null,
+): { status: LactationSafetyStatus; safetyLevel: string } {
+  const cleaned = normalizeWhitespace(rawText);
+  if (!cleaned || isOtcConsumerBoilerplate(cleaned)) {
+    return {
+      status: "unavailable",
+      safetyLevel: LACTATION_STATUS_TO_LABEL.unavailable,
+    };
+  }
+
+  // 1. Hanya tandai 'avoid' bila label secara eksplisit melarang menyusui
+  if (matchesAnyPattern(cleaned, OPENFDA_LACTATION_AVOID_PATTERNS)) {
+    return {
+      status: "avoid",
+      safetyLevel: LACTATION_STATUS_TO_LABEL.avoid,
+    };
+  }
+
+  // 2. Data pada ASI belum tersedia / belum diketahui -> DILARANG 'safe'
+  const hasUnknownData = matchesAnyPattern(cleaned, LACTATION_UNKNOWN_DATA_PATTERNS);
+  if (hasUnknownData) {
+    return {
+      status: "caution",
+      safetyLevel: LACTATION_STATUS_TO_LABEL.caution,
+    };
+  }
+
+  // 3. Peringatan kehati-hatian / pemantauan bayi menyusu -> 'caution'
+  if (matchesAnyPattern(cleaned, OPENFDA_LACTATION_CAUTION_PATTERNS)) {
+    return {
+      status: "caution",
+      safetyLevel: LACTATION_STATUS_TO_LABEL.caution,
+    };
+  }
+
+  // 4. Hanya boleh 'safe' bila ada konfirmasi eksplisit pada teks DAN Gemini sepakat aman
+  const geminiStatus = mapGeminiLactationLevelToStatus(geminiSuggestedLevel);
+  if (
+    geminiStatus === "safe" &&
+    matchesAnyPattern(cleaned, OPENFDA_LACTATION_EXPLICIT_SAFE_PATTERNS)
+  ) {
+    return {
+      status: "safe",
+      safetyLevel: LACTATION_STATUS_TO_LABEL.safe,
+    };
+  }
+
+  // 5. Jangan eskalasi ke 'avoid' tanpa larangan eksplisit; narasi PLLR netral -> 'info'
+  if (geminiStatus === "caution" || geminiStatus === "avoid") {
+    return {
+      status: "caution",
+      safetyLevel: LACTATION_STATUS_TO_LABEL.caution,
+    };
+  }
+
+  return {
+    status: "info",
+    safetyLevel: LACTATION_STATUS_TO_LABEL.info,
+  };
+}
+
+export function buildLactationProfile(params: {
+  lactMed: LactMedData | null;
+  openFda: OpenFdaLabelData | null;
+  extractedFdaLactation: ExtractedFdaLactationProfile | null;
+  geminiLactation: ClinicalMonographSummary["lactation_profile"];
+}): StoredLactationProfile {
+  const { lactMed, openFda, extractedFdaLactation, geminiLactation } = params;
+
+  const cleanSummary =
+    geminiLactation.summary &&
+    normalizeWhitespace(geminiLactation.summary).toLowerCase() !==
+      MISSING_REFERENCE_FALLBACK.toLowerCase()
+      ? normalizeWhitespace(geminiLactation.summary)
+      : null;
+
+  const cleanMonitoring =
+    geminiLactation.infant_monitoring &&
+    normalizeWhitespace(geminiLactation.infant_monitoring).toLowerCase() !==
+      MISSING_REFERENCE_FALLBACK.toLowerCase()
+      ? normalizeWhitespace(geminiLactation.infant_monitoring)
+      : null;
+
+  const lactMedText = lactMed?.summaryText ? normalizeWhitespace(lactMed.summaryText) : "";
+
+  // a. Sumber utama: teks klinis NCBI LactMed tersedia
+  if (lactMed && lactMedText.length > 0) {
+    let status = mapGeminiLactationLevelToStatus(geminiLactation.safety_level);
+    if (status === "unavailable" || status === "info") {
+      status = "caution";
+    }
+    // Pengaman konservatif: jangan pernah menandai Aman jika LactMed sendiri menyatakan data tidak tersedia
+    if (status === "safe" && matchesAnyPattern(lactMedText, LACTATION_UNKNOWN_DATA_PATTERNS)) {
+      status = "caution";
+    }
+
+    return {
+      source: "lactmed",
+      status,
+      safety_level: LACTATION_STATUS_TO_LABEL[status],
+      summary: cleanSummary ?? truncateSection(lactMedText, 2000),
+      infant_monitoring: cleanMonitoring,
+      openfda_field: null,
+      raw_text: null,
+      openfda_url: null,
+      accession_id: lactMed.accessionId,
+      lactmed_url: lactMed.citationUrl,
+      url: lactMed.citationUrl,
+    };
+  }
+
+  // b. Fallback otomatis ke openFDA bila teks klinis LactMed kosong (termasuk LactMed UID-only)
+  if (extractedFdaLactation?.available && extractedFdaLactation.raw_text) {
+    const classified = classifyOpenFdaLactationStatus(
+      extractedFdaLactation.raw_text,
+      geminiLactation.safety_level,
+    );
+
+    return {
+      source: "openfda",
+      status: classified.status,
+      safety_level: classified.safetyLevel,
+      summary: cleanSummary ?? truncateSection(extractedFdaLactation.raw_text, 2000),
+      infant_monitoring: cleanMonitoring,
+      openfda_field: extractedFdaLactation.openfda_field,
+      raw_text: truncateSection(extractedFdaLactation.raw_text, 2000),
+      openfda_url: openFda?.citationUrl ?? null,
+      // Tetap simpan tautan resmi NCBI LactMed bila UID/accession ditemukan
+      accession_id: lactMed?.accessionId ?? null,
+      lactmed_url: lactMed?.citationUrl ?? null,
+      url: openFda?.citationUrl ?? lactMed?.citationUrl ?? null,
+    };
+  }
+
+  // c. Keduanya kosong -> unavailable (DILARANG mengarang data atau memberi status default)
+  return {
+    source: "unavailable",
+    status: "unavailable",
+    safety_level: LACTATION_STATUS_TO_LABEL.unavailable,
+    summary: null,
+    infant_monitoring: null,
+    openfda_field: null,
+    raw_text: null,
+    openfda_url: null,
+    accession_id: lactMed?.accessionId ?? null,
+    lactmed_url: lactMed?.citationUrl ?? null,
+    url: lactMed?.citationUrl ?? null,
+  };
+}
+
 function buildCombinedSourceText(
   drugName: string,
   openFda: OpenFdaLabelData | null,
@@ -274,11 +738,30 @@ function buildCombinedSourceText(
     if (openFda.adverseReactions) {
       sections.push(`ADVERSE REACTIONS (openFDA):\n${openFda.adverseReactions}`);
     }
-    if (openFda.pregnancy) {
+    if (openFda.pregnancy && !isOtcConsumerBoilerplate(openFda.pregnancy)) {
       sections.push(`PREGNANCY (openFDA):\n${openFda.pregnancy}`);
     }
-    if (openFda.nursingMothers) {
-      sections.push(`NURSING MOTHERS / LACTATION (openFDA):\n${openFda.nursingMothers}`);
+    if (openFda.teratogenicEffects && !isOtcConsumerBoilerplate(openFda.teratogenicEffects)) {
+      sections.push(`TERATOGENIC EFFECTS (openFDA):\n${openFda.teratogenicEffects}`);
+    }
+    if (
+      openFda.pregnancyOrBreastFeeding &&
+      !isOtcConsumerBoilerplate(openFda.pregnancyOrBreastFeeding)
+    ) {
+      sections.push(
+        `PREGNANCY OR BREAST FEEDING (openFDA):\n${openFda.pregnancyOrBreastFeeding}`,
+      );
+    }
+
+    const extractedLactation = extractFdaLactationProfile(openFda);
+    if (
+      extractedLactation.available &&
+      extractedLactation.raw_text &&
+      extractedLactation.openfda_field !== "pregnancy_or_breast_feeding"
+    ) {
+      sections.push(
+        `LACTATION / NURSING MOTHERS (openFDA - ${extractedLactation.openfda_field}):\n${extractedLactation.raw_text}`,
+      );
     }
   }
 
@@ -292,31 +775,71 @@ function buildCombinedSourceText(
 function mergePregnancyProfile(
   existingProfile: Record<string, unknown> | null,
   openFdaSummary: string | null,
+  extractedFda: ExtractedFdaPregnancyProfile | null = null,
+  openFdaCitationUrl: string | null = null,
 ): Record<string, unknown> | null {
+  const existingCategory =
+    existingProfile !== null &&
+    typeof existingProfile.category === "string" &&
+    existingProfile.category.trim().length > 0
+      ? existingProfile.category.trim()
+      : null;
+
   const isExistingTga =
     existingProfile !== null &&
     typeof existingProfile.source === "string" &&
-    existingProfile.source.toLowerCase().includes("tga");
+    existingProfile.source.toLowerCase().includes("tga") &&
+    existingCategory !== null;
+
+  const cleanSummary =
+    openFdaSummary && openFdaSummary !== MISSING_REFERENCE_FALLBACK
+      ? normalizeWhitespace(openFdaSummary)
+      : null;
+
+  const effectiveSummary =
+    extractedFda?.format === "unavailable" ? null : cleanSummary;
+
+  const fdaPayload: StoredFdaPregnancyProfile | null = extractedFda
+    ? {
+        format: extractedFda.format,
+        category:
+          extractedFda.format === "legacy_letter" ? extractedFda.category : null,
+        risk_summary_id: effectiveSummary,
+        raw_text: extractedFda.raw_text
+          ? truncateSection(extractedFda.raw_text, 2000)
+          : null,
+        source_url: openFdaCitationUrl,
+      }
+    : null;
 
   if (isExistingTga) {
-    if (openFdaSummary && openFdaSummary !== MISSING_REFERENCE_FALLBACK) {
-      return {
-        ...existingProfile,
-        openfda_summary: openFdaSummary,
-      };
+    const merged: Record<string, unknown> = {
+      ...existingProfile,
+    };
+    if (effectiveSummary) {
+      merged.openfda_summary = effectiveSummary;
     }
-    return existingProfile;
+    if (fdaPayload) {
+      merged.fda = fdaPayload;
+    }
+    return merged;
   }
 
-  if (openFdaSummary && openFdaSummary !== MISSING_REFERENCE_FALLBACK) {
+  // Jangan pernah mengisi atau fallback kategori TGA dari openFDA/Gemini: category wajib null
+  if (effectiveSummary || fdaPayload) {
     return {
       source: "openFDA",
       category: null,
-      safety_statement: openFdaSummary,
+      safety_statement: effectiveSummary,
+      ...(fdaPayload ? { fda: fdaPayload } : {}),
     };
   }
 
-  return existingProfile;
+  return existingProfile &&
+    typeof existingProfile.source === "string" &&
+    existingProfile.source.toLowerCase().includes("tga")
+    ? existingProfile
+    : null;
 }
 
 function buildLockKey(rxcui: string | null, slug: string): string {
@@ -383,7 +906,7 @@ async function fetchAndPersistClinicalProfile(params: {
             summary: MISSING_REFERENCE_FALLBACK,
           },
           lactation_profile: {
-            safety_level: "Data Terbatas" as const,
+            safety_level: "Data tidak tersedia" as const,
             summary: MISSING_REFERENCE_FALLBACK,
             infant_monitoring: null,
           },
@@ -416,6 +939,19 @@ async function fetchAndPersistClinicalProfile(params: {
     });
   }
 
+  const extractedFdaPregnancy = openFda
+    ? extractFdaPregnancyProfile(openFda)
+    : null;
+  const extractedFdaLactation = openFda
+    ? extractFdaLactationProfile(openFda)
+    : null;
+  const resolvedLactationProfile = buildLactationProfile({
+    lactMed,
+    openFda,
+    extractedFdaLactation,
+    geminiLactation: summary.lactation_profile,
+  });
+
   const syncedAtIso = new Date(deps.now()).toISOString();
 
   const saved = await deps.upsertIngredient({
@@ -433,13 +969,10 @@ async function fetchAndPersistClinicalProfile(params: {
     pregnancy_profile: mergePregnancyProfile(
       existing?.pregnancy_profile ?? null,
       summary.pregnancy_summary_openfda,
+      extractedFdaPregnancy,
+      openFda?.citationUrl ?? null,
     ),
-    lactation_profile: {
-      source: lactMed ? "NCBI LactMed" : openFda?.nursingMothers ? "openFDA" : "Referensi Klinis",
-      accession_id: lactMed?.accessionId ?? null,
-      url: lactMed?.citationUrl ?? null,
-      ...summary.lactation_profile,
-    },
+    lactation_profile: resolvedLactationProfile,
     raw_openfda_interactions: openFda?.drugInteractions || existing?.raw_openfda_interactions || null,
     source_citations: mergeCitations(existing?.source_citations, citations),
     needs_review: guardrail.needsReview,
@@ -539,7 +1072,7 @@ export async function discoverGenericDrug(
   }
 
   // 2. Validate drug existence via RxNav and/or openFDA BEFORE calling Gemini (Anti-Spam)
-  const searchCandidate = canonical.usanName ?? canonical.innName;
+  const searchCandidate = canonical.usanName ?? existing?.usan_name ?? canonical.innName;
   let rxNavResult = await deps.validateWithRxNav(searchCandidate);
   if (!rxNavResult && searchCandidate.toLowerCase() !== query.toLowerCase()) {
     rxNavResult = await deps.validateWithRxNav(query);
@@ -929,9 +1462,10 @@ export async function validateDrugWithRxNav(term: string): Promise<RxNavValidati
   return null;
 }
 
-interface RawOpenFdaResult {
+export interface RawOpenFdaResult {
   set_id?: string;
   openfda?: {
+    product_type?: string[];
     brand_name?: string[];
     generic_name?: string[];
     substance_name?: string[];
@@ -947,6 +1481,8 @@ interface RawOpenFdaResult {
   use_in_specific_populations?: string[];
   adverse_reactions?: string[];
   pregnancy?: string[];
+  teratogenic_effects?: string[];
+  pregnancy_or_breast_feeding?: string[];
   nursing_mothers?: string[];
   lactation?: string[];
   drug_interactions?: string[];
@@ -958,11 +1494,10 @@ function mapRawOpenFdaLabel(raw: RawOpenFdaResult, fallbackQueryUrl: string): Op
     ? `https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=${encodeURIComponent(setId)}`
     : fallbackQueryUrl;
 
-  const nursingText = joinOpenFdaField(raw.nursing_mothers ?? raw.lactation, 2500);
-
   return {
     setId,
     citationUrl,
+    productType: raw.openfda?.product_type?.[0] ?? null,
     brandNames: raw.openfda?.brand_name ?? [],
     genericNames: raw.openfda?.generic_name ?? [],
     substanceNames: raw.openfda?.substance_name ?? [],
@@ -979,8 +1514,11 @@ function mapRawOpenFdaLabel(raw: RawOpenFdaResult, fallbackQueryUrl: string): Op
     pediatricUse: joinOpenFdaField(raw.pediatric_use, 2000),
     specificPopulations: joinOpenFdaField(raw.use_in_specific_populations, 2500),
     adverseReactions: joinOpenFdaField(raw.adverse_reactions, 2500),
-    pregnancy: joinOpenFdaField(raw.pregnancy, 2000),
-    nursingMothers: nursingText,
+    pregnancy: joinOpenFdaField(raw.pregnancy, 2500),
+    teratogenicEffects: joinOpenFdaField(raw.teratogenic_effects, 2000),
+    pregnancyOrBreastFeeding: joinOpenFdaField(raw.pregnancy_or_breast_feeding, 2000),
+    lactation: joinOpenFdaField(raw.lactation, 2500),
+    nursingMothers: joinOpenFdaField(raw.nursing_mothers, 2500),
     drugInteractions: joinOpenFdaField(raw.drug_interactions, 12000),
   };
 }
@@ -1001,15 +1539,100 @@ function matchesTermStrictly(values: string[], target: string): boolean {
   });
 }
 
-function scoreOpenFdaLabelRichness(raw: RawOpenFdaResult): number {
+export function isPrescriptionOpenFdaLabel(raw: RawOpenFdaResult): boolean {
+  return Boolean(
+    raw.openfda?.product_type?.some((item) =>
+      item.toUpperCase().includes("HUMAN PRESCRIPTION DRUG"),
+    ),
+  );
+}
+
+export function isOtcOpenFdaLabel(raw: RawOpenFdaResult): boolean {
+  return Boolean(
+    raw.openfda?.product_type?.some((item) => item.toUpperCase().includes("HUMAN OTC DRUG")),
+  );
+}
+
+export function isSingleIngredientOpenFdaLabel(raw: RawOpenFdaResult): boolean {
+  const substanceCount = raw.openfda?.substance_name?.length ?? 0;
+  if (substanceCount > 1) return false;
+  if (substanceCount === 1) return true;
+
+  const generics = raw.openfda?.generic_name ?? [];
+  if (generics.length === 0) return true;
+  return generics.every((g) => !/\band\b|\/|\+|;/i.test(g));
+}
+
+export function scoreOpenFdaLabelRichness(raw: RawOpenFdaResult): number {
   let score = 0;
-  if ((raw.openfda?.substance_name?.length ?? 0) === 1) score += 3;
-  if (raw.dosage_and_administration?.length) score += 4;
+
+  if (isPrescriptionOpenFdaLabel(raw)) {
+    score += 25;
+  } else if (isOtcOpenFdaLabel(raw)) {
+    score -= 10;
+  }
+
+  const substanceCount = raw.openfda?.substance_name?.length ?? 0;
+  if (substanceCount === 1) {
+    score += 12;
+  } else if (substanceCount > 1) {
+    score -= 15;
+  }
+
+  const pregnancyProfile = extractFdaPregnancyProfile(raw);
+  if (pregnancyProfile.format === "legacy_letter" || pregnancyProfile.format === "pllr") {
+    score += 6;
+  }
+
+  const lactationProfile = extractFdaLactationProfile(raw);
+  if (lactationProfile.available) {
+    score += lactationProfile.openfda_field === "pregnancy_or_breast_feeding" ? 2 : 6;
+  }
+
+  const dosageText = joinOpenFdaField(raw.dosage_and_administration, 1000);
+  if (dosageText && !isOtcConsumerBoilerplate(dosageText)) {
+    score += 5;
+  }
+
   if (raw.indications_and_usage?.length) score += 2;
   if (raw.drug_interactions?.length) score += 2;
   if (raw.adverse_reactions?.length) score += 1;
-  if (raw.pregnancy?.length) score += 1;
+  if (raw.use_in_specific_populations?.length) score += 1;
+
   return score;
+}
+
+export function selectBestOpenFdaResult(
+  results: RawOpenFdaResult[],
+  options?: { preferSingleIngredient?: boolean },
+): RawOpenFdaResult | null {
+  if (results.length === 0) return null;
+
+  let pool = results;
+  if (options?.preferSingleIngredient) {
+    const singleOnly = results.filter(isSingleIngredientOpenFdaLabel);
+    if (singleOnly.length > 0) {
+      pool = singleOnly;
+    }
+  }
+
+  const rxPool = pool.filter(isPrescriptionOpenFdaLabel);
+  const candidates = rxPool.length > 0 ? rxPool : pool;
+
+  const sorted = [...candidates].sort(
+    (a, b) => scoreOpenFdaLabelRichness(b) - scoreOpenFdaLabelRichness(a),
+  );
+  return sorted[0] ?? null;
+}
+
+function hasRichClinicalLabel(raw: RawOpenFdaResult): boolean {
+  const preg = extractFdaPregnancyProfile(raw);
+  const lact = extractFdaLactationProfile(raw);
+  return (
+    preg.format !== "unavailable" ||
+    lact.available ||
+    Boolean(raw.dosage_and_administration?.length)
+  );
 }
 
 export async function fetchOpenFdaLabelByGeneric(
@@ -1019,27 +1642,84 @@ export async function fetchOpenFdaLabelByGeneric(
   const safe = sanitizeOpenFdaTerm(term);
   if (safe.length < 2) return null;
 
-  const searchClause = `openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}"`;
-  const url = buildOpenFdaUrl(searchClause, 5);
-  const json = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(url);
-  const results = json?.results ?? [];
-  if (results.length === 0) return null;
+  const isMultiComponentQuery = /\band\b|\/|\+/i.test(safe);
+  const preferSingleIngredient = !isMultiComponentQuery;
 
-  const filtered = options?.strictNameValidation
-    ? results.filter((item) =>
-        matchesTermStrictly(
-          [...(item.openfda?.generic_name ?? []), ...(item.openfda?.substance_name ?? [])],
-          safe,
-        ),
-      )
-    : results;
+  const filterMatched = (items: RawOpenFdaResult[]): RawOpenFdaResult[] =>
+    options?.strictNameValidation
+      ? items.filter((item) =>
+          matchesTermStrictly(
+            [...(item.openfda?.generic_name ?? []), ...(item.openfda?.substance_name ?? [])],
+            safe,
+          ),
+        )
+      : items;
 
-  if (filtered.length === 0) return null;
+  const dedupeBySetId = (items: RawOpenFdaResult[]): RawOpenFdaResult[] => {
+    const seen = new Set<string>();
+    const out: RawOpenFdaResult[] = [];
+    for (const item of items) {
+      const key = item.set_id ?? JSON.stringify(item.openfda?.generic_name ?? []);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  };
 
-  filtered.sort((a, b) => scoreOpenFdaLabelRichness(b) - scoreOpenFdaLabelRichness(a));
+  // Prioritas 1a: Label profesional (HUMAN PRESCRIPTION DRUG) kecocokan persis nama generik (menghindari produk kombinasi opioid seperti Oxycodone+Acetaminophen)
+  const exactRxClause = `openfda.generic_name.exact:"${safe.toUpperCase()}" AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+  const exactRxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
+    buildOpenFdaUrl(exactRxClause, 5),
+  );
+  const exactRxMatches = filterMatched(exactRxJson?.results ?? []);
+  const exactSingleRx = preferSingleIngredient
+    ? exactRxMatches.filter(isSingleIngredientOpenFdaLabel)
+    : exactRxMatches;
+
+  let rxCandidates = exactSingleRx;
+  let winningClause = exactRxClause;
+
+  // Prioritas 1b: Query Rx lebih luas (untuk bentuk garam seperti Cetirizine -> Cetirizine Hydrochloride) bila 1a kosong atau belum kaya data klinis
+  const hasRichExactRx = rxCandidates.some(hasRichClinicalLabel);
+  if (!hasRichExactRx) {
+    const broadRxClause = `(openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+    const broadRxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
+      buildOpenFdaUrl(broadRxClause, 5),
+    );
+    const broadRxMatches = filterMatched(broadRxJson?.results ?? []);
+    const broadSingleRx = preferSingleIngredient
+      ? broadRxMatches.filter(isSingleIngredientOpenFdaLabel)
+      : broadRxMatches;
+
+    if (broadSingleRx.length > 0) {
+      rxCandidates = dedupeBySetId([...rxCandidates, ...broadSingleRx]);
+      winningClause = broadRxClause;
+    }
+  }
+
+  if (rxCandidates.length > 0) {
+    const bestRx = selectBestOpenFdaResult(rxCandidates, { preferSingleIngredient });
+    if (bestRx) {
+      return mapRawOpenFdaLabel(
+        bestRx,
+        `https://api.fda.gov/drug/label.json?search=${encodeURIComponent(winningClause)}&limit=1`,
+      );
+    }
+  }
+
+  // Prioritas 2: Fallback ke label non-Rx / OTC hanya jika benar-benar tidak ada label Rx zat tunggal (tetap tunduk pada filter anti-boilerplate)
+  const fallbackClause = `openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}"`;
+  const fallbackJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
+    buildOpenFdaUrl(fallbackClause, 5),
+  );
+  const fallbackMatched = filterMatched(fallbackJson?.results ?? []);
+  const bestFallback = selectBestOpenFdaResult(fallbackMatched, { preferSingleIngredient });
+  if (!bestFallback) return null;
+
   return mapRawOpenFdaLabel(
-    filtered[0],
-    `https://api.fda.gov/drug/label.json?search=${encodeURIComponent(searchClause)}&limit=1`,
+    bestFallback,
+    `https://api.fda.gov/drug/label.json?search=${encodeURIComponent(fallbackClause)}&limit=1`,
   );
 }
 
@@ -1048,6 +1728,22 @@ export async function fetchOpenFdaLabelByBrand(
 ): Promise<OpenFdaLabelData | null> {
   const safe = sanitizeOpenFdaTerm(brandName);
   if (safe.length < 2) return null;
+
+  // Prioritaskan label Rx terlebih dahulu untuk merek global
+  const rxClause = `openfda.brand_name:"${safe}" AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+  const rxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
+    buildOpenFdaUrl(rxClause, 5),
+  );
+  const rxMatched = (rxJson?.results ?? []).filter((item) =>
+    matchesTermStrictly(item.openfda?.brand_name ?? [], safe),
+  );
+  const bestRx = selectBestOpenFdaResult(rxMatched);
+  if (bestRx) {
+    return mapRawOpenFdaLabel(
+      bestRx,
+      `https://api.fda.gov/drug/label.json?search=${encodeURIComponent(rxClause)}&limit=1`,
+    );
+  }
 
   const searchClause = `openfda.brand_name:"${safe}"`;
   const url = buildOpenFdaUrl(searchClause, 5);
@@ -1058,47 +1754,378 @@ export async function fetchOpenFdaLabelByBrand(
   const matched = results.filter((item) =>
     matchesTermStrictly(item.openfda?.brand_name ?? [], safe),
   );
-  if (matched.length === 0) return null;
+  const best = selectBestOpenFdaResult(matched);
+  if (!best) return null;
 
-  matched.sort((a, b) => scoreOpenFdaLabelRichness(b) - scoreOpenFdaLabelRichness(a));
   return mapRawOpenFdaLabel(
-    matched[0],
+    best,
     `https://api.fda.gov/drug/label.json?search=${encodeURIComponent(searchClause)}&limit=1`,
   );
 }
 
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;|&apos;/gi, "'")
+    .replace(/&ndash;|&#8211;/gi, "–")
+    .replace(/&mdash;|&#8212;/gi, "—")
+    .replace(/&micro;|&#181;/gi, "µ")
+    .replace(/&le;|&#8804;/gi, "≤")
+    .replace(/&ge;|&#8805;/gi, "≥");
+}
+
 function stripXmlTags(xml: string): string {
+  const withoutScriptsOrStyles = xml
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, " ");
   return normalizeWhitespace(
-    xml
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'"),
+    decodeHtmlEntities(withoutScriptsOrStyles.replace(/<[^>]+>/g, " ")),
   );
 }
 
-export function parseLactMedXmlSummary(xml: string): string {
-  if (!xml || !xml.trim()) return "";
+/**
+ * Mengekstrak bagian profesional "Summary of Use during Lactation" dari XML/HTML NCBI Bookshelf
+ * atau teks LactMed secara deterministik. Mengembalikan string kosong untuk `<IdList>` maupun
+ * halaman tantangan bot/reCAPTCHA.
+ */
+export function parseLactMedXmlSummary(content: string): string {
+  if (!content || !content.trim()) return "";
 
-  // NCBI Bookshelf efetch often returns only an <IdList><Id>...</Id></IdList> wrapper without chapter text.
-  if (/<IdList\b/i.test(xml) && !/<sec\b/i.test(xml) && !/<p\b/i.test(xml)) {
+  // Abaikan halaman tantangan reCAPTCHA / bot page
+  if (/RecaptchaChallengePageUi|recaptcha\/challengepage/i.test(content)) {
     return "";
   }
 
-  const summarySectionMatch = xml.match(
-    /<sec[^>]*>\s*<title[^>]*>[^<]*Summary of Use during Lactation[^<]*<\/title>([\s\S]*?)<\/sec>/i,
-  );
-  if (summarySectionMatch) {
-    return truncateSection(stripXmlTags(summarySectionMatch[1]), 2500);
+  // NCBI Bookshelf efetch sering mengembalikan wrapper <IdList><Id>...</Id></IdList> tanpa teks bab.
+  if (/<IdList\b/i.test(content) && !/<sec\b/i.test(content) && !/<p\b/i.test(content)) {
+    return "";
   }
 
-  if (/<p\b/i.test(xml)) {
-    return truncateSection(stripXmlTags(xml.slice(0, 8000)), 2500);
+  // 1. Format XML JATS/Bookshelf: <sec><title>Summary of Use during Lactation</title>...</sec>
+  const xmlSectionMatch = content.match(
+    /<sec[^>]*>\s*<title[^>]*>[^<]*Summary of Use during Lactation[^<]*<\/title>([\s\S]*?)<\/sec>/i,
+  );
+  if (xmlSectionMatch) {
+    return truncateSection(stripXmlTags(xmlSectionMatch[1]), 2500);
+  }
+
+  // 2. Format HTML Bookshelf: <h2 ...>Summary of Use during Lactation</h2> ... hingga heading/section berikutnya
+  const htmlHeadingMatch = content.match(
+    /<h[1-4][^>]*>[\s\S]*?Summary of Use during Lactation[\s\S]*?<\/h[1-4]>([\s\S]*?)(?=<h[1-4]\b|<\/section\b|<div[^>]+(?:class|id)=["'][^"']*(?:sec|section|drug-levels)[^"']*["']|$)/i,
+  );
+  if (htmlHeadingMatch) {
+    const cleaned = stripXmlTags(htmlHeadingMatch[1]);
+    if (cleaned.length >= 20) {
+      return truncateSection(cleaned, 2500);
+    }
+  }
+
+  // 3. Format teks berpenanda (mis. PubChem/LactMed bullet "◉ Summary of Use during Lactation")
+  const plainHeadingMatch = content.match(
+    /Summary of Use during Lactation\s*[:\n\r]+\s*([\s\S]*?)(?=\n\s*(?:◉|Drug Levels|Effects in Breastfed Infants|Effects on Lactation)|$)/i,
+  );
+  if (plainHeadingMatch) {
+    const cleaned = stripXmlTags(plainHeadingMatch[1]);
+    if (cleaned.length >= 20) {
+      return truncateSection(cleaned, 2500);
+    }
+  }
+
+  // 4. Fallback paragraf XML Bookshelf asli (hindari menangkap HTML halaman non-monografi)
+  if (/<(?:book-part|sec)\b/i.test(content) && /<p\b/i.test(content)) {
+    return truncateSection(stripXmlTags(content.slice(0, 8000)), 2500);
   }
 
   return "";
+}
+
+export function extractLactMedSummaryFromHtml(html: string): string {
+  return parseLactMedXmlSummary(html);
+}
+
+/**
+ * Mengekstrak bagian profesional "Summary of Use during Lactation" (dan ringkas
+ * "Effects in Breastfed Infants" bila muat) dari array StringWithMarkup resmi PubChem PUG-View (LactMed).
+ */
+export function parseLactMedSummaryFromPubChemStrings(strings: readonly string[]): string {
+  const cleanedLines = strings
+    .map((line) => normalizeWhitespace(line))
+    .filter((line) => line.length > 0);
+
+  if (cleanedLines.length === 0) return "";
+
+  const summaryParts: string[] = [];
+  const infantEffectParts: string[] = [];
+  let activeSection: "none" | "summary" | "infant" | "other" = "none";
+
+  for (const line of cleanedLines) {
+    const isHeading = /^◉\s*/.test(line);
+    const headingText = line.replace(/^◉\s*/, "").trim();
+
+    if (/^Summary of Use during Lactation\b/i.test(headingText)) {
+      activeSection = "summary";
+      const remainder = headingText.replace(/^Summary of Use during Lactation\s*[:\-–—]?\s*/i, "").trim();
+      if (remainder) summaryParts.push(remainder);
+      continue;
+    }
+
+    if (/^Effects in Breastfed Infants\b/i.test(headingText)) {
+      activeSection = "infant";
+      const remainder = headingText.replace(/^Effects in Breastfed Infants\s*[:\-–—]?\s*/i, "").trim();
+      if (remainder) infantEffectParts.push(remainder);
+      continue;
+    }
+
+    if (isHeading) {
+      activeSection = "other";
+      continue;
+    }
+
+    if (activeSection === "summary") {
+      summaryParts.push(line);
+    } else if (activeSection === "infant" && infantEffectParts.length < 2) {
+      infantEffectParts.push(line);
+    }
+  }
+
+  if (summaryParts.length === 0) {
+    return "";
+  }
+
+  const summaryBlock = summaryParts.join(" ");
+  if (infantEffectParts.length > 0 && summaryBlock.length < 1800) {
+    return truncateSection(
+      `${summaryBlock}\n\nEffects in Breastfed Infants: ${infantEffectParts.join(" ")}`,
+      2500,
+    );
+  }
+
+  return truncateSection(summaryBlock, 2500);
+}
+
+interface PubChemStringWithMarkup {
+  String?: string;
+}
+
+interface PubChemInformationItem {
+  ReferenceNumber?: number;
+  Value?: {
+    StringWithMarkup?: PubChemStringWithMarkup[];
+  };
+}
+
+interface PubChemSectionNode {
+  Information?: PubChemInformationItem[];
+  Section?: PubChemSectionNode[];
+}
+
+interface PubChemReferenceItem {
+  ReferenceNumber?: number;
+  SourceName?: string;
+  SourceID?: string;
+  Name?: string;
+  URL?: string;
+}
+
+interface PubChemViewResponse {
+  Record?: {
+    Reference?: PubChemReferenceItem[];
+    Section?: PubChemSectionNode[];
+  };
+}
+
+export function parseLactMedSummaryFromPubChemView(
+  viewJson: unknown,
+): { summaryText: string; sourceId: string | null; url: string | null; title: string | null } | null {
+  if (!viewJson || typeof viewJson !== "object") return null;
+  const record = (viewJson as PubChemViewResponse).Record;
+  if (!record) return null;
+
+  const lactMedRefs = (record.Reference ?? []).filter(
+    (ref) => typeof ref.SourceName === "string" && /lactmed/i.test(ref.SourceName),
+  );
+  if (lactMedRefs.length === 0) return null;
+
+  const refNumbers = new Set(
+    lactMedRefs
+      .map((ref) => ref.ReferenceNumber)
+      .filter((num): num is number => typeof num === "number"),
+  );
+
+  const collectedStrings: string[] = [];
+  const walk = (section: PubChemSectionNode): void => {
+    for (const info of section.Information ?? []) {
+      if (typeof info.ReferenceNumber === "number" && refNumbers.has(info.ReferenceNumber)) {
+        for (const item of info.Value?.StringWithMarkup ?? []) {
+          if (typeof item.String === "string" && item.String.trim()) {
+            collectedStrings.push(item.String);
+          }
+        }
+      }
+    }
+    for (const child of section.Section ?? []) {
+      walk(child);
+    }
+  };
+
+  for (const sec of record.Section ?? []) {
+    walk(sec);
+  }
+
+  const summaryText = parseLactMedSummaryFromPubChemStrings(collectedStrings);
+  if (!summaryText) return null;
+
+  const primaryRef = lactMedRefs[0];
+  return {
+    summaryText,
+    sourceId: primaryRef.SourceID ?? null,
+    url: primaryRef.URL ?? null,
+    title: primaryRef.Name ?? null,
+  };
+}
+
+interface PubChemLactMedAnnotationEntry {
+  summaryText: string;
+  sourceId: string | null;
+  url: string | null;
+  name: string;
+}
+
+interface PubChemLactMedIndexCache {
+  expiresAt: number;
+  bySourceId: Map<string, PubChemLactMedAnnotationEntry>;
+  byName: Map<string, PubChemLactMedAnnotationEntry>;
+}
+
+const PUBCHEM_LACTMED_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
+let lactMedAnnotationsCache: PubChemLactMedIndexCache | null = null;
+let lactMedAnnotationsInFlight: Promise<PubChemLactMedIndexCache | null> | null = null;
+
+async function loadPubChemLactMedAnnotationsIndex(): Promise<PubChemLactMedIndexCache | null> {
+  if (lactMedAnnotationsCache && Date.now() < lactMedAnnotationsCache.expiresAt) {
+    return lactMedAnnotationsCache;
+  }
+  if (lactMedAnnotationsInFlight) {
+    return lactMedAnnotationsInFlight;
+  }
+
+  lactMedAnnotationsInFlight = (async () => {
+    try {
+      const bySourceId = new Map<string, PubChemLactMedAnnotationEntry>();
+      const byName = new Map<string, PubChemLactMedAnnotationEntry>();
+
+      const baseUrl =
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/annotations/heading/JSON?source=Drugs+and+Lactation+Database+(LactMed)&heading_type=Compound&heading=Effects+During+Pregnancy+and+Lactation";
+
+      const ingestPage = (
+        annotations: Array<{
+          Name?: string;
+          SourceID?: string;
+          URL?: string;
+          Data?: Array<{ Value?: { StringWithMarkup?: PubChemStringWithMarkup[] } }>;
+        }>,
+      ) => {
+        for (const ann of annotations) {
+          const name = typeof ann.Name === "string" ? normalizeWhitespace(ann.Name) : "";
+          const rawStrings = (ann.Data ?? []).flatMap((d) =>
+            (d.Value?.StringWithMarkup ?? [])
+              .map((m) => m.String)
+              .filter((s): s is string => typeof s === "string" && s.trim().length > 0),
+          );
+          const summaryText = parseLactMedSummaryFromPubChemStrings(rawStrings);
+          if (!summaryText) continue;
+
+          const entry: PubChemLactMedAnnotationEntry = {
+            summaryText,
+            sourceId: typeof ann.SourceID === "string" ? ann.SourceID.trim() : null,
+            url: typeof ann.URL === "string" ? ann.URL.trim() : null,
+            name,
+          };
+
+          if (entry.sourceId) {
+            bySourceId.set(entry.sourceId.toLowerCase(), entry);
+          }
+          if (name) {
+            byName.set(name.toLowerCase(), entry);
+          }
+        }
+      };
+
+      const page1 = await fetchJsonSafe<{
+        Annotations?: {
+          TotalPages?: number;
+          Annotation?: Array<{
+            Name?: string;
+            SourceID?: string;
+            URL?: string;
+            Data?: Array<{ Value?: { StringWithMarkup?: PubChemStringWithMarkup[] } }>;
+          }>;
+        };
+      }>(`${baseUrl}&page=1`);
+
+      if (!page1?.Annotations?.Annotation?.length) {
+        return null;
+      }
+      ingestPage(page1.Annotations.Annotation);
+
+      const totalPages = Math.min(page1.Annotations.TotalPages ?? 1, 5);
+      for (let page = 2; page <= totalPages; page++) {
+        const nextPage = await fetchJsonSafe<{
+          Annotations?: {
+            Annotation?: Array<{
+              Name?: string;
+              SourceID?: string;
+              URL?: string;
+              Data?: Array<{ Value?: { StringWithMarkup?: PubChemStringWithMarkup[] } }>;
+            }>;
+          };
+        }>(`${baseUrl}&page=${page}`);
+        if (nextPage?.Annotations?.Annotation?.length) {
+          ingestPage(nextPage.Annotations.Annotation);
+        }
+      }
+
+      const built: PubChemLactMedIndexCache = {
+        expiresAt: Date.now() + PUBCHEM_LACTMED_INDEX_TTL_MS,
+        bySourceId,
+        byName,
+      };
+      lactMedAnnotationsCache = built;
+      return built;
+    } finally {
+      lactMedAnnotationsInFlight = null;
+    }
+  })();
+
+  return lactMedAnnotationsInFlight;
+}
+
+async function fetchLactMedFromPubChemCompound(
+  drugName: string,
+): Promise<{ summaryText: string; sourceId: string | null; url: string | null; title: string | null } | null> {
+  const cidJson = await fetchJsonSafe<{
+    IdentifierList?: { CID?: number[] };
+  }>(
+    `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(drugName)}/cids/JSON`,
+  );
+  const cid = cidJson?.IdentifierList?.CID?.[0];
+  if (!cid) return null;
+
+  const viewJson = await fetchJsonSafe<PubChemViewResponse>(
+    `https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/${cid}/JSON?heading=Effects+During+Pregnancy+and+Lactation`,
+  );
+  return parseLactMedSummaryFromPubChemView(viewJson);
+}
+
+function extractLactMedChapterSourceId(bookEntryId: string | undefined): string | null {
+  if (!bookEntryId) return null;
+  const match = bookEntryId.match(/lactmed\/chapter\/([^/]+)/i);
+  return match?.[1]?.trim() || null;
 }
 
 export async function fetchNcbiLactMed(drugName: string): Promise<LactMedData | null> {
@@ -1108,36 +2135,93 @@ export async function fetchNcbiLactMed(drugName: string): Promise<LactMedData | 
   const apiKey = process.env.NCBI_API_KEY?.trim();
   const keyParam = apiKey ? `&api_key=${encodeURIComponent(apiKey)}` : "";
 
+  // 1. Cari entri resmi LactMed di NCBI Bookshelf E-utilities untuk memperoleh NBK Accession ID & URL
   const searchTerm = `"${safe}"[Title] AND lactmed[Book]`;
   const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=books&term=${encodeURIComponent(searchTerm)}&retmode=json&retmax=3${keyParam}`;
   const searchJson = await fetchJsonSafe<{
     esearchresult?: { idlist?: string[] };
   }>(searchUrl);
 
-  const uid = searchJson?.esearchresult?.idlist?.[0];
-  if (!uid) return null;
+  const uid = searchJson?.esearchresult?.idlist?.[0] ?? null;
 
-  const summaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=books&id=${encodeURIComponent(uid)}&retmode=json${keyParam}`;
-  const summaryJson = await fetchJsonSafe<{
-    result?: Record<string, { title?: string; accessionid?: string; chapteraccessionid?: string }>;
-  }>(summaryUrl);
+  let accessionId: string | null = null;
+  let title = safe;
+  let citationUrl = "https://www.ncbi.nlm.nih.gov/books/NBK501922/";
+  let chapterSourceId: string | null = null;
 
-  const entry = summaryJson?.result?.[uid];
-  const accessionId = entry?.accessionid ?? entry?.chapteraccessionid ?? null;
-  const title = entry?.title ?? safe;
-  const citationUrl = accessionId
-    ? `https://www.ncbi.nlm.nih.gov/books/${encodeURIComponent(accessionId)}/`
-    : "https://www.ncbi.nlm.nih.gov/books/NBK501922/";
+  if (uid) {
+    const summaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=books&id=${encodeURIComponent(uid)}&retmode=json${keyParam}`;
+    const summaryJson = await fetchJsonSafe<{
+      result?: Record<
+        string,
+        { id?: string; title?: string; accessionid?: string; chapteraccessionid?: string }
+      >;
+    }>(summaryUrl);
 
-  const efetchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=books&id=${encodeURIComponent(uid)}&retmode=xml${keyParam}`;
-  const xml = await fetchTextSafe(efetchUrl);
-  const summaryText = xml ? parseLactMedXmlSummary(xml) : "";
+    const entry = summaryJson?.result?.[uid];
+    accessionId = entry?.accessionid ?? entry?.chapteraccessionid ?? null;
+    title = entry?.title ?? safe;
+    chapterSourceId = extractLactMedChapterSourceId(entry?.id);
+    if (accessionId) {
+      citationUrl = `https://www.ncbi.nlm.nih.gov/books/${encodeURIComponent(accessionId)}/`;
+    }
+  }
+
+  // 2. Ambil teks profesional asli "Summary of Use during Lactation" melalui REST JSON resmi NLM PubChem PUG-View (bebas CAPTCHA & tanpa HTML scraping)
+  let summaryText = "";
+  let pubChemUrl: string | null = null;
+
+  const compoundHit =
+    (await fetchLactMedFromPubChemCompound(title)) ??
+    (title.toLowerCase() !== safe.toLowerCase()
+      ? await fetchLactMedFromPubChemCompound(safe)
+      : null);
+
+  if (compoundHit?.summaryText) {
+    summaryText = compoundHit.summaryText;
+    pubChemUrl = compoundHit.url;
+    if (!uid && compoundHit.title) {
+      title = compoundHit.title;
+    }
+  }
+
+  // 3. Fallback ke indeks resmi PubChem PUG-View LactMed Annotations (mencakup garam/entri seperti Ibuprofen LM142 & Tirzepatide)
+  if (!summaryText) {
+    const index = await loadPubChemLactMedAnnotationsIndex();
+    if (index) {
+      const matched =
+        (chapterSourceId ? index.bySourceId.get(chapterSourceId.toLowerCase()) : undefined) ??
+        index.byName.get(title.toLowerCase()) ??
+        index.byName.get(safe.toLowerCase());
+
+      if (matched?.summaryText) {
+        summaryText = matched.summaryText;
+        pubChemUrl = matched.url;
+        if (!uid && matched.name) {
+          title = matched.name;
+        }
+      }
+    }
+  }
+
+  // 4. Fallback tambahan ke efetch XML NCBI Bookshelf bila tersedia
+  if (!summaryText && uid) {
+    const efetchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=books&id=${encodeURIComponent(uid)}&retmode=xml${keyParam}`;
+    const xml = await fetchTextSafe(efetchUrl);
+    if (xml) {
+      summaryText = parseLactMedXmlSummary(xml);
+    }
+  }
+
+  if (!uid && !summaryText) {
+    return null;
+  }
 
   return {
     accessionId,
     title,
     summaryText,
-    citationUrl,
+    citationUrl: accessionId ? citationUrl : (pubChemUrl ?? citationUrl),
   };
 }
 
@@ -1275,12 +2359,18 @@ export async function summarizeClinicalMonographWithGemini(input: {
   const modelCandidates = resolveGeminiFlashModelCandidates();
 
   const systemPrompt = [
-    "Anda adalah apoteker klinis senior yang menyusun ringkasan monografi obat dalam Bahasa Indonesia baku kefarmasian.",
+    "Anda adalah apoteker klinis senior yang menyusun ringkasan monografi obat untuk sistem pendukung keputusan klinis (CDSS) dalam Bahasa Indonesia baku kefarmasian.",
+    "AUDIENS & GAYA BAHASA PROFESIONAL (WAJIB):",
+    "- Audiens adalah APOTEKER dan TENAGA MEDIS (bukan pasien awam). Tulis ringkasan klinis yang padat, objektif, terstruktur, dan langsung dapat dipakai di praktik klinis.",
+    "- DILARANG merangkum bagian monografi, kehamilan, maupun menyusui hanya menjadi imbauan awam generik seperti 'konsultasikan dengan dokter/apoteker/tenaga kesehatan sebelum penggunaan' atau 'tanyakan kepada tenaga medis jika hamil/menyusui'.",
+    "- Fokuskan ringkasan secara spesifik pada fakta klinis dari sumber: transfer plasenta/ekskresi ke ASI, kadar obat di ASI atau paparan bayi, data studi manusia/hewan, risiko spesifik per trimester (mis. penutupan duktus arteriosus, oligohidramnion), penyesuaian dosis ginjal/hati, serta parameter pemantauan klinis.",
     "ATURAN KESELAMATAN MUTLAK:",
     "1. Gunakan HANYA fakta yang tertulis eksplisit di dalam teks referensi openFDA dan NCBI LactMed yang diberikan.",
-    `2. Jika suatu bagian tidak tersedia pada referensi, kembalikan tepat string: "${MISSING_REFERENCE_FALLBACK}". Dilarang mengarang informasi dari memori.`,
+    `2. Jika suatu bagian tidak tersedia pada referensi (atau hanya berupa peringatan kemasan konsumen tanpa data klinis), kembalikan tepat string: "${MISSING_REFERENCE_FALLBACK}" (atau null pada field nullable). Dilarang mengarang informasi dari memori.`,
     "3. Pertahankan SEMUA angka dosis, rentang, interval, dan satuan klinis (mg, mcg, g, mL, IU, jam, /kg, dosis maksimal harian/tunggal) secara PERSIS tanpa membulatkan atau mengubah digit.",
     "4. Jangan menambahkan angka dosis baru yang tidak ada di referensi sumber.",
+    "5. DILARANG mengarang, menebak, atau mengonversi narasi PLLR menjadi huruf kategori kehamilan US FDA (A, B, C, D, X) maupun TGA Australia (A, B1, B2, B3, C, D, X). Ringkaslah isi teks kehamilan openFDA secara faktual tanpa menciptakan huruf kategori.",
+    "6. Untuk profil menyusui (lactation_profile), prioritaskan teks NCBI LactMed jika tersedia; jika tidak tersedia, ringkas/terjemahkan teks menyusui klinis dari openFDA secara faktual tanpa mengubah angka klinis. DILARANG menandai 'Aman' apabila data keberadaan obat pada ASI belum tersedia atau belum diketahui, dan kembalikan 'Data tidak tersedia' beserta pesan fallback bila keduanya kosong.",
   ].join("\n");
 
   const userPrompt = `Susun ringkasan monografi klinis Bahasa Indonesia untuk zat aktif "${input.drugName}" berdasarkan referensi resmi berikut:\n\n<REFERENCE_DATA>\n${input.combinedSourceText}\n</REFERENCE_DATA>`;
@@ -1340,10 +2430,25 @@ export function createDefaultDrugLazyCacheDeps(
       const candidateSlug = slugify(query);
       const escaped = escapeIlikePattern(query);
 
+      if (candidateSlug) {
+        const { data: bySlug, error: slugError } = await supabaseAdmin
+          .from("active_ingredients")
+          .select(INGREDIENT_SELECT_COLUMNS)
+          .eq("slug", candidateSlug)
+          .limit(1)
+          .maybeSingle();
+
+        if (slugError) {
+          throw new Error(`Gagal mencari active_ingredients via slug: ${slugError.message}`);
+        }
+        if (bySlug) return bySlug as unknown as ActiveIngredientRecord;
+      }
+
+      const quotedEscaped = `"${escaped.replace(/"/g, '\\"')}"`;
       const { data: direct, error: directError } = await supabaseAdmin
         .from("active_ingredients")
         .select(INGREDIENT_SELECT_COLUMNS)
-        .or(`slug.eq.${candidateSlug},inn_name.ilike.${escaped},usan_name.ilike.${escaped}`)
+        .or(`inn_name.ilike.${quotedEscaped},usan_name.ilike.${quotedEscaped}`)
         .limit(1)
         .maybeSingle();
 

@@ -8,16 +8,22 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import {
+  TGA_UNAVAILABLE_LABEL,
   formatStrength,
-  getLactationRiskTone,
+  getFdaPregnancyBadgeDisplay,
+  getLactationBadgeDisplay,
   getTgaRiskTone,
+  normalizeOfficialTgaCategory,
   type ClinicalRiskTone,
+  type FdaPregnancySummary,
 } from "@/components/clinical/clinical-helpers";
 import { cn } from "@/lib/utils";
 
 export interface ClinicalSafetyStripProps {
   /** Kategori kehamilan TGA (mis. "A", "B1", "B2", "B3", "C", "D", "X") */
   tgaCategory?: string | null;
+  /** Profil kehamilan US FDA (legacy_letter A/B/C/D/X, pllr, atau unavailable) */
+  fdaPregnancy?: FdaPregnancySummary | null;
   /** Ringkasan keamanan menyusui LactMed (mis. "Aman", "Waspada", "Hindari", "Data Terbatas") */
   lactationLevel?: string | null;
   /** Bentuk sediaan obat (mis. "Tablet", "Sirup", "Kapsul") */
@@ -96,6 +102,7 @@ function RiskIcon({ tone }: { tone: ClinicalRiskTone }) {
 
 export function ClinicalSafetyStrip({
   tgaCategory,
+  fdaPregnancy,
   lactationLevel,
   dosageForm,
   strengthValue,
@@ -107,11 +114,12 @@ export function ClinicalSafetyStrip({
   compact = false,
   className,
 }: ClinicalSafetyStripProps) {
-  const normalizedTga = tgaCategory?.trim().toUpperCase() || null;
+  const normalizedTga = normalizeOfficialTgaCategory(tgaCategory);
   const tgaTone = getTgaRiskTone(normalizedTga);
+  const fdaDisplay = getFdaPregnancyBadgeDisplay(fdaPregnancy);
 
-  const normalizedLactation = lactationLevel?.trim() || null;
-  const lactationTone = getLactationRiskTone(normalizedLactation);
+  const lactationDisplay = getLactationBadgeDisplay(lactationLevel);
+  const lactationTone = lactationDisplay.tone;
 
   const resolvedStrength =
     strengthText?.trim() || formatStrength(strengthValue, strengthUnit);
@@ -128,8 +136,17 @@ export function ClinicalSafetyStrip({
       ? `Terverifikasi: ${cleanSources.slice(0, 3).join(" · ")}`
       : null);
 
-  const showTga = !compact || Boolean(normalizedTga);
-  const showLactation = !compact || Boolean(normalizedLactation);
+  // Kategori TGA WAJIB selalu tampil (termasuk state netral "Data tidak tersedia" saat null)
+  const showTga = true;
+  // US FDA selalu tampil pada halaman detail (!compact), dan pada kartu pencarian bila sudah tersinkronisasi
+  const showFda =
+    !compact ||
+    Boolean(
+      fdaPregnancy &&
+        (fdaDisplay.status !== "unavailable" || fdaPregnancy.isSynced),
+    );
+  // Menyusui selalu tampil pada halaman detail (!compact), dan pada kartu pencarian bila status tersedia
+  const showLactation = !compact || lactationDisplay.status !== "unavailable";
   const showVerified =
     needsReview || Boolean(resolvedVerifiedText) || !compact;
 
@@ -143,6 +160,7 @@ export function ClinicalSafetyStrip({
       {showTga ? (
         <span
           role="listitem"
+          data-tga-status={normalizedTga ? "available" : "unavailable"}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
             TONE_CLASS_MAP[tgaTone],
@@ -155,15 +173,38 @@ export function ClinicalSafetyStrip({
               {normalizedTga}
             </span>
           ) : (
-            <span>Belum Tersedia</span>
+            <span>{TGA_UNAVAILABLE_LABEL}</span>
           )}
         </span>
       ) : null}
 
-      {/* 2. Menyusui (LactMed) */}
+      {/* 2. US FDA Hamil (Legacy Letter A/B/C/D/X, PLLR, atau Data tidak tersedia) */}
+      {showFda ? (
+        <span
+          role="listitem"
+          data-fda-status={fdaDisplay.status}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
+            TONE_CLASS_MAP[fdaDisplay.tone],
+          )}
+        >
+          <RiskIcon tone={fdaDisplay.tone} />
+          <span>FDA Hamil:</span>
+          {fdaDisplay.isMonoCode ? (
+            <span className="font-mono font-semibold tabular-nums">
+              {fdaDisplay.valueText}
+            </span>
+          ) : (
+            <span>{fdaDisplay.valueText}</span>
+          )}
+        </span>
+      ) : null}
+
+      {/* 3. Menyusui (NCBI LactMed / fallback openFDA) */}
       {showLactation ? (
         <span
           role="listitem"
+          data-lactation-status={lactationDisplay.status}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
             TONE_CLASS_MAP[lactationTone],
@@ -175,13 +216,21 @@ export function ClinicalSafetyStrip({
               strokeWidth={1.75}
               aria-hidden="true"
             />
+          ) : lactationTone === "info" ? (
+            <Info
+              className="size-3.5 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
           ) : (
             <RiskIcon tone={lactationTone} />
           )}
           <span>Menyusui:</span>
-          <span className="font-semibold">
-            {normalizedLactation ?? "Data Terbatas"}
-          </span>
+          {lactationDisplay.status === "unavailable" ? (
+            <span>{lactationDisplay.valueText}</span>
+          ) : (
+            <span className="font-semibold">{lactationDisplay.valueText}</span>
+          )}
         </span>
       ) : null}
 

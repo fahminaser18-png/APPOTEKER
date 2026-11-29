@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
@@ -26,6 +27,10 @@ import {
   extractLactationLevel,
   extractPregnancyCategory,
   formatStrength,
+  parseFdaPregnancyDetails,
+  pickStrictestFdaPregnancy,
+  pickStrictestTgaCategory,
+  type FdaPregnancySummary,
 } from "@/components/clinical";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -92,7 +97,39 @@ function SearchSkeletonGrid({ statusText }: { statusText: string }) {
   );
 }
 
-function BrandResultCard({ item }: { item: BrandSearchItem }) {
+function shouldIgnoreCardNavigation(event: React.MouseEvent<HTMLElement>): boolean {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return true;
+  }
+  const selection = window.getSelection()?.toString();
+  if (selection && selection.trim().length > 0) {
+    return true;
+  }
+  const target = event.target as HTMLElement | null;
+  if (!target) return false;
+  return Boolean(target.closest("a, button, input, select, textarea, [role='tab']"));
+}
+
+function toBrandIngredientFdaSummary(ing: {
+  fda_pregnancy_format?: FdaPregnancySummary["format"] | null;
+  fda_pregnancy_category?: FdaPregnancySummary["category"] | null;
+}): FdaPregnancySummary | null {
+  if (!ing.fda_pregnancy_format) return null;
+  return {
+    format: ing.fda_pregnancy_format,
+    category: ing.fda_pregnancy_category ?? null,
+    isSynced: true,
+  };
+}
+
+function BrandResultCard({
+  item,
+  onNavigate,
+}: {
+  item: BrandSearchItem;
+  onNavigate: (href: string) => void;
+}) {
+  const detailHref = `/obat/merek/${item.slug}`;
   const isCombination = item.ingredients.length > 1;
   const primaryIngredient = item.ingredients[0] ?? null;
 
@@ -103,13 +140,36 @@ function BrandResultCard({ item }: { item: BrandSearchItem }) {
       )
     : null;
 
+  const brandFdaSummaries = item.ingredients
+    .map((ing) => toBrandIngredientFdaSummary(ing))
+    .filter((entry): entry is FdaPregnancySummary => entry !== null);
+
+  const brandTopFda: FdaPregnancySummary | null =
+    brandFdaSummaries.length > 0
+      ? isCombination
+        ? pickStrictestFdaPregnancy(brandFdaSummaries)
+        : brandFdaSummaries[0]
+      : null;
+
   return (
-    <article className="flex flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-colors hover:border-brand-primary/40 md:p-5">
+    <article
+      onClick={(event) => {
+        if (!shouldIgnoreCardNavigation(event)) {
+          onNavigate(detailHref);
+        }
+      }}
+      className="group flex cursor-pointer flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none md:p-5"
+    >
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-base font-semibold tracking-tight text-foreground">
-              {item.brand_name}
+              <Link
+                href={detailHref}
+                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {item.brand_name}
+              </Link>
             </h3>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {item.manufacturer ? (
@@ -146,8 +206,13 @@ function BrandResultCard({ item }: { item: BrandSearchItem }) {
         <ClinicalSafetyStrip
           compact
           tgaCategory={
-            !isCombination ? primaryIngredient?.pregnancy_category : null
+            isCombination
+              ? pickStrictestTgaCategory(
+                  item.ingredients.map((ing) => ing.pregnancy_category),
+                )
+              : primaryIngredient?.pregnancy_category
           }
+          fdaPregnancy={brandTopFda}
           dosageForm={item.dosage_form}
           strengthText={!isCombination ? primaryStrength : null}
           verifiedLabel={
@@ -182,12 +247,15 @@ function BrandResultCard({ item }: { item: BrandSearchItem }) {
                     <ClinicalSafetyStrip
                       compact
                       tgaCategory={matched?.pregnancy_category}
+                      fdaPregnancy={
+                        matched ? toBrandIngredientFdaSummary(matched) : null
+                      }
                       strengthValue={matched?.strength_value}
                       strengthUnit={matched?.strength_unit}
                     />
                     <Link
                       href={`/obat/generik/${ing.slug}`}
-                      className="inline-flex items-center gap-1 font-medium text-brand-primary hover:underline"
+                      className="inline-flex min-h-9 items-center gap-1 rounded-md px-1.5 font-medium text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       <span>Monografi {ing.innName}</span>
                       <ArrowRight
@@ -221,8 +289,8 @@ function BrandResultCard({ item }: { item: BrandSearchItem }) {
           Status: {item.registration_status}
         </span>
         <Link
-          href={`/obat/merek/${item.slug}`}
-          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          href={detailHref}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <span>Lihat Profil Merek</span>
           <ArrowRight
@@ -236,17 +304,37 @@ function BrandResultCard({ item }: { item: BrandSearchItem }) {
   );
 }
 
-function GenericResultCard({ item }: { item: GenericSearchItem }) {
+function GenericResultCard({
+  item,
+  onNavigate,
+}: {
+  item: GenericSearchItem;
+  onNavigate: (href: string) => void;
+}) {
+  const detailHref = `/obat/generik/${item.slug}`;
   const tgaCategory = extractPregnancyCategory(item.pregnancy_profile);
+  const fdaPregnancy = parseFdaPregnancyDetails(item.pregnancy_profile);
   const lactationLevel = extractLactationLevel(item.lactation_profile);
 
   return (
-    <article className="flex flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-colors hover:border-brand-primary/40 md:p-5">
+    <article
+      onClick={(event) => {
+        if (!shouldIgnoreCardNavigation(event)) {
+          onNavigate(detailHref);
+        }
+      }}
+      className="group flex cursor-pointer flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none md:p-5"
+    >
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-base font-semibold tracking-tight text-foreground">
-              {item.inn_name}
+              <Link
+                href={detailHref}
+                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {item.inn_name}
+              </Link>
             </h3>
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
               {item.usan_name &&
@@ -266,6 +354,7 @@ function GenericResultCard({ item }: { item: GenericSearchItem }) {
 
         <ClinicalSafetyStrip
           tgaCategory={tgaCategory}
+          fdaPregnancy={fdaPregnancy}
           lactationLevel={lactationLevel}
           needsReview={item.needs_review}
           verifiedLabel={
@@ -298,8 +387,8 @@ function GenericResultCard({ item }: { item: GenericSearchItem }) {
           )}
         </span>
         <Link
-          href={`/obat/generik/${item.slug}`}
-          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          href={detailHref}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <span>Buka Monografi</span>
           <ArrowRight
@@ -315,18 +404,34 @@ function GenericResultCard({ item }: { item: GenericSearchItem }) {
 
 function DiscoveredGenericCard({
   ingredient,
+  onNavigate,
 }: {
   ingredient: ActiveIngredientRecord;
+  onNavigate: (href: string) => void;
 }) {
+  const detailHref = `/obat/generik/${ingredient.slug}`;
   const tgaCategory = extractPregnancyCategory(ingredient.pregnancy_profile);
+  const fdaPregnancy = parseFdaPregnancyDetails(ingredient.pregnancy_profile);
   const lactationLevel = extractLactationLevel(ingredient.lactation_profile);
 
   return (
-    <article className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
+    <article
+      onClick={(event) => {
+        if (!shouldIgnoreCardNavigation(event)) {
+          onNavigate(detailHref);
+        }
+      }}
+      className="group flex cursor-pointer flex-col gap-4 rounded-xl border border-border bg-card p-5 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none"
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold tracking-tight text-foreground">
-            {ingredient.inn_name}
+            <Link
+              href={detailHref}
+              className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {ingredient.inn_name}
+            </Link>
           </h3>
           {ingredient.drug_class ? (
             <p className="mt-0.5 text-sm text-muted-foreground">
@@ -343,6 +448,7 @@ function DiscoveredGenericCard({
 
       <ClinicalSafetyStrip
         tgaCategory={tgaCategory}
+        fdaPregnancy={fdaPregnancy}
         lactationLevel={lactationLevel}
         needsReview={ingredient.needs_review}
         verifiedSources={ingredient.source_citations.map((c) => c.source)}
@@ -362,8 +468,8 @@ function DiscoveredGenericCard({
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <SourceCitationList citations={ingredient.source_citations} />
         <Link
-          href={`/obat/generik/${ingredient.slug}`}
-          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          href={detailHref}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <span>Buka Monografi Lengkap</span>
           <ArrowRight
@@ -377,16 +483,35 @@ function DiscoveredGenericCard({
   );
 }
 
-function DiscoveredBrandCard({ data }: { data: DiscoveredBrandPayload }) {
+function DiscoveredBrandCard({
+  data,
+  onNavigate,
+}: {
+  data: DiscoveredBrandPayload;
+  onNavigate: (href: string) => void;
+}) {
   const { product, ingredients } = data;
+  const detailHref = `/obat/merek/${product.slug}`;
   const firstIngredient = ingredients[0] ?? null;
 
   return (
-    <article className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
+    <article
+      onClick={(event) => {
+        if (!shouldIgnoreCardNavigation(event)) {
+          onNavigate(detailHref);
+        }
+      }}
+      className="group flex cursor-pointer flex-col gap-4 rounded-xl border border-border bg-card p-5 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none"
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold tracking-tight text-foreground">
-            {product.brand_name}
+            <Link
+              href={detailHref}
+              className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {product.brand_name}
+            </Link>
           </h3>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {product.manufacturer ? <span>{product.manufacturer}</span> : null}
@@ -411,6 +536,7 @@ function DiscoveredBrandCard({ data }: { data: DiscoveredBrandPayload }) {
               <div className="flex flex-col gap-3">
                 <ClinicalSafetyStrip
                   tgaCategory={extractPregnancyCategory(full.pregnancy_profile)}
+                  fdaPregnancy={parseFdaPregnancyDetails(full.pregnancy_profile)}
                   lactationLevel={extractLactationLevel(full.lactation_profile)}
                   dosageForm={product.dosage_form}
                   needsReview={full.needs_review}
@@ -430,6 +556,9 @@ function DiscoveredBrandCard({ data }: { data: DiscoveredBrandPayload }) {
         <div className="flex flex-col gap-3">
           <ClinicalSafetyStrip
             tgaCategory={extractPregnancyCategory(
+              firstIngredient.pregnancy_profile,
+            )}
+            fdaPregnancy={parseFdaPregnancyDetails(
               firstIngredient.pregnancy_profile,
             )}
             lactationLevel={extractLactationLevel(
@@ -452,8 +581,8 @@ function DiscoveredBrandCard({ data }: { data: DiscoveredBrandPayload }) {
 
       <div className="flex justify-end border-t border-border pt-3">
         <Link
-          href={`/obat/merek/${product.slug}`}
-          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          href={detailHref}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <span>Lihat Profil Merek</span>
           <ArrowRight
@@ -467,18 +596,31 @@ function DiscoveredBrandCard({ data }: { data: DiscoveredBrandPayload }) {
   );
 }
 
-export function DrugSearchWorkspace() {
+export interface DrugSearchWorkspaceProps {
+  initialMode?: SearchMode;
+  initialQuery?: string;
+}
+
+export function DrugSearchWorkspace({
+  initialMode = "brand",
+  initialQuery = "",
+}: DrugSearchWorkspaceProps = {}) {
+  const router = useRouter();
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const inputId = React.useId();
 
-  const [mode, setMode] = React.useState<SearchMode>("brand");
-  const [query, setQuery] = React.useState("");
-  const [lastSearchedQuery, setLastSearchedQuery] = React.useState("");
+  const [mode, setMode] = React.useState<SearchMode>(initialMode);
+  const [query, setQuery] = React.useState(initialQuery);
+  const [lastSearchedQuery, setLastSearchedQuery] = React.useState(
+    initialQuery.trim().length >= 2 ? initialQuery.trim() : "",
+  );
   const [validationMessage, setValidationMessage] = React.useState<
     string | null
   >(null);
 
-  const [isSearching, setIsSearching] = React.useState(false);
+  const [isSearching, setIsSearching] = React.useState(
+    initialQuery.trim().length >= 2,
+  );
   const [loadingStageText, setLoadingStageText] = React.useState(
     "Mencari di katalog obat...",
   );
@@ -493,6 +635,13 @@ export function DrugSearchWorkspace() {
     string | null
   >(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  const navigateToDetail = React.useCallback(
+    (href: string) => {
+      router.push(href);
+    },
+    [router],
+  );
 
   function resetResults() {
     setSearchResult(null);
@@ -631,6 +780,91 @@ export function DrugSearchWorkspace() {
       setIsSearching(false);
     }
   }
+
+  React.useEffect(() => {
+    const cleaned = initialQuery.trim();
+    if (cleaned.length < 2) {
+      return;
+    }
+
+    let isActive = true;
+    const controller = new AbortController();
+
+    async function runInitialSearch() {
+      try {
+        const response = await fetch(
+          `/api/drugs/search?mode=${encodeURIComponent(initialMode)}&q=${encodeURIComponent(cleaned)}`,
+          { signal: controller.signal },
+        );
+
+        if (!isActive) return;
+
+        if (!response.ok) {
+          const errPayload = (await response.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          setErrorMessage(
+            errPayload.error ??
+              "Pencarian katalog sedang mengalami kendala. Silakan coba kembali sebentar lagi.",
+          );
+          return;
+        }
+
+        const data = (await response.json()) as DrugSearchResult;
+        if (!isActive) return;
+
+        if (data.items.length > 0 || initialMode === "generic") {
+          setSearchResult(data);
+          return;
+        }
+
+        setLoadingStageText(
+          "Memeriksa referensi openFDA untuk merek global...",
+        );
+        const discoverResponse = await fetch(
+          `/api/drugs/discover?mode=brand&q=${encodeURIComponent(cleaned)}`,
+          { signal: controller.signal },
+        );
+
+        if (!isActive) return;
+
+        if (discoverResponse.ok) {
+          const discoverData =
+            (await discoverResponse.json()) as BrandDiscoveryResult;
+          if (!isActive) return;
+          if (discoverData.found) {
+            setDiscoveredBrand({
+              product: discoverData.product,
+              ingredients: discoverData.ingredients,
+            });
+            return;
+          }
+        }
+        setShowSuggestBrand(true);
+      } catch (error: unknown) {
+        if (
+          !isActive ||
+          (error instanceof DOMException && error.name === "AbortError")
+        ) {
+          return;
+        }
+        setErrorMessage(
+          "Koneksi terputus saat mencari data obat. Periksa jaringan lalu coba kembali.",
+        );
+      } finally {
+        if (isActive) {
+          setIsSearching(false);
+        }
+      }
+    }
+
+    void runInitialSearch();
+
+    return () => {
+      isActive = false;
+      controller.abort();
+    };
+  }, [initialMode, initialQuery]);
 
   function handleFormSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -878,7 +1112,11 @@ export function DrugSearchWorkspace() {
           </div>
           <div className="grid grid-cols-1 gap-3 md:gap-4 xl:grid-cols-2">
             {searchResult.items.map((item) => (
-              <BrandResultCard key={item.id} item={item} />
+              <BrandResultCard
+                key={item.id}
+                item={item}
+                onNavigate={navigateToDetail}
+              />
             ))}
           </div>
         </section>
@@ -907,7 +1145,11 @@ export function DrugSearchWorkspace() {
           </div>
           <div className="grid grid-cols-1 gap-3 md:gap-4 xl:grid-cols-2">
             {searchResult.items.map((item) => (
-              <GenericResultCard key={item.id} item={item} />
+              <GenericResultCard
+                key={item.id}
+                item={item}
+                onNavigate={navigateToDetail}
+              />
             ))}
           </div>
         </section>
@@ -922,7 +1164,10 @@ export function DrugSearchWorkspace() {
           <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
             Ditemukan pada Referensi Global
           </h2>
-          <DiscoveredBrandCard data={discoveredBrand} />
+          <DiscoveredBrandCard
+            data={discoveredBrand}
+            onNavigate={navigateToDetail}
+          />
         </section>
       ) : null}
 
@@ -935,7 +1180,10 @@ export function DrugSearchWorkspace() {
           <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
             Profil Klinis Referensi Internasional
           </h2>
-          <DiscoveredGenericCard ingredient={discoveredGeneric} />
+          <DiscoveredGenericCard
+            ingredient={discoveredGeneric}
+            onNavigate={navigateToDetail}
+          />
         </section>
       ) : null}
 
