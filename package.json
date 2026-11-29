@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "seed:indeks-obat": "tsx scripts/seed-indeks-obat.ts",
-    "seed:tga": "tsx scripts/seed-tga.ts"
+    "seed:tga": "tsx scripts/seed-tga.ts",
+    "prewarm:drugs": "tsx scripts/prewarm-drugs.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.128",

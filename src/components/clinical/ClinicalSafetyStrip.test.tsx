@@ -313,4 +313,18 @@ describe("ClinicalSafetyStrip TGA null/unavailable safety", () => {
     expect(html).toContain("Data tidak tersedia");
     expect(html).not.toContain("bg-clinical-safe-bg");
   });
+
+  it("hides internal RxNav/RxNorm citations and RxCUI badges from user-facing UI", () => {
+    const html = renderToStaticMarkup(
+      <ClinicalSafetyStrip
+        tgaCategory="A"
+        verifiedSources={["RxNav / RxNorm", "openFDA", "NCBI LactMed"]}
+      />,
+    );
+
+    expect(html).not.toContain("RxNav");
+    expect(html).not.toContain("RxNorm");
+    expect(html).toContain("openFDA");
+    expect(html).toContain("NCBI LactMed");
+  });
 });

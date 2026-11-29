@@ -798,11 +798,6 @@ export function IngredientMonographView({
                     ATC {current.atc_code}
                   </span>
                 ) : null}
-                {current.rxcui ? (
-                  <span className="font-mono tabular-nums">
-                    RxCUI {current.rxcui}
-                  </span>
-                ) : null}
               </div>
             </div>
 

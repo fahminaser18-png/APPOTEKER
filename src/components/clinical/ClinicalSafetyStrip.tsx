@@ -128,7 +128,11 @@ export function ClinicalSafetyStrip({
 
   const cleanSources = (verifiedSources ?? [])
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter((s) => {
+      if (!s) return false;
+      const lower = s.toLowerCase();
+      return !lower.includes("rxnav") && !lower.includes("rxnorm");
+    });
 
   const resolvedVerifiedText =
     verifiedLabel?.trim() ||

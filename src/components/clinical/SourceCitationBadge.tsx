@@ -124,12 +124,22 @@ export interface SourceCitationListProps {
   className?: string;
 }
 
+function isInternalNonClinicalCitation(source: string | undefined): boolean {
+  if (!source) return false;
+  const lower = source.toLowerCase();
+  return lower.includes("rxnav") || lower.includes("rxnorm");
+}
+
 export function SourceCitationList({
   citations,
   catalogSource,
   className,
 }: SourceCitationListProps) {
-  if (!catalogSource && citations.length === 0) {
+  const visibleCitations = citations.filter(
+    (citation) => !isInternalNonClinicalCitation(citation.source),
+  );
+
+  if (!catalogSource && visibleCitations.length === 0) {
     return null;
   }
 
@@ -141,7 +151,7 @@ export function SourceCitationList({
       {catalogSource ? (
         <CatalogSourceBadge sourceType={catalogSource} />
       ) : null}
-      {citations.map((citation, index) => (
+      {visibleCitations.map((citation, index) => (
         <SourceCitationBadge
           key={`${citation.source}-${citation.url ?? index}`}
           source={citation.source}

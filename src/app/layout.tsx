@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { ThemeProvider } from "@/components/providers/theme-provider";
+import { getSiteUrl } from "@/lib/seo/site-url";
 import { cn } from "@/lib/utils";
 import "./globals.css";
 
@@ -19,6 +20,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(getSiteUrl()),
   title: {
     default: "Appoteker — Pusat Informasi Obat & CDSS Kefarmasian",
     template: "%s | Appoteker",

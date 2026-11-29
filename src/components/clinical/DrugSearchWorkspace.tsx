@@ -375,11 +375,11 @@ function GenericResultCard({
 
       <div className="flex items-center justify-between border-t border-border pt-3">
         <span className="text-xs text-muted-foreground">
-          {item.rxcui ? (
+          {item.atc_code ? (
             <>
-              RxCUI{" "}
+              ATC{" "}
               <span className="font-mono tabular-nums text-foreground">
-                {item.rxcui}
+                {item.atc_code}
               </span>
             </>
           ) : (
@@ -439,9 +439,9 @@ function DiscoveredGenericCard({
             </p>
           ) : null}
         </div>
-        {ingredient.rxcui ? (
+        {ingredient.atc_code ? (
           <span className="rounded-md border border-border bg-muted px-2 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
-            RxCUI {ingredient.rxcui}
+            ATC {ingredient.atc_code}
           </span>
         ) : null}
       </div>

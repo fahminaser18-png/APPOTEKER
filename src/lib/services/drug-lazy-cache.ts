@@ -818,6 +818,8 @@ function mergePregnancyProfile(
     };
     if (effectiveSummary) {
       merged.openfda_summary = effectiveSummary;
+    } else if (extractedFda?.format === "unavailable") {
+      delete merged.openfda_summary;
     }
     if (fdaPayload) {
       merged.fda = fdaPayload;
@@ -916,14 +918,6 @@ async function fetchAndPersistClinicalProfile(params: {
   const guardrail = validateClinicalNumbers(combinedSourceText, summary);
 
   const citations: SourceCitation[] = [];
-  if (rxcui || openFda?.rxcui) {
-    const resolvedRxcui = rxcui ?? openFda?.rxcui ?? "";
-    citations.push({
-      source: "RxNav / RxNorm",
-      url: `https://mor.nlm.nih.gov/RxNav/search?searchBy=RXCUI&searchTerm=${encodeURIComponent(resolvedRxcui)}`,
-      note: `RxCUI ${resolvedRxcui}`,
-    });
-  }
   if (openFda) {
     citations.push({
       source: "openFDA",
@@ -938,6 +932,11 @@ async function fetchAndPersistClinicalProfile(params: {
       note: lactMed.accessionId ?? lactMed.title,
     });
   }
+
+  const existingClinicalCitations = (existing?.source_citations ?? []).filter((item) => {
+    const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
+    return !src.includes("rxnav") && !src.includes("rxnorm");
+  });
 
   const extractedFdaPregnancy = openFda
     ? extractFdaPregnancyProfile(openFda)
@@ -974,7 +973,7 @@ async function fetchAndPersistClinicalProfile(params: {
     ),
     lactation_profile: resolvedLactationProfile,
     raw_openfda_interactions: openFda?.drugInteractions || existing?.raw_openfda_interactions || null,
-    source_citations: mergeCitations(existing?.source_citations, citations),
+    source_citations: mergeCitations(existingClinicalCitations, citations),
     needs_review: guardrail.needsReview,
     clinical_synced_at: syncedAtIso,
   });
@@ -997,33 +996,74 @@ async function fetchAndPersistClinicalProfile(params: {
   return saved;
 }
 
+export class ExternalApiRateLimitError extends Error {
+  readonly statusCode = 429;
+  readonly url: string;
+
+  constructor(url: string, message?: string) {
+    super(message ?? `HTTP 429 Too Many Requests dari ${url}`);
+    this.name = "ExternalApiRateLimitError";
+    this.url = url;
+  }
+}
+
+export type RefreshClinicalProfileResult =
+  | { status: "updated"; ingredient: ActiveIngredientRecord }
+  | { status: "locked" };
+
+export async function refreshIngredientClinicalProfile(
+  ingredient: ActiveIngredientRecord,
+  deps: DrugLazyCacheDeps,
+): Promise<RefreshClinicalProfileResult> {
+  const lockKey = buildLockKey(ingredient.rxcui, ingredient.slug);
+  const acquired = await deps.acquireLock(lockKey, LOCK_TTL_SECONDS);
+  if (!acquired) {
+    return { status: "locked" };
+  }
+
+  try {
+    const canonical = canonicalizeIngredientName(ingredient.inn_name);
+    const lookupTerm = ingredient.usan_name ?? canonical.usanName ?? ingredient.inn_name;
+
+    let resolvedRxcui = ingredient.rxcui;
+    let rxNavSynonyms: string[] = [];
+    if (!resolvedRxcui) {
+      let rxNav = await deps.validateWithRxNav(lookupTerm);
+      if (!rxNav && lookupTerm.toLowerCase() !== ingredient.inn_name.toLowerCase()) {
+        rxNav = await deps.validateWithRxNav(ingredient.inn_name);
+      }
+      if (rxNav) {
+        resolvedRxcui = rxNav.rxcui;
+        rxNavSynonyms = rxNav.synonyms;
+      }
+    }
+
+    const updated = await fetchAndPersistClinicalProfile({
+      existing: ingredient,
+      query: ingredient.inn_name,
+      canonicalInnName: ingredient.inn_name,
+      usanName: ingredient.usan_name ?? canonical.usanName,
+      slug: ingredient.slug,
+      rxcui: resolvedRxcui,
+      extraSynonyms: dedupeCaseInsensitive([...canonical.synonyms, ...rxNavSynonyms]),
+      deps,
+    });
+
+    return { status: "updated", ingredient: updated };
+  } finally {
+    await deps.releaseLock(lockKey);
+  }
+}
+
 export async function refreshStaleIngredientInBackground(
   ingredient: ActiveIngredientRecord,
   deps: DrugLazyCacheDeps,
 ): Promise<void> {
-  const lockKey = buildLockKey(ingredient.rxcui, ingredient.slug);
-  const acquired = await deps.acquireLock(lockKey, LOCK_TTL_SECONDS);
-  if (!acquired) {
-    // Another worker is already refreshing this ingredient
-    return;
-  }
-
   try {
-    await fetchAndPersistClinicalProfile({
-      existing: ingredient,
-      query: ingredient.inn_name,
-      canonicalInnName: ingredient.inn_name,
-      usanName: ingredient.usan_name,
-      slug: ingredient.slug,
-      rxcui: ingredient.rxcui,
-      extraSynonyms: [],
-      deps,
-    });
+    await refreshIngredientClinicalProfile(ingredient, deps);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[drug-lazy-cache] Background refresh gagal untuk ${ingredient.slug}:`, message);
-  } finally {
-    await deps.releaseLock(lockKey);
   }
 }
 
@@ -1347,11 +1387,17 @@ async function fetchJsonSafe<T>(url: string): Promise<T | null> {
       signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
       cache: "no-store",
     });
+    if (response.status === 429) {
+      throw new ExternalApiRateLimitError(url);
+    }
     if (!response.ok) {
       return null;
     }
     return (await response.json()) as T;
   } catch (error: unknown) {
+    if (error instanceof ExternalApiRateLimitError) {
+      throw error;
+    }
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[drug-lazy-cache] Gagal fetch JSON dari ${url}:`, message);
     return null;
@@ -1364,11 +1410,17 @@ async function fetchTextSafe(url: string): Promise<string | null> {
       signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
       cache: "no-store",
     });
+    if (response.status === 429) {
+      throw new ExternalApiRateLimitError(url);
+    }
     if (!response.ok) {
       return null;
     }
     return await response.text();
   } catch (error: unknown) {
+    if (error instanceof ExternalApiRateLimitError) {
+      throw error;
+    }
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[drug-lazy-cache] Gagal fetch text dari ${url}:`, message);
     return null;

@@ -381,11 +381,6 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
                   ATC {singleItem.ingredient.atc_code}
                 </span>
               ) : null}
-              {singleItem.ingredient.rxcui ? (
-                <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground">
-                  RxCUI {singleItem.ingredient.rxcui}
-                </span>
-              ) : null}
             </div>
 
             <Link

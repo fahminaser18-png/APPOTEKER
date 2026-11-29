@@ -230,19 +230,14 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
             ) : null}
           </div>
 
-          {/* Identitas Kode Klinis (ATC & RxCUI dalam font-mono tabular-nums) */}
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {ingredient.atc_code ? (
+          {/* Identitas Kode Klinis ATC (font-mono tabular-nums) */}
+          {ingredient.atc_code ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <span className="rounded-md border border-border bg-muted px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
                 ATC {ingredient.atc_code}
               </span>
-            ) : null}
-            {ingredient.rxcui ? (
-              <span className="rounded-md border border-border bg-muted px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
-                RxCUI {ingredient.rxcui}
-              </span>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
 
         {/* ClinicalSafetyStrip tepat di bawah header obat */}
