@@ -14,7 +14,8 @@ export function hasSupabaseAuthCookie(
 /**
  * Daftar jalur halaman/file yang diizinkan tanpa sesi login Supabase.
  * Sesuai kebijakan Wajib Login penuh: HANYA /login, /register, /auth/callback,
- * /robots.txt, aset statis Next.js, serta helper sesi /api/auth/me & /api/auth/logout.
+ * /robots.txt, aset statis Next.js, helper sesi /api/auth/me & /api/auth/logout,
+ * serta endpoint cron server-to-server /api/cron/prewarm (dilindungi CRON_SECRET sendiri).
  */
 export function isUnauthenticatedAllowedPath(pathname: string): boolean {
   if (
@@ -23,7 +24,8 @@ export function isUnauthenticatedAllowedPath(pathname: string): boolean {
     pathname === "/auth/callback" ||
     pathname === "/robots.txt" ||
     pathname === "/api/auth/me" ||
-    pathname === "/api/auth/logout"
+    pathname === "/api/auth/logout" ||
+    pathname === "/api/cron/prewarm"
   ) {
     return true;
   }
@@ -51,6 +53,11 @@ export async function updateSupabaseSession(
   request: NextRequest,
 ): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname;
+  // Rute cron server-to-server memakai autentikasi CRON_SECRET sendiri (tanpa sesi cookie user)
+  if (pathname === "/api/cron/prewarm") {
+    return NextResponse.next({ request });
+  }
+
   const isAllowedWithoutLogin = isUnauthenticatedAllowedPath(pathname);
   const isApiRoute = pathname.startsWith("/api/");
 

@@ -959,9 +959,7 @@ async function fetchAndPersistClinicalProfile(params: {
     return !src.includes("rxnav") && !src.includes("rxnorm");
   });
 
-  const extractedFdaPregnancy = openFda
-    ? extractFdaPregnancyProfile(openFda)
-    : null;
+  const extractedFdaPregnancy = extractFdaPregnancyProfile(openFda);
   const extractedFdaLactation = openFda
     ? extractFdaLactationProfile(openFda)
     : null;
