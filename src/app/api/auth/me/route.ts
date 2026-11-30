@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  loadDailyFeatureUsageSummary,
   loadOrEnsureUserProfile,
   toClientAccountUser,
 } from "@/lib/auth/profile";
@@ -8,7 +9,7 @@ import { getAuthenticatedUser } from "@/lib/supabase/server";
 
 /**
  * GET /api/auth/me
- * Mengembalikan ringkasan sesi akun & kuota Free Tester aktif untuk UI App Shell.
+ * Mengembalikan ringkasan sesi akun, tier, role, dan kuota harian per fitur (WIB) untuk UI App Shell.
  */
 export async function GET(request: Request) {
   try {
@@ -32,11 +33,10 @@ export async function GET(request: Request) {
           : null;
 
     const supabaseAdmin = createSupabaseAdminClient();
-    const profile = await loadOrEnsureUserProfile(
-      authUser.id,
-      supabaseAdmin,
-      fullNameMeta,
-    );
+    const [profile, dailyUsage] = await Promise.all([
+      loadOrEnsureUserProfile(authUser.id, supabaseAdmin, fullNameMeta),
+      loadDailyFeatureUsageSummary(authUser.id, supabaseAdmin),
+    ]);
 
     const accountUser = toClientAccountUser(
       {
@@ -45,6 +45,7 @@ export async function GET(request: Request) {
         fullNameFallback: fullNameMeta,
       },
       profile,
+      dailyUsage,
     );
 
     return NextResponse.json(

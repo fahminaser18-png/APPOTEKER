@@ -7,8 +7,10 @@ import {
   AlertTriangle,
   ArrowRight,
   Building2,
+  Clock,
   FlaskConical,
   Globe,
+  KeyRound,
   Loader2,
   Package,
   Pill,
@@ -32,9 +34,12 @@ import {
   pickStrictestTgaCategory,
   type FdaPregnancySummary,
 } from "@/components/clinical";
+import { useAccount } from "@/components/providers/account-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
+import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
 import type {
   ActiveIngredientRecord,
   BrandDiscoveryResult,
@@ -52,6 +57,26 @@ type SearchMode = "brand" | "generic";
 interface DiscoveredBrandPayload {
   product: DrugProductRecord;
   ingredients: ActiveIngredientRecord[];
+}
+
+type DiscoveryAccessNotice =
+  | {
+      type: "byok_required";
+      message: string;
+    }
+  | {
+      type: "quota_exceeded";
+      limit: number;
+      resetAt: string;
+      message: string;
+    };
+
+interface DiscoverErrorPayload {
+  code?: string;
+  error?: string;
+  limit?: number;
+  resetAt?: string;
+  quota?: DailyFeatureQuotaSnapshot | null;
 }
 
 function SearchSkeletonGrid({ statusText }: { statusText: string }) {
@@ -606,6 +631,7 @@ export function DrugSearchWorkspace({
   initialQuery = "",
 }: DrugSearchWorkspaceProps = {}) {
   const router = useRouter();
+  const { openByokModal, updateFeatureQuota, refreshAccount } = useAccount();
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const inputId = React.useId();
 
@@ -634,6 +660,8 @@ export function DrugSearchWorkspace({
   const [genericNotFoundMessage, setGenericNotFoundMessage] = React.useState<
     string | null
   >(null);
+  const [accessNotice, setAccessNotice] =
+    React.useState<DiscoveryAccessNotice | null>(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   const navigateToDetail = React.useCallback(
@@ -643,12 +671,57 @@ export function DrugSearchWorkspace({
     [router],
   );
 
+  const handleDiscoverDenied = React.useCallback(
+    (status: number, payload: DiscoverErrorPayload): boolean => {
+      if (status === 401 || payload.code === "AUTH_REQUIRED") {
+        router.push("/login");
+        return true;
+      }
+
+      if (
+        payload.code === "BYOK_REQUIRED" ||
+        payload.code === "INVALID_BYOK_KEY"
+      ) {
+        setAccessNotice({
+          type: "byok_required",
+          message:
+            payload.error ??
+            "Akun Free memerlukan Gemini API Key pribadi (BYOK) untuk menarik profil obat baru dari referensi internasional.",
+        });
+        return true;
+      }
+
+      if (payload.code === "DAILY_FEATURE_QUOTA_EXCEEDED") {
+        const limit = payload.limit ?? 3;
+        const resetAt = payload.resetAt ?? "00:00 WIB";
+        if (payload.quota) {
+          updateFeatureQuota(payload.quota);
+        } else {
+          void refreshAccount();
+        }
+        setAccessNotice({
+          type: "quota_exceeded",
+          limit,
+          resetAt,
+          message:
+            payload.error ??
+            `Kuota harian ${limit}/${limit} untuk fitur Info Obat hari ini telah terpakai dan akan direset otomatis pukul ${resetAt}.`,
+        });
+        return true;
+      }
+
+      return false;
+    },
+    [refreshAccount, router, updateFeatureQuota],
+  );
+
   function resetResults() {
     setSearchResult(null);
     setDiscoveredGeneric(null);
     setDiscoveredBrand(null);
     setShowSuggestBrand(false);
     setGenericNotFoundMessage(null);
+    setAccessNotice(null);
     setErrorMessage(null);
   }
 
@@ -679,6 +752,10 @@ export function DrugSearchWorkspace({
       );
 
       if (!response.ok) {
+        if (response.status === 401) {
+          router.push("/login");
+          return;
+        }
         const errPayload = (await response.json().catch(() => ({}))) as {
           error?: string;
         };
@@ -703,19 +780,44 @@ export function DrugSearchWorkspace({
         );
         const discoverResponse = await fetch(
           `/api/drugs/discover?mode=brand&q=${encodeURIComponent(cleaned)}`,
+          {
+            headers: buildAiRequestHeaders(),
+          },
         );
 
-        if (discoverResponse.ok) {
-          const discoverData =
-            (await discoverResponse.json()) as BrandDiscoveryResult;
-          if (discoverData.found) {
+        const discoverPayload = (await discoverResponse
+          .json()
+          .catch(() => ({}))) as
+          | (BrandDiscoveryResult & { quota?: DailyFeatureQuotaSnapshot | null })
+          | DiscoverErrorPayload;
+
+        if (discoverResponse.ok && "found" in discoverPayload) {
+          if (discoverPayload.quota) {
+            updateFeatureQuota(discoverPayload.quota);
+          } else if (
+            discoverPayload.found &&
+            discoverPayload.source === "openfda_global"
+          ) {
+            void refreshAccount();
+          }
+
+          if (discoverPayload.found) {
             setDiscoveredBrand({
-              product: discoverData.product,
-              ingredients: discoverData.ingredients,
+              product: discoverPayload.product,
+              ingredients: discoverPayload.ingredients,
             });
             return;
           }
           setShowSuggestBrand(true);
+          return;
+        }
+
+        if (
+          handleDiscoverDenied(
+            discoverResponse.status,
+            discoverPayload as DiscoverErrorPayload,
+          )
+        ) {
           return;
         }
 
@@ -741,21 +843,34 @@ export function DrugSearchWorkspace({
 
     setIsSearching(true);
     setErrorMessage(null);
+    setAccessNotice(null);
     setGenericNotFoundMessage(null);
     setLoadingStageText("Memeriksa referensi openFDA & LactMed...");
 
     try {
       const response = await fetch(
         `/api/drugs/discover?mode=generic&q=${encodeURIComponent(cleaned)}`,
+        {
+          headers: buildAiRequestHeaders(),
+        },
       );
 
       const data = (await response.json().catch(() => ({}))) as
-        | GenericDiscoveryResult
-        | { error?: string };
+        | (GenericDiscoveryResult & { quota?: DailyFeatureQuotaSnapshot | null })
+        | DiscoverErrorPayload;
 
       if (response.ok && "found" in data && data.found) {
+        if (data.quota) {
+          updateFeatureQuota(data.quota);
+        } else if (data.source === "discovered") {
+          void refreshAccount();
+        }
         setDiscoveredGeneric(data.ingredient);
         setSearchResult(null);
+        return;
+      }
+
+      if (handleDiscoverDenied(response.status, data as DiscoverErrorPayload)) {
         return;
       }
 
@@ -823,22 +938,46 @@ export function DrugSearchWorkspace({
         );
         const discoverResponse = await fetch(
           `/api/drugs/discover?mode=brand&q=${encodeURIComponent(cleaned)}`,
-          { signal: controller.signal },
+          {
+            headers: buildAiRequestHeaders(),
+            signal: controller.signal,
+          },
         );
 
         if (!isActive) return;
 
-        if (discoverResponse.ok) {
-          const discoverData =
-            (await discoverResponse.json()) as BrandDiscoveryResult;
-          if (!isActive) return;
-          if (discoverData.found) {
+        const discoverPayload = (await discoverResponse
+          .json()
+          .catch(() => ({}))) as
+          | (BrandDiscoveryResult & { quota?: DailyFeatureQuotaSnapshot | null })
+          | DiscoverErrorPayload;
+
+        if (!isActive) return;
+
+        if (discoverResponse.ok && "found" in discoverPayload) {
+          if (discoverPayload.quota) {
+            updateFeatureQuota(discoverPayload.quota);
+          } else if (
+            discoverPayload.found &&
+            discoverPayload.source === "openfda_global"
+          ) {
+            void refreshAccount();
+          }
+
+          if (discoverPayload.found) {
             setDiscoveredBrand({
-              product: discoverData.product,
-              ingredients: discoverData.ingredients,
+              product: discoverPayload.product,
+              ingredients: discoverPayload.ingredients,
             });
             return;
           }
+        } else if (
+          handleDiscoverDenied(
+            discoverResponse.status,
+            discoverPayload as DiscoverErrorPayload,
+          )
+        ) {
+          return;
         }
         setShowSuggestBrand(true);
       } catch (error: unknown) {
@@ -864,7 +1003,13 @@ export function DrugSearchWorkspace({
       isActive = false;
       controller.abort();
     };
-  }, [initialMode, initialQuery]);
+  }, [
+    handleDiscoverDenied,
+    initialMode,
+    initialQuery,
+    refreshAccount,
+    updateFeatureQuota,
+  ]);
 
   function handleFormSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -902,7 +1047,9 @@ export function DrugSearchWorkspace({
 
   // Pastikan maksimal 1 tombol Primary (--brand-primary) per viewport (DESIGN.md §6.5)
   const hasSecondaryPanelPrimaryAction =
-    (showSuggestBrand || isGenericEmptyPromptVisible) &&
+    (showSuggestBrand ||
+      isGenericEmptyPromptVisible ||
+      accessNotice?.type === "byok_required") &&
     query.trim().toLowerCase() === lastSearchedQuery.trim().toLowerCase();
 
   const isIdleState =
@@ -912,6 +1059,7 @@ export function DrugSearchWorkspace({
     !discoveredBrand &&
     !showSuggestBrand &&
     !genericNotFoundMessage &&
+    !accessNotice &&
     !errorMessage;
 
   return (
@@ -1076,6 +1224,75 @@ export function DrugSearchWorkspace({
       {/* Area Hasil / Status Pencarian */}
       {isSearching ? (
         <SearchSkeletonGrid statusText={loadingStageText} />
+      ) : null}
+
+      {accessNotice?.type === "byok_required" ? (
+        <section
+          role="alert"
+          aria-label="Pengaturan kunci API pribadi diperlukan"
+          className="flex flex-col gap-4 rounded-xl border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg p-4 sm:flex-row sm:items-center sm:justify-between md:p-5"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-clinical-warning-border bg-card text-clinical-warning-foreground">
+              <KeyRound
+                className="size-5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </span>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-semibold text-clinical-warning-foreground">
+                Kunci API Gemini (BYOK) Diperlukan
+              </p>
+              <p className="max-w-[68ch] text-xs leading-relaxed text-foreground sm:text-sm">
+                {accessNotice.message}
+              </p>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            onClick={() => openByokModal(accessNotice.message)}
+            className="h-11 shrink-0 gap-2 px-4 sm:h-10"
+          >
+            <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            <span>Atur API Key (BYOK)</span>
+          </Button>
+        </section>
+      ) : null}
+
+      {accessNotice?.type === "quota_exceeded" ? (
+        <section
+          role="alert"
+          aria-label="Kuota harian fitur tercapai"
+          className="flex items-start gap-3 rounded-xl border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg p-4 md:p-5"
+        >
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-clinical-warning-border bg-card text-clinical-warning-foreground">
+            <Clock className="size-5" strokeWidth={1.75} aria-hidden="true" />
+          </span>
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-semibold text-clinical-warning-foreground">
+              Kuota Harian Fitur Tercapai (
+              <span className="font-mono tabular-nums">
+                {accessNotice.limit}/{accessNotice.limit}
+              </span>
+              )
+            </p>
+            <p className="max-w-[68ch] text-xs leading-relaxed text-foreground sm:text-sm">
+              Kuota{" "}
+              <span className="font-mono font-semibold tabular-nums">
+                {accessNotice.limit}/{accessNotice.limit}
+              </span>{" "}
+              untuk penarikan profil obat baru hari ini telah terpakai dan akan
+              direset otomatis pukul{" "}
+              <span className="font-mono font-semibold tabular-nums">
+                {accessNotice.resetAt}
+              </span>
+              . Obat yang sudah tersimpan di katalog tetap dapat Anda baca tanpa
+              memotong kuota.
+            </p>
+          </div>
+        </section>
       ) : null}
 
       {errorMessage ? (

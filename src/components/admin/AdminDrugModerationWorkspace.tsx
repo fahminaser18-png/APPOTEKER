@@ -31,6 +31,7 @@ import { extractPregnancyCategory } from "@/components/clinical/clinical-helpers
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
 import type { DrugBrandRequestRecord } from "@/lib/services/brand-requests";
 import type { GenericDiscoveryResult } from "@/lib/services/drug-lazy-cache";
 import type { GenericSearchItem } from "@/lib/services/drug-search";
@@ -388,7 +389,7 @@ export function AdminDrugModerationWorkspace({
     try {
       const response = await fetch("/api/drugs/discover", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAiRequestHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ mode: "generic", q: cleaned }),
       });
 

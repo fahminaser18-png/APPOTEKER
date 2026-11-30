@@ -15,30 +15,31 @@ Appoteker memangkas waktu kerja harian apoteker dan mahasiswa farmasi—mulai da
 
 1. **Zero Hallucination pada Fakta & Matematika Medis:** Data katalog obat, perhitungan dosis/farmakokinetik, dan radar pasangan interaksi bekerja secara **deterministik** (PostgreSQL + rumus kode murni). AI hanya bertugas sebagai pengekstrak teks/gambar, penerjemah, dan perangkum yang terikat ketat pada referensi resmi.
 2. **Arsitektur 100% Tanpa Scraping & Terus Bertumbuh (*Self-Growing*):** File **`data_master/Indeks obat.md`** (indeks 2021) berperan sebagai **katalog dasar (*baseline*)** merek lokal Indonesia, dipadukan dengan dataset terbuka (`tga_pregnancy.csv`, `ddinter_interactions.csv`, `essential_dosing.csv`, dokumen resmi PCNE V9.1) serta **Live API Auto-Discovery** dari REST API pemerintah gratis (RxNav, openFDA, NCBI LactMed/PubMed, OpenAlex) agar obat baru dan pembaruan klinis pasca-2021 selalu tercakup secara otomatis.
-3. **Konversi Tanpa Gesekan (*Zero-Friction*):** Pengunjung dari TikTok langsung dapat memakai Fitur 1 tanpa login, lalu menjajal fitur AI secara instan lewat skema **Hybrid BYOK** sebelum diminta memilih jalur gratis BYOK atau langganan Pro Midtrans.
+3. **Akses Terkelola Berbasis Akun & BYOK Aman:** Seluruh ruang kerja Appoteker mewajibkan sesi login Supabase agar penggunaan fitur terkendali dan aman. Pengguna **Free** memakai Gemini API Key pribadi di browser (**Wajib BYOK**, tidak pernah menggunakan kuota server) dengan batas adil **3x per fitur per hari** (reset otomatis `00:00 WIB`), sedangkan pengguna **Pro** menikmati akses tanpa batas harian dengan kunci server Appoteker.
 
 ---
 
-## 2. Model Akses, Hybrid BYOK & Monetisasi (Midtrans)
+## 2. Model Akses, Wajib Login, Kuota Harian & Monetisasi (Midtrans)
 
-| Tier Pengguna | Syarat Akses | Fitur 1 (Info Obat) & Baca Farmagazine | Fitur AI (Foto Resep, DRP/PCNE, Lit Review, Smart Kalkulator) | Sumber Gemini API Key |
+Seluruh halaman aplikasi (`/`, `/obat/...`, `/admin/drugs`, dan seluruh modul fitur) serta endpoint API (`/api/drugs/...`, `/api/ai/...`) **wajib memiliki sesi login Supabase aktif** (tidak ada akses tamu). Hanya `/login`, `/register`, `/auth/callback`, `/robots.txt`, dan aset statis Next.js yang dapat diakses tanpa login.
+
+| Tier Pengguna | Syarat Akses | Info Obat Tersimpan di Cache & Form Deterministik | Fitur AI (`drug_info` Auto-Discovery/Lazy Cache baru, Foto Resep, DRP/PCNE, Lit Review, Smart Kalkulator) | Sumber Gemini API Key |
 | :--- | :--- | :--- | :--- | :--- |
-| **Guest (Publik)** | Tanpa login | Akses penuh gratis (SEO & *hook* TikTok) | Terkunci — CTA *"Login Google untuk 3x Coba Gratis"* | — |
-| **Free Tester** | Login Google / Email (Supabase Auth) | Akses penuh gratis | **Kuota 3x total** lintas seluruh fitur AI agar langsung merasakan manfaatnya tanpa konfigurasi teknis | Server Appoteker |
-| **Free BYOK** | Login + memasukkan Gemini API Key pribadi | Akses penuh gratis | **Gratis tanpa batas platform** (mengikuti kuota Google AI Studio pribadi) | Browser Pengguna (`localStorage` + Header HTTPS) |
-| **Pro (Midtrans)** | Berlangganan via Midtrans Snap (QRIS, E-Wallet, VA) | Akses penuh gratis | **Langsung pakai tanpa ribet API Key**, kuota harian longgar (default 50x/hari), akses model Gemini prioritas | Server Appoteker |
+| **Belum Login** | Tidak ada sesi | Diarahkan otomatis ke `/login?next=<path-asal>` (API mengembalikan HTTP `401`) | Ditolak (`401 AUTH_REQUIRED`) | — |
+| **Free (`tier = 'free'`)** | Login Email & Password + **Wajib BYOK** | Akses penuh langsung dari database tanpa memotong kuota harian | **Maksimal 3x per fitur per hari** (reset otomatis `00:00 WIB` zona `Asia/Jakarta`). Tanpa kunci BYOK mengembalikan HTTP `403` (`BYOK_REQUIRED`); jika habis mengembalikan HTTP `429` (`DAILY_FEATURE_QUOTA_EXCEEDED`) | **Wajib Browser Pengguna (`localStorage` + Header `x-byok-gemini-key`)** — DILARANG memakai `GEMINI_API_KEY` server |
+| **Pro (`tier = 'pro'`)** | Login + berlangganan via Midtrans Snap (QRIS, E-Wallet, VA) | Akses penuh tanpa batas | **Bebas batas 3x/fitur/hari**, langsung pakai tanpa wajib API Key pribadi | Server Appoteker (`GEMINI_API_KEY`) atau opsional BYOK jika dikirim |
+| **Admin (`role = 'admin'`)** | Login + hak `role = 'admin'` | Akses penuh + panel moderasi `/admin/drugs` & `/admin/farmagazine` | **Bebas batas 3x/fitur/hari** | Server Appoteker (`GEMINI_API_KEY`) atau opsional BYOK jika dikirim |
 
-### Alur Transisi Hybrid BYOK → Pro
-- Saat kuota **3x Free Tester** habis, sistem mengembalikan status `402` (`REQUIRE_BYOK_OR_PRO`) dan memunculkan modal dua opsi sejajar:
-  1. **Lanjut Gratis (BYOK Gemini):** Kolom input Gemini API Key pribadi, tombol *"Tes Koneksi"*, dan panduan ringkas 3 langkah (atau tautan video pendek 30 detik) cara mengambil kunci gratis di Google AI Studio.
-  2. **Upgrade Pro via Midtrans:** Pilihan paket langganan (Bulanan & Semesteran/3 Bulan) yang langsung membuka **Midtrans Snap Popup** (QRIS, GoPay, OVO, ShopeePay, Virtual Account).
-- Kunci BYOK pengguna **hanya tersimpan di `localStorage` browser**, tidak pernah disimpan di database server.
+### Alur Transisi Akun Free (Wajib BYOK) → Pro
+- Saat pengguna **Free** belum memasang kunci BYOK dan memicu proses AI (termasuk pencarian obat baru yang belum tersimpan di cache Supabase), backend mengembalikan HTTP `403` (`BYOK_REQUIRED`) dan UI menampilkan tombol 1-klik untuk membuka **Modal Pengaturan API Key (BYOK)** lengkap dengan panduan singkat 3 langkah mengambil kunci gratis di Google AI Studio (`aistudio.google.com`).
+- Saat kuota harian **3/3** pada sebuah fitur tercapai, backend mengembalikan HTTP `429` (`DAILY_FEATURE_QUOTA_EXCEEDED`, `resetAt: '00:00 WIB'`) sehingga pengguna mengetahui waktu reset otomatis atau dapat memilih **Upgrade Pro via Midtrans** untuk akses tanpa batas harian.
+- Kunci BYOK pengguna **hanya tersimpan di `localStorage` browser perangkat pengguna** (`appoteker_gemini_key`), hanya hidup di memori selama request berjalan, dan tidak pernah disimpan di database maupun dicatat ke log server.
 
 ---
 
 ## 3. Spesifikasi Lengkap 6 Fitur Inti
 
-### Fitur 1: Pusat Informasi Obat (Mode Merek & Mode Generik) — *Publik Tanpa Login*
+### Fitur 1: Pusat Informasi Obat (Mode Merek & Mode Generik) — *Wajib Login*
 - **Strategi Data Berlapis (Anti-Usang Pasca-2021):**
   - **Lapis 1 — Katalog Dasar Lokal:** File `data_master/Indeks obat.md` diimpor lewat `scripts/seed-indeks-obat.ts` sebagai fondasi merek lokal Indonesia (`source_type = 'indeks_obat_2021'`).
   - **Lapis 2 — Live API Auto-Discovery (2021–Sekarang):** Obat generik baru, pembaruan label klinis, dan merek paten global ditarik langsung dari **RxNav**, **openFDA**, dan **NCBI LactMed**, lalu disimpan permanen ke PostgreSQL (*efek bola salju*).
@@ -57,8 +58,9 @@ Appoteker memangkas waktu kerja harian apoteker dan mahasiswa farmasi—mulai da
 - **Admin Katalog Obat (`/admin/drugs`):**
   - Halaman khusus `role = 'admin'` (berdampingan dengan `/admin/farmagazine`) untuk meninjau antrean `drug_brand_requests`.
   - Admin dapat memilih zat aktif padanan dan menekan **Approve (1-Klik)** sehingga merek lokal baru langsung masuk ke `drug_products` (`source_type = 'admin_verified'`) dan otomatis mewarisi profil klinis openFDA/LactMed.
-- **Proteksi Trafik, Anti-Spam & Refresh Cache 180 Hari:**
+- **Proteksi Trafik, Anti-Spam, Otorisasi AI & Refresh Cache 180 Hari:**
   - Pasang *request lock* (`ingredient_fetch_locks`) untuk mencegah *thundering herd*.
+  - **Otorisasi Lazy Caching Berbasis Cache-Miss:** `/api/drugs/discover` hanya memanggil `resolveAiAccess({ featureKey: 'drug_info' })` apabila zat aktif belum ada di cache (`clinical_synced_at` null / *auto-discovery* baru). Obat yang sudah tersimpan di cache dilayani langsung dari Supabase tanpa membebani kunci BYOK maupun memotong kuota harian 3x/hari.
   - **Anti-Spam AI:** Pada *Auto-Discovery*, Gemini dilarang dipanggil sebelum RxNav atau openFDA mengonfirmasi bahwa kata kunci benar-benar obat valid.
   - **Refresh Berkala:** Jika data klinis suatu zat aktif berumur lebih dari **180 hari** (`clinical_synced_at`), sistem menyajikan data tersimpan sambil memicu pembaruan latar belakang dari openFDA & LactMed.
   - Sertakan skrip `scripts/prewarm-top-drugs.ts` untuk mengisi 100–200 zat aktif terpopuler sebelum rilis publik.

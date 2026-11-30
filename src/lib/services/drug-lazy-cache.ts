@@ -1,7 +1,15 @@
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { generateText, Output } from "ai";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import {
+  createGeminiGoogleProvider,
+  DEFAULT_GEMINI_FLASH_MODELS,
+  isRecoverableGeminiModelError,
+  resolveGeminiModelCandidates,
+  resolveServerGeminiApiKey,
+  runGeminiProfileWithFallback,
+  runWithGeminiModelFallback,
+} from "@/lib/ai/gemini-models";
 import { validateClinicalNumbers } from "@/lib/ai/guardrails";
 import {
   clinicalMonographSummarySchema,
@@ -240,7 +248,14 @@ export interface DrugLazyCacheDeps {
   summarizeWithGemini: (input: {
     drugName: string;
     combinedSourceText: string;
+    apiKey?: string | null;
   }) => Promise<ClinicalMonographSummary>;
+  /**
+   * Hook otorisasi AI opsional (dipanggil hanya tepat sebelum memanggil Gemini pada cache miss).
+   * Digunakan oleh `/api/drugs/discover` untuk menegakkan `resolveAiAccess({ featureKey: "drug_info" })`
+   * tanpa membebani obat yang sudah ada di cache Supabase.
+   */
+  resolveAiApiKey?: () => Promise<string>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   pollIntervalMs?: number;
@@ -889,31 +904,37 @@ async function fetchAndPersistClinicalProfile(params: {
 
   const combinedSourceText = buildCombinedSourceText(canonicalInnName, openFda, lactMed);
 
-  const summary =
-    openFda || lactMed
-      ? await deps.summarizeWithGemini({
-          drugName: canonicalInnName,
-          combinedSourceText,
-        })
-      : {
-          drug_class: existing?.drug_class ?? null,
-          indications: existing?.indications ?? MISSING_REFERENCE_FALLBACK,
-          adult_dosing: existing?.adult_dosing ?? MISSING_REFERENCE_FALLBACK,
-          pediatric_dosing: existing?.pediatric_dosing ?? MISSING_REFERENCE_FALLBACK,
-          renal_hepatic_adjustment:
-            existing?.renal_hepatic_adjustment ?? MISSING_REFERENCE_FALLBACK,
-          adverse_effects: {
-            common: [],
-            serious: [],
-            summary: MISSING_REFERENCE_FALLBACK,
-          },
-          lactation_profile: {
-            safety_level: "Data tidak tersedia" as const,
-            summary: MISSING_REFERENCE_FALLBACK,
-            infant_monitoring: null,
-          },
-          pregnancy_summary_openfda: null,
-        };
+  let summary: ClinicalMonographSummary;
+  if (openFda || lactMed) {
+    const resolvedApiKey = deps.resolveAiApiKey
+      ? await deps.resolveAiApiKey()
+      : undefined;
+    summary = await deps.summarizeWithGemini({
+      drugName: canonicalInnName,
+      combinedSourceText,
+      apiKey: resolvedApiKey,
+    });
+  } else {
+    summary = {
+      drug_class: existing?.drug_class ?? null,
+      indications: existing?.indications ?? MISSING_REFERENCE_FALLBACK,
+      adult_dosing: existing?.adult_dosing ?? MISSING_REFERENCE_FALLBACK,
+      pediatric_dosing: existing?.pediatric_dosing ?? MISSING_REFERENCE_FALLBACK,
+      renal_hepatic_adjustment:
+        existing?.renal_hepatic_adjustment ?? MISSING_REFERENCE_FALLBACK,
+      adverse_effects: {
+        common: [],
+        serious: [],
+        summary: MISSING_REFERENCE_FALLBACK,
+      },
+      lactation_profile: {
+        safety_level: "Data tidak tersedia" as const,
+        summary: MISSING_REFERENCE_FALLBACK,
+        infant_monitoring: null,
+      },
+      pregnancy_summary_openfda: null,
+    };
+  }
 
   const guardrail = validateClinicalNumbers(combinedSourceText, summary);
 
@@ -1060,7 +1081,12 @@ export async function refreshStaleIngredientInBackground(
   deps: DrugLazyCacheDeps,
 ): Promise<void> {
   try {
-    await refreshIngredientClinicalProfile(ingredient, deps);
+    // Pembaruan cache >180 hari di latar belakang menggunakan server key agar tidak memotong kuota / BYOK user
+    const backgroundDeps: DrugLazyCacheDeps = {
+      ...deps,
+      resolveAiApiKey: undefined,
+    };
+    await refreshIngredientClinicalProfile(ingredient, backgroundDeps);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[drug-lazy-cache] Background refresh gagal untuk ${ingredient.slug}:`, message);
@@ -2277,138 +2303,40 @@ export async function fetchNcbiLactMed(drugName: string): Promise<LactMedData | 
   };
 }
 
-export const DEFAULT_GEMINI_FLASH_MODELS = [
-  "gemini-3.6-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-3.8-flash",
-  "gemini-flash-latest",
-] as const;
+export {
+  DEFAULT_GEMINI_FLASH_MODELS,
+  isRecoverableGeminiModelError,
+  runWithGeminiModelFallback,
+};
 
 const GEMINI_ATTEMPT_TIMEOUT_MS = 18_000;
-
-function resolveThinkingConfigForModel(
-  modelId: string,
-): { thinkingLevel: "minimal" | "low" } | undefined {
-  if (/^gemini-3\.[56]-flash(?:-lite)?$/.test(modelId) || modelId === "gemini-flash-lite-latest") {
-    return { thinkingLevel: "minimal" };
-  }
-  if (/^gemini-3\.[78]-flash$/.test(modelId)) {
-    return { thinkingLevel: "low" };
-  }
-  return undefined;
-}
 
 export function resolveGeminiApiKey(
   env: Record<string, string | undefined> = process.env,
 ): string | null {
-  const explicitKey = env.GEMINI_API_KEY?.trim();
-  if (explicitKey) return explicitKey;
-
-  const fallbackKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-  if (fallbackKey) return fallbackKey;
-
-  return null;
+  return resolveServerGeminiApiKey(env);
 }
 
 export function resolveGeminiFlashModelCandidates(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  const configured = env.GEMINI_FLASH_MODEL?.trim();
-  const raw = configured
-    ? [configured, ...DEFAULT_GEMINI_FLASH_MODELS]
-    : [...DEFAULT_GEMINI_FLASH_MODELS];
-
-  return Array.from(new Set(raw.filter(Boolean)));
-}
-
-function extractHttpStatusCode(error: unknown): number | null {
-  if (!error || typeof error !== "object") return null;
-  const record = error as Record<string, unknown>;
-  if (typeof record.statusCode === "number") return record.statusCode;
-  if (typeof record.status === "number") return record.status;
-  if (record.lastError) {
-    const nested = extractHttpStatusCode(record.lastError);
-    if (nested !== null) return nested;
-  }
-  if (record.cause) {
-    return extractHttpStatusCode(record.cause);
-  }
-  return null;
-}
-
-export function isRecoverableGeminiModelError(error: unknown): boolean {
-  const statusCode = extractHttpStatusCode(error);
-  if (statusCode !== null) {
-    if ([401, 403].includes(statusCode)) return false;
-    if ([404, 429, 500, 502, 503, 504].includes(statusCode)) return true;
-  }
-
-  if (error instanceof Error) {
-    if (error.name === "AbortError" || error.name === "TimeoutError") {
-      return true;
-    }
-    const msg = error.message.toLowerCase();
-    if (
-      msg.includes("no longer available") ||
-      msg.includes("not found") ||
-      msg.includes("high demand") ||
-      msg.includes("unavailable") ||
-      msg.includes("overloaded") ||
-      msg.includes("aborted due to timeout")
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-export async function runWithGeminiModelFallback<T>(
-  modelIds: readonly string[],
-  runner: (modelId: string) => Promise<T>,
-): Promise<T> {
-  if (modelIds.length === 0) {
-    throw new Error("Daftar model Gemini tidak boleh kosong.");
-  }
-
-  let lastError: unknown = null;
-
-  for (let i = 0; i < modelIds.length; i++) {
-    const modelId = modelIds[i];
-    try {
-      return await runner(modelId);
-    } catch (error: unknown) {
-      lastError = error;
-      const hasNext = i < modelIds.length - 1;
-      if (!hasNext || !isRecoverableGeminiModelError(error)) {
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(
-        `[drug-lazy-cache] Model Gemini "${modelId}" tidak tersedia/sibuk (${message}). Beralih ke model cadangan "${modelIds[i + 1]}".`,
-      );
-    }
-  }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Seluruh model Gemini cadangan gagal merespons.");
+  return resolveGeminiModelCandidates("monograph", env);
 }
 
 export async function summarizeClinicalMonographWithGemini(input: {
   drugName: string;
   combinedSourceText: string;
+  apiKey?: string | null;
 }): Promise<ClinicalMonographSummary> {
-  const apiKey = resolveGeminiApiKey();
+  const dynamicKey = input.apiKey?.trim();
+  const apiKey = dynamicKey || resolveServerGeminiApiKey();
   if (!apiKey) {
     throw new Error(
-      "GEMINI_API_KEY belum dikonfigurasi di environment server untuk ETL Lazy Caching.",
+      "Kunci Gemini API belum tersedia untuk menyusun ringkasan monografi klinis.",
     );
   }
 
-  const googleProvider = createGoogleGenerativeAI({ apiKey });
-  const modelCandidates = resolveGeminiFlashModelCandidates();
+  const googleProvider = createGeminiGoogleProvider(apiKey);
 
   const systemPrompt = [
     "Anda adalah apoteker klinis senior yang menyusun ringkasan monografi obat untuk sistem pendukung keputusan klinis (CDSS) dalam Bahasa Indonesia baku kefarmasian.",
@@ -2427,23 +2355,28 @@ export async function summarizeClinicalMonographWithGemini(input: {
 
   const userPrompt = `Susun ringkasan monografi klinis Bahasa Indonesia untuk zat aktif "${input.drugName}" berdasarkan referensi resmi berikut:\n\n<REFERENCE_DATA>\n${input.combinedSourceText}\n</REFERENCE_DATA>`;
 
-  return runWithGeminiModelFallback(modelCandidates, async (modelId) => {
-    const thinkingConfig = resolveThinkingConfigForModel(modelId);
-    const result = await generateText({
-      model: googleProvider(modelId),
-      temperature: 0,
-      maxRetries: 0,
-      abortSignal: AbortSignal.timeout(GEMINI_ATTEMPT_TIMEOUT_MS),
-      providerOptions: thinkingConfig ? { google: { thinkingConfig } } : undefined,
-      output: Output.object({
-        schema: clinicalMonographSummarySchema,
-      }),
-      system: systemPrompt,
-      prompt: userPrompt,
-    });
+  return runGeminiProfileWithFallback(
+    "monograph",
+    async ({ modelId, thinkingConfig }) => {
+      const result = await generateText({
+        model: googleProvider(modelId),
+        temperature: 0,
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(GEMINI_ATTEMPT_TIMEOUT_MS),
+        providerOptions: thinkingConfig
+          ? { google: { thinkingConfig } }
+          : undefined,
+        output: Output.object({
+          schema: clinicalMonographSummarySchema,
+        }),
+        system: systemPrompt,
+        prompt: userPrompt,
+      });
 
-    return result.output;
-  });
+      return result.output;
+    },
+    { logTag: "drug-lazy-cache" },
+  );
 }
 
 // ============================================================================
@@ -2464,6 +2397,9 @@ const INGREDIENT_SELECT_COLUMNS =
 
 export function createDefaultDrugLazyCacheDeps(
   supabaseAdmin: SupabaseClient,
+  options?: {
+    resolveAiApiKey?: () => Promise<string>;
+  },
 ): DrugLazyCacheDeps {
   return {
     async findLocalIngredient(query: string, rxcui?: string | null) {
@@ -2738,6 +2674,7 @@ export function createDefaultDrugLazyCacheDeps(
     fetchOpenFdaByBrand: fetchOpenFdaLabelByBrand,
     fetchLactMed: fetchNcbiLactMed,
     summarizeWithGemini: summarizeClinicalMonographWithGemini,
+    resolveAiApiKey: options?.resolveAiApiKey,
     sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
   };

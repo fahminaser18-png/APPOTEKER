@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Gauge,
+  AlertTriangle,
   KeyRound,
   LogIn,
   LogOut,
@@ -23,24 +23,18 @@ import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { useAccount } from "@/components/providers/account-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  AI_FEATURE_LABELS,
+  FREE_DAILY_FEATURE_LIMIT,
+  QUOTA_RESET_AT_LABEL,
+  resolveFeatureKeyFromPathname,
+} from "@/lib/auth/features";
 import { cn } from "@/lib/utils";
 
 export interface DesktopSidebarProps {
   accountStatus?: AccountStatusInfo;
   defaultCollapsed?: boolean;
   className?: string;
-}
-
-function buildLoginHref(pathname: string): string {
-  if (
-    !pathname ||
-    pathname === "/" ||
-    pathname === "/login" ||
-    pathname === "/register"
-  ) {
-    return "/login";
-  }
-  return `/login?next=${encodeURIComponent(pathname)}`;
 }
 
 interface ResolvedAccountView {
@@ -51,6 +45,7 @@ interface ResolvedAccountView {
   hasByokKey: boolean;
   displayName: string;
   secondaryLabel: string | null;
+  activeFeatureLabel: string;
   quotaRemaining: number;
   quotaLimit: number;
 }
@@ -58,13 +53,21 @@ interface ResolvedAccountView {
 function resolveAccountView(
   overrideStatus: AccountStatusInfo | undefined,
   account: ReturnType<typeof useAccount>,
+  pathname: string,
 ): ResolvedAccountView {
+  const activeFeatureKey = resolveFeatureKeyFromPathname(pathname);
+  const activeFeatureLabel = AI_FEATURE_LABELS[activeFeatureKey];
+
   if (overrideStatus) {
-    const limit = overrideStatus.testerCreditsLimit ?? 3;
-    const used = Math.min(Math.max(overrideStatus.testerCreditsUsed ?? 0, 0), limit);
+    const limit = overrideStatus.testerCreditsLimit ?? FREE_DAILY_FEATURE_LIMIT;
+    const used = Math.min(
+      Math.max(overrideStatus.testerCreditsUsed ?? 0, 0),
+      limit,
+    );
     const isAdmin = overrideStatus.tier === "admin";
     const isPro = overrideStatus.tier === "pro";
-    const isFree = overrideStatus.tier === "tester";
+    const isFree =
+      overrideStatus.tier === "tester" || overrideStatus.tier === "byok";
     const hasByokKey =
       Boolean(overrideStatus.hasByokKey) || overrideStatus.tier === "byok";
     const isAuthenticated = isAdmin || isPro || isFree;
@@ -77,8 +80,9 @@ function resolveAccountView(
       hasByokKey,
       displayName: isAuthenticated
         ? overrideStatus.fullName || overrideStatus.email || "Akun Terdaftar"
-        : "Akses Publik",
+        : "Sesi Diperlukan",
       secondaryLabel: overrideStatus.email ?? null,
+      activeFeatureLabel,
       quotaRemaining: Math.max(0, limit - used),
       quotaLimit: limit,
     };
@@ -88,6 +92,7 @@ function resolveAccountView(
   const isAdmin = user?.role === "admin";
   const isPro = Boolean(user?.isProActive && !isAdmin);
   const isFree = Boolean(user && !isAdmin && !isPro);
+  const featureQuota = account.getFeatureQuota(activeFeatureKey);
 
   return {
     isAuthenticated: Boolean(user),
@@ -97,11 +102,13 @@ function resolveAccountView(
     hasByokKey: account.hasByokKey,
     displayName: user
       ? user.fullName || user.email || "Akun Terdaftar"
-      : "Akses Publik",
-    secondaryLabel:
-      user && user.fullName && user.email ? user.email : null,
-    quotaRemaining: user?.freeAiQuotaRemaining ?? 3,
-    quotaLimit: user?.freeAiQuotaLimit ?? 3,
+      : account.isLoading
+        ? "Memuat Sesi..."
+        : "Belum Masuk",
+    secondaryLabel: user && user.fullName && user.email ? user.email : null,
+    activeFeatureLabel,
+    quotaRemaining: featureQuota.remaining,
+    quotaLimit: featureQuota.limit,
   };
 }
 
@@ -120,41 +127,36 @@ function AccountStatusSlot({
   onOpenByok: () => void;
   onSignOut: () => void;
 }) {
-  const loginHref = buildLoginHref(pathname);
   const isAdminPageActive = pathname.startsWith("/admin/drugs");
+  const isQuotaExhausted = view.isFree && view.quotaRemaining === 0;
 
   let StatusIcon = UserRound;
   let collapsedToneClass = "border-border bg-muted text-muted-foreground";
-  let statusSummaryLabel = "Akses Publik — Info obat gratis tanpa login";
+  let statusSummaryLabel = "Masuk akun Appoteker";
 
   if (view.isAdmin) {
     StatusIcon = ShieldCheck;
     collapsedToneClass =
       "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground";
-    statusSummaryLabel = view.hasByokKey
-      ? "Admin — BYOK Aktif"
-      : "Admin — Panel moderasi aktif";
+    statusSummaryLabel = "Admin — Moderasi Obat & akses penuh";
   } else if (view.isPro) {
     StatusIcon = ShieldCheck;
     collapsedToneClass =
       "border-brand-primary/30 bg-brand-primary/10 text-brand-primary";
-    statusSummaryLabel = view.hasByokKey
-      ? "Pro Aktif — BYOK Aktif"
-      : "Pro Aktif — Kuota AI prioritas";
-  } else if (view.hasByokKey) {
-    StatusIcon = KeyRound;
-    collapsedToneClass =
-      "border-clinical-safe-border bg-clinical-safe-bg text-clinical-safe-foreground";
-    statusSummaryLabel = view.isFree
-      ? `BYOK Aktif — Free Tester: ${view.quotaRemaining}/${view.quotaLimit}`
-      : "BYOK Aktif — Kunci Gemini lokal aktif";
+    statusSummaryLabel = "Pro Aktif — Akses penuh tanpa batas harian";
   } else if (view.isFree) {
-    StatusIcon = Gauge;
-    collapsedToneClass =
-      view.quotaRemaining === 0
+    if (view.hasByokKey) {
+      StatusIcon = KeyRound;
+      collapsedToneClass = isQuotaExhausted
         ? "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground"
-        : "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground";
-    statusSummaryLabel = `Free Tester: ${view.quotaRemaining}/${view.quotaLimit}`;
+        : "border-clinical-safe-border bg-clinical-safe-bg text-clinical-safe-foreground";
+      statusSummaryLabel = `Akun Free — BYOK Aktif — ${view.quotaRemaining}/${view.quotaLimit} hari ini (${view.activeFeatureLabel})`;
+    } else {
+      StatusIcon = AlertTriangle;
+      collapsedToneClass =
+        "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground";
+      statusSummaryLabel = `Akun Free — Butuh API Key — ${view.quotaRemaining}/${view.quotaLimit} hari ini`;
+    }
   }
 
   if (collapsed) {
@@ -180,32 +182,42 @@ function AccountStatusSlot({
           </Link>
         ) : null}
 
-        <button
-          type="button"
-          onClick={onOpenByok}
-          aria-label={`Pengaturan API Key BYOK (${statusSummaryLabel})`}
-          title={statusSummaryLabel}
-          className={cn(
-            "flex size-9 items-center justify-center rounded-lg border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            collapsedToneClass,
-          )}
-        >
-          <StatusIcon className="size-4" strokeWidth={1.75} aria-hidden="true" />
-        </button>
-
         {view.isAuthenticated ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            disabled={isSigningOut}
-            onClick={onSignOut}
-            aria-label="Keluar dari akun"
-            title="Keluar"
-            className="size-9 text-muted-foreground hover:text-foreground"
-          >
-            <LogOut className="size-4" strokeWidth={1.75} aria-hidden="true" />
-          </Button>
+          <>
+            <button
+              type="button"
+              onClick={onOpenByok}
+              aria-label={`Pengaturan API Key BYOK (${statusSummaryLabel})`}
+              title={statusSummaryLabel}
+              className={cn(
+                "flex size-9 items-center justify-center rounded-lg border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                collapsedToneClass,
+              )}
+            >
+              <StatusIcon
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              disabled={isSigningOut}
+              onClick={onSignOut}
+              aria-label="Keluar dari akun"
+              title="Keluar"
+              className="size-9 text-muted-foreground hover:text-foreground"
+            >
+              <LogOut
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </Button>
+          </>
         ) : (
           <Button
             asChild
@@ -214,8 +226,12 @@ function AccountStatusSlot({
             title="Masuk akun"
             className="size-9"
           >
-            <Link href={loginHref} aria-label="Masuk ke akun Appoteker">
-              <LogIn className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            <Link href="/login" aria-label="Masuk ke akun Appoteker">
+              <LogIn
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </Link>
           </Button>
         )}
@@ -229,16 +245,18 @@ function AccountStatusSlot({
       aria-label={`Status akun: ${statusSummaryLabel}`}
       className="flex flex-col gap-2.5 rounded-xl border border-sidebar-border bg-muted/50 p-3"
     >
-      {/* Baris Identitas & Lencana Status */}
+      {/* Identitas & Lencana Tier / Role */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <StatusIcon
               className={cn(
                 "size-4 shrink-0",
-                view.hasByokKey && !view.isAdmin && !view.isPro
-                  ? "text-clinical-safe-foreground"
-                  : "text-brand-primary",
+                view.isFree && !view.hasByokKey
+                  ? "text-clinical-warning-foreground"
+                  : view.isFree && view.hasByokKey
+                    ? "text-clinical-safe-foreground"
+                    : "text-brand-primary",
               )}
               strokeWidth={1.75}
               aria-hidden="true"
@@ -249,7 +267,10 @@ function AccountStatusSlot({
           </div>
 
           {view.isAdmin ? (
-            <Badge variant="info" className="shrink-0 rounded-md px-1.5 text-[11px]">
+            <Badge
+              variant="info"
+              className="shrink-0 rounded-md px-1.5 text-[11px]"
+            >
               Admin
             </Badge>
           ) : view.isPro ? (
@@ -258,6 +279,13 @@ function AccountStatusSlot({
               className="shrink-0 rounded-md border-brand-primary/30 bg-brand-primary/10 px-1.5 text-[11px] text-brand-primary"
             >
               Pro Aktif
+            </Badge>
+          ) : view.isFree ? (
+            <Badge
+              variant="outline"
+              className="shrink-0 rounded-md bg-card px-1.5 text-[11px]"
+            >
+              Akun Free
             </Badge>
           ) : null}
         </div>
@@ -268,44 +296,64 @@ function AccountStatusSlot({
           </p>
         ) : null}
 
-        {/* Lencana Kuota Free Tester & BYOK Aktif */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {view.isFree ? (
-            <span
+        {/* Akun Free: Status Kunci BYOK + Kuota Fitur Aktif Hari Ini */}
+        {view.isFree ? (
+          <div className="flex flex-col gap-1.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {view.hasByokKey ? (
+                <Badge
+                  variant="safe"
+                  className="rounded-md px-1.5 py-0.5 text-[11px]"
+                >
+                  BYOK Aktif
+                </Badge>
+              ) : (
+                <Badge
+                  variant="warning"
+                  className="rounded-md px-1.5 py-0.5 text-[11px]"
+                >
+                  Butuh API Key
+                </Badge>
+              )}
+            </div>
+
+            <div
               className={cn(
-                "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium",
-                view.quotaRemaining === 0
+                "flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[11px]",
+                isQuotaExhausted
                   ? "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground"
-                  : "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground",
+                  : "border-border bg-card text-muted-foreground",
               )}
             >
-              <span>Free Tester:</span>
-              <span className="font-mono font-semibold tabular-nums">
-                {view.quotaRemaining}/{view.quotaLimit}
+              <span className="truncate font-medium">
+                {view.activeFeatureLabel}
               </span>
-            </span>
-          ) : null}
+              <span className="shrink-0 font-mono font-semibold tabular-nums text-foreground">
+                {view.quotaRemaining}/{view.quotaLimit} hari ini
+              </span>
+            </div>
 
-          {view.hasByokKey ? (
+            {isQuotaExhausted ? (
+              <p className="text-[11px] leading-snug text-clinical-warning-foreground">
+                Reset otomatis{" "}
+                <span className="font-mono tabular-nums">
+                  {QUOTA_RESET_AT_LABEL}
+                </span>
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Pro / Admin: lencana opsional bila BYOK juga aktif */}
+        {(view.isPro || view.isAdmin) && view.hasByokKey ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <Badge
               variant="safe"
               className="rounded-md px-1.5 py-0.5 text-[11px]"
             >
               BYOK Aktif
             </Badge>
-          ) : null}
-        </div>
-
-        {!view.isAuthenticated && !view.hasByokKey ? (
-          <p className="text-[11px] leading-snug text-muted-foreground">
-            Info obat gratis tanpa login
-          </p>
-        ) : null}
-
-        {!view.isAuthenticated && view.hasByokKey ? (
-          <p className="text-[11px] leading-snug text-muted-foreground">
-            Kunci Gemini lokal aktif di browser ini
-          </p>
+          </div>
         ) : null}
       </div>
 
@@ -332,77 +380,89 @@ function AccountStatusSlot({
 
       {/* Tombol Aksi */}
       {view.isAuthenticated ? (
-        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onOpenByok}
-            className="h-8 gap-1 px-2 text-xs font-medium"
-          >
-            <KeyRound
-              className="size-3.5 shrink-0 text-brand-primary"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span className="truncate">BYOK</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={isSigningOut}
-            onClick={onSignOut}
-            className="h-8 gap-1 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <LogOut
-              className="size-3.5 shrink-0"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span className="truncate">
-              {isSigningOut ? "Keluar..." : "Keluar"}
-            </span>
-          </Button>
-        </div>
-      ) : (
         <div className="flex flex-col gap-1.5 pt-0.5">
-          <Button
-            asChild
-            variant="outline"
-            size="sm"
-            className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
-          >
-            <Link href={loginHref}>
-              <LogIn
+          {view.isFree ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onOpenByok}
+              className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
+            >
+              <KeyRound
                 className="size-3.5 shrink-0 text-brand-primary"
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
-              <span>Masuk</span>
-            </Link>
-          </Button>
+              <span className="truncate">
+                {view.hasByokKey
+                  ? "Kelola API Key (BYOK)"
+                  : "Atur API Key (BYOK)"}
+              </span>
+            </Button>
+          ) : null}
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onOpenByok}
-            className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          <div
+            className={cn(
+              "grid gap-1.5",
+              view.isFree ? "grid-cols-1" : "grid-cols-2",
+            )}
           >
-            <KeyRound
+            {!view.isFree ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onOpenByok}
+                className="h-8 gap-1 px-2 text-xs font-medium"
+              >
+                <KeyRound
+                  className="size-3.5 shrink-0 text-brand-primary"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span className="truncate">BYOK</span>
+              </Button>
+            ) : null}
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isSigningOut}
+              onClick={onSignOut}
+              className={cn(
+                "h-8 gap-1.5 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground",
+                view.isFree && "w-full justify-start",
+              )}
+            >
+              <LogOut
+                className="size-3.5 shrink-0"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {isSigningOut ? "Keluar..." : "Keluar"}
+              </span>
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          asChild
+          variant="outline"
+          size="sm"
+          className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
+        >
+          <Link href="/login">
+            <LogIn
               className="size-3.5 shrink-0 text-brand-primary"
               strokeWidth={1.75}
               aria-hidden="true"
             />
-            <span className="truncate">
-              {view.hasByokKey
-                ? "Kelola API Key (BYOK)"
-                : "Atur API Key (BYOK)"}
-            </span>
-          </Button>
-        </div>
+            <span>Masuk</span>
+          </Link>
+        </Button>
       )}
     </div>
   );
@@ -417,7 +477,7 @@ export function DesktopSidebar({
   const [collapsed, setCollapsed] = React.useState(defaultCollapsed);
   const account = useAccount();
 
-  const accountView = resolveAccountView(accountStatus, account);
+  const accountView = resolveAccountView(accountStatus, account, pathname);
 
   return (
     <aside
@@ -515,9 +575,7 @@ export function DesktopSidebar({
               title={collapsed ? item.label : undefined}
               className={cn(
                 "group flex min-h-10 items-center rounded-lg border text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50",
-                collapsed
-                  ? "justify-center px-0"
-                  : "gap-2.5 px-2.5 py-2",
+                collapsed ? "justify-center px-0" : "gap-2.5 px-2.5 py-2",
                 active
                   ? "border-brand-primary/25 bg-brand-primary/10 font-medium text-brand-primary"
                   : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",

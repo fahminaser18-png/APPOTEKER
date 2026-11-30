@@ -1,4 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  AI_FEATURE_KEYS,
+  createEmptyDailyUsageMap,
+  FREE_DAILY_FEATURE_LIMIT,
+  QUOTA_RESET_AT_LABEL,
+  type AiFeatureKey,
+  type DailyFeatureQuotaSnapshot,
+} from "./features";
 
 export type UserRole = "user" | "admin";
 export type ProfileTier = "free" | "pro";
@@ -8,8 +16,6 @@ export interface UserProfileRecord {
   full_name: string | null;
   role: UserRole;
   tier: ProfileTier;
-  free_ai_quota_used: number;
-  free_ai_quota_limit: number;
   pro_expires_at: string | null;
 }
 
@@ -20,13 +26,11 @@ export interface ClientAccountUser {
   role: UserRole;
   tier: ProfileTier;
   isProActive: boolean;
-  freeAiQuotaUsed: number;
-  freeAiQuotaLimit: number;
-  freeAiQuotaRemaining: number;
   proExpiresAt: string | null;
+  dailyLimit: number;
+  resetAt: string;
+  dailyUsage: Record<AiFeatureKey, DailyFeatureQuotaSnapshot>;
 }
-
-export const DEFAULT_FREE_AI_QUOTA_LIMIT = 3;
 
 export function isProTierActive(
   profile: Pick<UserProfileRecord, "tier" | "pro_expires_at">,
@@ -63,16 +67,6 @@ export function mapRawProfileRow(
   id: string,
   row: Record<string, unknown> | null | undefined,
 ): UserProfileRecord {
-  const legacyCredits = normalizeNonNegativeInt(row?.tester_credits_used, 0);
-  const usedRaw =
-    typeof row?.free_ai_quota_used === "number"
-      ? normalizeNonNegativeInt(row.free_ai_quota_used, legacyCredits)
-      : legacyCredits;
-  const limitRaw = normalizeNonNegativeInt(
-    row?.free_ai_quota_limit,
-    DEFAULT_FREE_AI_QUOTA_LIMIT,
-  );
-
   return {
     id,
     full_name:
@@ -81,8 +75,6 @@ export function mapRawProfileRow(
         : null,
     role: normalizeRole(row?.role),
     tier: normalizeTier(row?.tier),
-    free_ai_quota_used: usedRaw,
-    free_ai_quota_limit: limitRaw,
     pro_expires_at:
       typeof row?.pro_expires_at === "string" ? row.pro_expires_at : null,
   };
@@ -91,12 +83,10 @@ export function mapRawProfileRow(
 export function toClientAccountUser(
   authUser: { id: string; email?: string | null; fullNameFallback?: string | null },
   profile: UserProfileRecord,
+  dailyUsage: Record<AiFeatureKey, DailyFeatureQuotaSnapshot> = createEmptyDailyUsageMap(),
   nowMs: number = Date.now(),
 ): ClientAccountUser {
   const proActive = isProTierActive(profile, nowMs);
-  const limit = Math.max(0, profile.free_ai_quota_limit);
-  const used = Math.min(Math.max(0, profile.free_ai_quota_used), limit);
-  const remaining = Math.max(0, limit - used);
 
   return {
     id: authUser.id,
@@ -105,16 +95,84 @@ export function toClientAccountUser(
     role: profile.role,
     tier: proActive ? "pro" : "free",
     isProActive: proActive,
-    freeAiQuotaUsed: used,
-    freeAiQuotaLimit: limit,
-    freeAiQuotaRemaining: remaining,
     proExpiresAt: profile.pro_expires_at,
+    dailyLimit: FREE_DAILY_FEATURE_LIMIT,
+    resetAt: QUOTA_RESET_AT_LABEL,
+    dailyUsage,
   };
+}
+
+function isKnownFeatureKey(value: string): value is AiFeatureKey {
+  return (AI_FEATURE_KEYS as readonly string[]).includes(value);
+}
+
+/**
+ * Memuat ringkasan pemakaian kuota harian seluruh fitur milik user (zona waktu Asia/Jakarta).
+ * Aman jika migrasi 006 belum dijalankan (mengembalikan default 0/3 secara aman).
+ */
+export async function loadDailyFeatureUsageSummary(
+  userId: string,
+  supabaseAdmin: SupabaseClient,
+  dailyLimit: number = FREE_DAILY_FEATURE_LIMIT,
+): Promise<Record<AiFeatureKey, DailyFeatureQuotaSnapshot>> {
+  const summary = createEmptyDailyUsageMap(dailyLimit);
+
+  const { data, error } = await supabaseAdmin.rpc(
+    "get_daily_feature_usage_summary",
+    {
+      p_user_id: userId,
+      p_daily_limit: dailyLimit,
+    },
+  );
+
+  if (error) {
+    // Fallback selektif bila migrasi 006 belum diterapkan di DB
+    if (
+      error.code === "PGRST202" ||
+      error.code === "42883" ||
+      error.code === "42P01" ||
+      /Could not find the function|does not exist/i.test(error.message)
+    ) {
+      return summary;
+    }
+    throw new Error(`Gagal memuat ringkasan kuota harian: ${error.message}`);
+  }
+
+  const rows = Array.isArray(data) ? data : [];
+  for (const rawRow of rows) {
+    if (!rawRow || typeof rawRow !== "object") continue;
+    const record = rawRow as Record<string, unknown>;
+    const featureKey =
+      typeof record.feature_key === "string"
+        ? record.feature_key.trim().toLowerCase()
+        : "";
+    if (!isKnownFeatureKey(featureKey)) continue;
+
+    const limit = normalizeNonNegativeInt(record.limit, dailyLimit);
+    const used = Math.min(normalizeNonNegativeInt(record.used, 0), limit);
+    const remaining = normalizeNonNegativeInt(
+      record.remaining,
+      Math.max(0, limit - used),
+    );
+    const resetDate =
+      typeof record.reset_date === "string" ? record.reset_date : null;
+
+    summary[featureKey] = {
+      featureKey,
+      used,
+      remaining,
+      limit,
+      resetAt: QUOTA_RESET_AT_LABEL,
+      resetDate,
+    };
+  }
+
+  return summary;
 }
 
 /**
  * Memuat baris profil pengguna via service_role.
- * Bila akun terdaftar sebelum trigger 005 berjalan, otomatis memastikan baris profil tersedia secara idempotent.
+ * Bila akun terdaftar sebelum trigger berjalan, otomatis memastikan baris profil tersedia secara idempotent.
  */
 export async function loadOrEnsureUserProfile(
   userId: string,
@@ -123,18 +181,15 @@ export async function loadOrEnsureUserProfile(
 ): Promise<UserProfileRecord> {
   const { data, error } = await supabaseAdmin
     .from("profiles")
-    .select(
-      "id, full_name, role, tier, free_ai_quota_used, free_ai_quota_limit, tester_credits_used, pro_expires_at",
-    )
+    .select("id, full_name, role, tier, pro_expires_at")
     .eq("id", userId)
     .maybeSingle();
 
   if (error) {
-    // Fallback selektif bila migrasi 005 belum dijalankan di DB sehingga kolom baru belum ada
     if (/column .* does not exist/i.test(error.message)) {
       const legacy = await supabaseAdmin
         .from("profiles")
-        .select("id, role, tester_credits_used, pro_expires_at")
+        .select("id, role, pro_expires_at")
         .eq("id", userId)
         .maybeSingle();
 
@@ -155,7 +210,6 @@ export async function loadOrEnsureUserProfile(
     return mapRawProfileRow(userId, data as Record<string, unknown>);
   }
 
-  // Baris profil belum ada (idempotent insert)
   const cleanName = fullNameFallback?.trim() || null;
   const { data: inserted, error: insertError } = await supabaseAdmin
     .from("profiles")
@@ -165,24 +219,16 @@ export async function loadOrEnsureUserProfile(
         full_name: cleanName,
         role: "user",
         tier: "free",
-        free_ai_quota_used: 0,
-        free_ai_quota_limit: DEFAULT_FREE_AI_QUOTA_LIMIT,
-        tester_credits_used: 0,
       },
       { onConflict: "id", ignoreDuplicates: true },
     )
-    .select(
-      "id, full_name, role, tier, free_ai_quota_used, free_ai_quota_limit, tester_credits_used, pro_expires_at",
-    )
+    .select("id, full_name, role, tier, pro_expires_at")
     .maybeSingle();
 
   if (insertError) {
-    // Jika terjadi race condition upsert, coba baca ulang sekali
     const retry = await supabaseAdmin
       .from("profiles")
-      .select(
-        "id, full_name, role, tier, free_ai_quota_used, free_ai_quota_limit, tester_credits_used, pro_expires_at",
-      )
+      .select("id, full_name, role, tier, pro_expires_at")
       .eq("id", userId)
       .maybeSingle();
 
@@ -190,7 +236,9 @@ export async function loadOrEnsureUserProfile(
       return mapRawProfileRow(userId, retry.data as Record<string, unknown>);
     }
 
-    throw new Error(`Gagal menginisialisasi profil pengguna: ${insertError.message}`);
+    throw new Error(
+      `Gagal menginisialisasi profil pengguna: ${insertError.message}`,
+    );
   }
 
   if (inserted) {
@@ -199,9 +247,7 @@ export async function loadOrEnsureUserProfile(
 
   const refetched = await supabaseAdmin
     .from("profiles")
-    .select(
-      "id, full_name, role, tier, free_ai_quota_used, free_ai_quota_limit, tester_credits_used, pro_expires_at",
-    )
+    .select("id, full_name, role, tier, pro_expires_at")
     .eq("id", userId)
     .maybeSingle();
 

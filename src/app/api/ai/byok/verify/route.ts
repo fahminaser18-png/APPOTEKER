@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  extractByokKeyFromHeaders,
-} from "@/lib/auth/ai-access";
+import { extractByokKeyFromHeaders } from "@/lib/auth/ai-access";
 import { verifyGeminiByokKey } from "@/lib/auth/byok-verify";
 import {
   byokVerifyRateLimiter,
   extractClientIp,
 } from "@/lib/services/rate-limit";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 
 const verifyBodySchema = z.object({
   apiKey: z.string().optional(),
@@ -15,10 +14,22 @@ const verifyBodySchema = z.object({
 
 /**
  * POST /api/ai/byok/verify
- * Memverifikasi validitas Gemini API Key pengguna secara live sebelum disimpan di localStorage browser.
+ * Wajib login. Memverifikasi validitas Gemini API Key pengguna secara live sebelum disimpan di localStorage browser.
  * Rate-limited per IP, tanpa penyimpanan server, dan tanpa mencatat (logging) kunci ke console.
  */
 export async function POST(request: Request) {
+  const authUser = await getAuthenticatedUser(request);
+  if (!authUser) {
+    return NextResponse.json(
+      {
+        valid: false,
+        code: "AUTH_REQUIRED",
+        error: "Masuk ke akun Appoteker terlebih dahulu untuk menguji kunci API Gemini.",
+      },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   const clientIp = extractClientIp(request.headers);
   const decision = byokVerifyRateLimiter.check(clientIp);
   const rateHeaders: Record<string, string> = {

@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
-import { resolveGeminiApiKey } from "@/lib/services/drug-lazy-cache";
+import { resolveServerGeminiApiKey } from "@/lib/ai/gemini-models";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
-  DEFAULT_FREE_AI_QUOTA_LIMIT,
+  FREE_DAILY_FEATURE_LIMIT,
+  QUOTA_RESET_AT_LABEL,
+  type AiFeatureKey,
+  type DailyFeatureQuotaSnapshot,
+} from "./features";
+import {
   isProTierActive,
   loadOrEnsureUserProfile,
   type UserProfileRecord,
@@ -16,66 +21,88 @@ export const LEGACY_BYOK_GEMINI_HEADER = "x-gemini-api-key";
 const MIN_GEMINI_KEY_LENGTH = 10;
 const MAX_GEMINI_KEY_LENGTH = 256;
 
-export interface AiQuotaSnapshot {
-  used: number;
-  limit: number;
-  remaining: number;
-}
-
-export type AiAccessSource =
-  | "byok"
-  | "admin_server"
-  | "pro_server"
-  | "free_tester";
+export type AiAccessSource = "byok" | "admin_server" | "pro_server";
 
 export interface AiAccessGrantedResult {
   ok: true;
   source: AiAccessSource;
-  /** Disimpan hanya di memori untuk request ini — DILARANG dicatat ke log atau database. */
+  /** Hidup hanya di memori selama request berjalan — DILARANG dicatat ke log atau disimpan ke DB. */
   apiKey: string;
-  userId: string | null;
-  role: UserRole | null;
-  tier: "byok" | "admin" | "pro" | "free";
-  quota: AiQuotaSnapshot | null;
+  userId: string;
+  role: UserRole;
+  tier: "admin" | "pro" | "free";
+  featureKey: AiFeatureKey;
+  quota: DailyFeatureQuotaSnapshot | null;
 }
 
 export type AiAccessErrorCode =
   | "AUTH_REQUIRED"
-  | "REQUIRE_BYOK_OR_PRO"
+  | "BYOK_REQUIRED"
   | "INVALID_BYOK_KEY"
+  | "DAILY_FEATURE_QUOTA_EXCEEDED"
   | "SERVER_AI_UNAVAILABLE";
 
 export type AiAccessRecommendedAction =
-  | "LOGIN_OR_BYOK"
-  | "OPEN_BYOK_MODAL";
+  | "LOGIN"
+  | "OPEN_BYOK_MODAL"
+  | "QUOTA_EXCEEDED";
 
 export interface AiAccessDeniedResult {
   ok: false;
-  status: 400 | 401 | 402 | 503;
+  status: 400 | 401 | 403 | 429 | 503;
   code: AiAccessErrorCode;
   action: AiAccessRecommendedAction;
+  featureKey: AiFeatureKey;
   error: string;
-  quota: AiQuotaSnapshot | null;
+  limit?: number;
+  resetAt?: string;
+  resetDate?: string | null;
+  quota: DailyFeatureQuotaSnapshot | null;
 }
 
 export type AiAccessResult = AiAccessGrantedResult | AiAccessDeniedResult;
 
-export interface FreeQuotaConsumptionResult {
+export class AiAccessDeniedError extends Error {
+  readonly denied: AiAccessDeniedResult;
+
+  constructor(denied: AiAccessDeniedResult) {
+    super(denied.error);
+    this.name = "AiAccessDeniedError";
+    this.denied = denied;
+  }
+}
+
+export interface DailyFeatureQuotaConsumption {
   allowed: boolean;
-  quotaUsed: number;
-  quotaLimit: number;
-  quotaRemaining: number;
+  used: number;
+  remaining: number;
+  limit: number;
+  resetDate: string | null;
+}
+
+export interface ResolveAiAccessParams {
+  featureKey: AiFeatureKey;
+  request: Request;
+  dailyLimit?: number;
 }
 
 export interface ResolveAiAccessDeps {
   getAuthenticatedUser?: (
     request: Request,
-  ) => Promise<{ id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null>;
+  ) => Promise<{
+    id: string;
+    email?: string | null;
+    user_metadata?: Record<string, unknown>;
+  } | null>;
   getUserProfile?: (
     userId: string,
     fullNameFallback?: string | null,
   ) => Promise<UserProfileRecord>;
-  consumeFreeAiQuota?: (userId: string) => Promise<FreeQuotaConsumptionResult>;
+  consumeDailyFeatureQuota?: (
+    userId: string,
+    featureKey: AiFeatureKey,
+    dailyLimit: number,
+  ) => Promise<DailyFeatureQuotaConsumption>;
   getServerGeminiApiKey?: () => string | null;
   now?: () => number;
 }
@@ -88,7 +115,6 @@ export function isSyntacticallyValidGeminiKey(raw: string): boolean {
   ) {
     return false;
   }
-  // Tolak spasi, baris baru, atau karakter kontrol agar tidak menyebabkan header injection/kesalahan salin
   if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
     return false;
   }
@@ -109,48 +135,61 @@ export function extractByokKeyFromHeaders(headers: Headers): string | null {
   return null;
 }
 
-async function defaultConsumeFreeAiQuota(
+async function defaultConsumeDailyFeatureQuota(
   userId: string,
-): Promise<FreeQuotaConsumptionResult> {
+  featureKey: AiFeatureKey,
+  dailyLimit: number,
+): Promise<DailyFeatureQuotaConsumption> {
   const supabaseAdmin = createSupabaseAdminClient();
-  const { data, error } = await supabaseAdmin.rpc("consume_free_ai_quota", {
-    p_user_id: userId,
-  });
+  const { data, error } = await supabaseAdmin.rpc(
+    "consume_daily_feature_quota",
+    {
+      p_user_id: userId,
+      p_feature_key: featureKey,
+      p_daily_limit: dailyLimit,
+    },
+  );
 
   if (error) {
-    throw new Error(`Gagal memproses kuota Free Tester secara atomik: ${error.message}`);
+    throw new Error(
+      `Gagal memproses kuota harian fitur secara atomik: ${error.message}`,
+    );
   }
 
   const row = Array.isArray(data) ? data[0] : data;
   if (!row || typeof row !== "object") {
     return {
       allowed: false,
-      quotaUsed: DEFAULT_FREE_AI_QUOTA_LIMIT,
-      quotaLimit: DEFAULT_FREE_AI_QUOTA_LIMIT,
-      quotaRemaining: 0,
+      used: dailyLimit,
+      remaining: 0,
+      limit: dailyLimit,
+      resetDate: null,
     };
   }
 
   const record = row as Record<string, unknown>;
   const allowed = Boolean(record.allowed);
-  const quotaLimit =
-    typeof record.quota_limit === "number" && record.quota_limit >= 0
-      ? Math.floor(record.quota_limit)
-      : DEFAULT_FREE_AI_QUOTA_LIMIT;
-  const quotaUsed =
-    typeof record.quota_used === "number" && record.quota_used >= 0
-      ? Math.floor(record.quota_used)
+  const limit =
+    typeof record.limit === "number" && record.limit >= 1
+      ? Math.floor(record.limit)
+      : dailyLimit;
+  const used =
+    typeof record.used === "number" && record.used >= 0
+      ? Math.floor(record.used)
       : 0;
-  const quotaRemaining =
-    typeof record.quota_remaining === "number" && record.quota_remaining >= 0
-      ? Math.floor(record.quota_remaining)
-      : Math.max(0, quotaLimit - quotaUsed);
+  const remaining =
+    typeof record.remaining === "number" && record.remaining >= 0
+      ? Math.floor(record.remaining)
+      : Math.max(0, limit - used);
+  const resetDate =
+    typeof record.reset_date === "string" ? record.reset_date : null;
 
   return {
     allowed,
-    quotaUsed,
-    quotaLimit,
-    quotaRemaining,
+    used,
+    remaining,
+    limit,
+    resetDate,
   };
 }
 
@@ -169,70 +208,49 @@ function createDefaultDeps(): Required<ResolveAiAccessDeps> {
       const supabaseAdmin = createSupabaseAdminClient();
       return loadOrEnsureUserProfile(userId, supabaseAdmin, fullNameFallback);
     },
-    consumeFreeAiQuota: defaultConsumeFreeAiQuota,
-    getServerGeminiApiKey: () => resolveGeminiApiKey(),
+    consumeDailyFeatureQuota: defaultConsumeDailyFeatureQuota,
+    getServerGeminiApiKey: () => resolveServerGeminiApiKey(),
     now: () => Date.now(),
   };
 }
 
 /**
- * Mesin Gatekeeper Akses AI & BYOK untuk seluruh endpoint AI Appoteker.
+ * Mesin Gatekeeper Akses AI & Wajib BYOK Appoteker.
  *
- * Urutan prioritas mutlak:
- * 1. BYOK (`x-byok-gemini-key`): dipakai langsung di memori tanpa memotong kuota Free Tester
- *    dan TIDAK PERNAH disimpan atau dicatat ke database maupun console.
- * 2. Admin / Pro: memakai `process.env.GEMINI_API_KEY` tanpa memotong kuota tester.
- * 3. Free Tester terdaftar: memanggil RPC atomik `consume_free_ai_quota`; bila habis (0/3),
- *    mengembalikan HTTP 402 terstruktur menuju Modal BYOK.
- * 4. Tamu / belum login: mengembalikan HTTP 401 terstruktur (Masuk 3x Free Tester atau BYOK).
+ * Aturan Kebijakan Akses:
+ * 1. Wajib login: tanpa sesi aktif -> HTTP 401 (`AUTH_REQUIRED`).
+ * 2. `role === 'admin'` atau `tier === 'pro'` (aktif):
+ *    - Bebas batas kuota harian 3x/fitur/hari.
+ *    - Boleh memakai header `x-byok-gemini-key` jika dikirim, atau fallback ke `GEMINI_API_KEY` server.
+ * 3. `tier === 'free'`:
+ *    - WAJIB membawa header `x-byok-gemini-key` (DILARANG memakai `GEMINI_API_KEY` server).
+ *      Jika header kosong -> HTTP 403 (`BYOK_REQUIRED`) memicu Modal BYOK.
+ *    - Memanggil RPC atomik `consume_daily_feature_quota(user.id, featureKey, 3)` (WIB).
+ *      Jika kuota harian fitur habis (0/3) -> HTTP 429 (`DAILY_FEATURE_QUOTA_EXCEEDED`).
+ *    - Kunci BYOK hanya hidup di memori selama request; DILARANG dicatat ke console/database.
  */
 export async function resolveAiAccess(
-  request: Request,
+  params: ResolveAiAccessParams,
   overrides: ResolveAiAccessDeps = {},
 ): Promise<AiAccessResult> {
+  const { featureKey, request } = params;
+  const dailyLimit = Math.max(1, params.dailyLimit ?? FREE_DAILY_FEATURE_LIMIT);
   const deps: Required<ResolveAiAccessDeps> = {
     ...createDefaultDeps(),
     ...overrides,
   };
 
-  // Prioritas 1: BYOK (langsung di memori, zero DB write, zero quota burn, zero secret log)
-  const byokKey = extractByokKeyFromHeaders(request.headers);
-  if (byokKey !== null) {
-    if (!isSyntacticallyValidGeminiKey(byokKey)) {
-      return {
-        ok: false,
-        status: 400,
-        code: "INVALID_BYOK_KEY",
-        action: "OPEN_BYOK_MODAL",
-        error:
-          "Format kunci API Gemini tidak valid. Pastikan Anda menyalin kunci lengkap tanpa spasi tambahan.",
-        quota: null,
-      };
-    }
-
-    return {
-      ok: true,
-      source: "byok",
-      apiKey: byokKey,
-      userId: null,
-      role: null,
-      tier: "byok",
-      quota: null,
-    };
-  }
-
-  // Periksa sesi pengguna terautentikasi
+  // 1. Wajib Login (hilangkan akses tamu sepenuhnya)
   const user = await deps.getAuthenticatedUser(request);
-
-  // Prioritas 4: Tamu / Belum Login
   if (!user) {
     return {
       ok: false,
       status: 401,
       code: "AUTH_REQUIRED",
-      action: "LOGIN_OR_BYOK",
+      action: "LOGIN",
+      featureKey,
       error:
-        "Masuk ke akun Appoteker untuk klaim 3x kuota percobaan AI gratis, atau masukkan Gemini API Key pribadi (BYOK).",
+        "Masuk ke akun Appoteker terlebih dahulu untuk menggunakan fitur ini.",
       quota: null,
     };
   }
@@ -245,13 +263,40 @@ export async function resolveAiAccess(
         : null;
 
   const profile = await deps.getUserProfile(user.id, fullNameMeta);
-  const nowMs = deps.now();
+  const byokKey = extractByokKeyFromHeaders(request.headers);
 
-  // Prioritas 2: Admin atau Pro aktif
+  if (byokKey !== null && !isSyntacticallyValidGeminiKey(byokKey)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_BYOK_KEY",
+      action: "OPEN_BYOK_MODAL",
+      featureKey,
+      error:
+        "Format kunci API Gemini tidak valid. Pastikan Anda menyalin seluruh kunci tanpa spasi tambahan.",
+      quota: null,
+    };
+  }
+
+  const nowMs = deps.now();
   const isAdmin = profile.role === "admin";
   const isPro = isProTierActive(profile, nowMs);
 
+  // 2. Admin / Pro: bebas batas 3x/hari; boleh BYOK atau fallback server GEMINI_API_KEY
   if (isAdmin || isPro) {
+    if (byokKey !== null) {
+      return {
+        ok: true,
+        source: "byok",
+        apiKey: byokKey,
+        userId: user.id,
+        role: profile.role,
+        tier: isAdmin ? "admin" : "pro",
+        featureKey,
+        quota: null,
+      };
+    }
+
     const serverKey = deps.getServerGeminiApiKey();
     if (!serverKey) {
       return {
@@ -259,8 +304,9 @@ export async function resolveAiAccess(
         status: 503,
         code: "SERVER_AI_UNAVAILABLE",
         action: "OPEN_BYOK_MODAL",
+        featureKey,
         error:
-          "Layanan AI server sementara belum tersedia. Anda tetap dapat melanjutkan menggunakan Gemini API Key pribadi (BYOK).",
+          "Layanan AI server sementara belum tersedia. Anda tetap dapat melanjutkan dengan mengatur Gemini API Key pribadi (BYOK).",
         quota: null,
       };
     }
@@ -272,74 +318,89 @@ export async function resolveAiAccess(
       userId: user.id,
       role: profile.role,
       tier: isAdmin ? "admin" : "pro",
+      featureKey,
       quota: null,
     };
   }
 
-  // Prioritas 3: Free Tester terdaftar — cek kunci server sebelum memotong kuota
-  const serverKey = deps.getServerGeminiApiKey();
-  if (!serverKey) {
+  // 3. Akun Free: WAJIB BYOK (DILARANG memakai GEMINI_API_KEY server)
+  if (byokKey === null) {
     return {
       ok: false,
-      status: 503,
-      code: "SERVER_AI_UNAVAILABLE",
+      status: 403,
+      code: "BYOK_REQUIRED",
       action: "OPEN_BYOK_MODAL",
+      featureKey,
       error:
-        "Layanan AI server sementara belum tersedia. Anda tetap dapat melanjutkan menggunakan Gemini API Key pribadi (BYOK).",
-      quota: {
-        used: profile.free_ai_quota_used,
-        limit: profile.free_ai_quota_limit,
-        remaining: Math.max(
-          0,
-          profile.free_ai_quota_limit - profile.free_ai_quota_used,
-        ),
-      },
+        "Akun Free memerlukan Gemini API Key pribadi (BYOK) untuk menjalankan fitur AI. Atur kunci gratis dari Google AI Studio di browser perangkat ini.",
+      quota: null,
     };
   }
 
-  const consumption = await deps.consumeFreeAiQuota(user.id);
-  const quotaSnapshot: AiQuotaSnapshot = {
-    used: consumption.quotaUsed,
-    limit: consumption.quotaLimit,
-    remaining: consumption.quotaRemaining,
+  // 4. Akun Free dengan BYOK: cek & potong kuota harian atomik (3x/fitur/hari, reset 00:00 WIB)
+  const consumption = await deps.consumeDailyFeatureQuota(
+    user.id,
+    featureKey,
+    dailyLimit,
+  );
+
+  const quotaSnapshot: DailyFeatureQuotaSnapshot = {
+    featureKey,
+    used: consumption.used,
+    remaining: consumption.remaining,
+    limit: consumption.limit,
+    resetAt: QUOTA_RESET_AT_LABEL,
+    resetDate: consumption.resetDate,
   };
 
   if (!consumption.allowed) {
     return {
       ok: false,
-      status: 402,
-      code: "REQUIRE_BYOK_OR_PRO",
-      action: "OPEN_BYOK_MODAL",
-      error:
-        "Kuota gratis 3x percobaan fitur AI Anda sudah habis. Atur Gemini API Key pribadi (BYOK) untuk melanjutkan tanpa batas.",
+      status: 429,
+      code: "DAILY_FEATURE_QUOTA_EXCEEDED",
+      action: "QUOTA_EXCEEDED",
+      featureKey,
+      limit: consumption.limit,
+      resetAt: QUOTA_RESET_AT_LABEL,
+      resetDate: consumption.resetDate,
+      error: `Kuota harian ${consumption.limit}/${consumption.limit} untuk fitur ini hari ini telah terpakai dan akan direset pukul ${QUOTA_RESET_AT_LABEL}.`,
       quota: quotaSnapshot,
     };
   }
 
   return {
     ok: true,
-    source: "free_tester",
-    apiKey: serverKey,
+    source: "byok",
+    apiKey: byokKey,
     userId: user.id,
     role: profile.role,
     tier: "free",
+    featureKey,
     quota: quotaSnapshot,
   };
 }
 
 export function createAiAccessErrorResponse(
   denied: AiAccessDeniedResult,
+  extraHeaders?: Record<string, string>,
 ): NextResponse {
   return NextResponse.json(
     {
       code: denied.code,
       action: denied.action,
+      featureKey: denied.featureKey,
       error: denied.error,
+      ...(denied.limit !== undefined ? { limit: denied.limit } : {}),
+      ...(denied.resetAt !== undefined ? { resetAt: denied.resetAt } : {}),
+      ...(denied.resetDate !== undefined
+        ? { resetDate: denied.resetDate }
+        : {}),
       quota: denied.quota,
     },
     {
       status: denied.status,
       headers: {
+        ...extraHeaders,
         "Cache-Control": "no-store",
       },
     },

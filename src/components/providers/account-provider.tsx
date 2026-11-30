@@ -3,6 +3,11 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { ByokSettingsModal } from "@/components/byok/ByokSettingsModal";
+import {
+  createEmptyDailyUsageMap,
+  type AiFeatureKey,
+  type DailyFeatureQuotaSnapshot,
+} from "@/lib/auth/features";
 import type { ClientAccountUser } from "@/lib/auth/profile";
 import {
   clearStoredByokKey,
@@ -25,11 +30,14 @@ export interface AccountContextValue {
   closeByokModal: () => void;
   saveVerifiedByokKey: (apiKey: string) => void;
   removeByokKey: () => void;
+  getFeatureQuota: (featureKey: AiFeatureKey) => DailyFeatureQuotaSnapshot;
+  updateFeatureQuota: (snapshot: DailyFeatureQuotaSnapshot) => void;
   refreshAccount: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AccountContext = React.createContext<AccountContextValue | null>(null);
+const DEFAULT_USAGE_MAP = createEmptyDailyUsageMap();
 
 function getServerByokSnapshot(): string | null {
   return null;
@@ -86,7 +94,6 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(false);
   }, []);
 
-  // Sinkronisasi status sesi Supabase + listener perubahan auth
   React.useEffect(() => {
     let active = true;
 
@@ -116,7 +123,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
         data.subscription.unsubscribe();
       };
     } catch {
-      // Tetap aman saat env browser belum dikonfigurasi pada build statis / pengujian
+      // Tetap aman saat env browser belum tersedia pada build statis / pengujian
     }
 
     return () => {
@@ -150,6 +157,29 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
     clearStoredByokKey();
   }, []);
 
+  const getFeatureQuota = React.useCallback(
+    (featureKey: AiFeatureKey): DailyFeatureQuotaSnapshot => {
+      return user?.dailyUsage?.[featureKey] ?? DEFAULT_USAGE_MAP[featureKey];
+    },
+    [user],
+  );
+
+  const updateFeatureQuota = React.useCallback(
+    (snapshot: DailyFeatureQuotaSnapshot) => {
+      setUser((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          dailyUsage: {
+            ...prev.dailyUsage,
+            [snapshot.featureKey]: snapshot,
+          },
+        };
+      });
+    },
+    [],
+  );
+
   const signOut = React.useCallback(async () => {
     setIsSigningOut(true);
     try {
@@ -166,6 +196,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
       }).catch(() => undefined);
 
       setUser(null);
+      router.push("/login");
       router.refresh();
     } finally {
       setIsSigningOut(false);
@@ -188,6 +219,8 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
       closeByokModal,
       saveVerifiedByokKey,
       removeByokKey,
+      getFeatureQuota,
+      updateFeatureQuota,
       refreshAccount,
       signOut,
     }),
@@ -203,6 +236,8 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
       closeByokModal,
       saveVerifiedByokKey,
       removeByokKey,
+      getFeatureQuota,
+      updateFeatureQuota,
       refreshAccount,
       signOut,
     ],
@@ -239,6 +274,8 @@ export function useAccount(): AccountContextValue {
       closeByokModal: () => {},
       saveVerifiedByokKey: () => {},
       removeByokKey: () => {},
+      getFeatureQuota: (featureKey) => DEFAULT_USAGE_MAP[featureKey],
+      updateFeatureQuota: () => {},
       refreshAccount: async () => {},
       signOut: async () => {},
     };

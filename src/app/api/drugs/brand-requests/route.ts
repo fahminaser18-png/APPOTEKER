@@ -14,9 +14,20 @@ import {
 
 /**
  * POST /api/drugs/brand-requests
- * Publik / pengguna login mengirimkan usulan merek lokal baru (status selalu 'pending').
+ * Pengguna terautentikasi mengirimkan usulan merek lokal baru (status selalu 'pending').
  */
 export async function POST(request: Request) {
+  const authUser = await getAuthenticatedUser(request);
+  if (!authUser) {
+    return NextResponse.json(
+      {
+        code: "AUTH_REQUIRED",
+        error: "Masuk ke akun Appoteker terlebih dahulu untuk mengusulkan merek obat baru.",
+      },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   const clientIp = extractClientIp(request.headers);
   const decision = brandRequestRateLimiter.check(clientIp);
   const rateHeaders: Record<string, string> = {
@@ -66,19 +77,10 @@ export async function POST(request: Request) {
   }
 
   try {
-    let submittedByUserId: string | null = null;
-    try {
-      const user = await getAuthenticatedUser(request);
-      submittedByUserId = user?.id ?? null;
-    } catch {
-      // Guest submission remains valid when no auth session is present.
-      submittedByUserId = null;
-    }
-
     const supabaseAdmin = createSupabaseAdminClient();
     const created = await submitBrandRequest(
       parsed.data,
-      submittedByUserId,
+      authUser.id,
       supabaseAdmin,
     );
 

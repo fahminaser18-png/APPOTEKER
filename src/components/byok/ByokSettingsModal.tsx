@@ -165,11 +165,23 @@ export function ByokSettingsModal({
               <Badge variant="safe" className="rounded-full px-2.5">
                 BYOK Aktif
               </Badge>
-            ) : null}
+            ) : (
+              <Badge variant="warning" className="rounded-full px-2.5">
+                Butuh API Key
+              </Badge>
+            )}
           </div>
           <DialogDescription id="byok-modal-description">
-            Gunakan kunci Google AI Studio pribadi agar seluruh fitur AI tetap
-            dapat dipakai secara gratis tanpa memotong kuota Free Tester.
+            Akun Free memerlukan Gemini API Key gratis pribadi dari Google AI
+            Studio untuk menjalankan fitur AI (kuota{" "}
+            <span className="font-mono font-medium tabular-nums text-foreground">
+              3x/fitur/hari
+            </span>
+            , reset{" "}
+            <span className="font-mono font-medium tabular-nums text-foreground">
+              00:00 WIB
+            </span>
+            ).
           </DialogDescription>
         </DialogHeader>
 
@@ -203,7 +215,11 @@ export function ByokSettingsModal({
           </div>
         ) : null}
 
-        <form onSubmit={handleVerifyAndSave} className="flex flex-col gap-4" noValidate>
+        <form
+          onSubmit={handleVerifyAndSave}
+          className="flex flex-col gap-4"
+          noValidate
+        >
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor={inputId}
@@ -312,33 +328,19 @@ export function ByokSettingsModal({
             ) : null}
           </div>
 
-          {/* Keterangan privasi transparan */}
-          <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/50 p-3.5 text-xs leading-relaxed text-muted-foreground">
-            <div className="flex items-start gap-2 text-foreground">
-              <ShieldCheck
-                className="mt-0.5 size-4 shrink-0 text-brand-primary"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <p className="font-medium">
-                Kunci hanya tersimpan lokal di browser perangkat ini dan tidak
-                pernah disimpan atau dicatat di server Appoteker.
+          {/* Panduan 3 Langkah Mengambil Kunci Gratis di Google AI Studio */}
+          <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/40 p-3.5 text-xs leading-relaxed">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-foreground">
+                Cara ambil kunci gratis (3 langkah)
               </p>
-            </div>
-            <p>
-              Saat Anda menjalankan fitur AI, kunci dikirim langsung melalui
-              koneksi terenkripsi hanya untuk memproses permintaan tersebut.
-              Anda dapat menghapus kunci kapan saja dari perangkat ini.
-            </p>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/80 pt-2">
-              <span>Belum memiliki kunci gratis?</span>
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-medium text-brand-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
-                <span>Buat di Google AI Studio</span>
+                <span>Buka Google AI Studio</span>
                 <ExternalLink
                   className="size-3"
                   strokeWidth={1.75}
@@ -346,6 +348,52 @@ export function ByokSettingsModal({
                 />
               </a>
             </div>
+            <ol className="flex flex-col gap-1.5 text-muted-foreground">
+              <li className="flex items-start gap-2">
+                <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-card font-mono text-[10px] font-semibold tabular-nums text-foreground">
+                  1
+                </span>
+                <span>
+                  Buka <strong className="font-medium text-foreground">aistudio.google.com</strong>{" "}
+                  lalu masuk memakai akun Google Anda.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-card font-mono text-[10px] font-semibold tabular-nums text-foreground">
+                  2
+                </span>
+                <span>
+                  Buka menu <strong className="font-medium text-foreground">Get API key</strong>, klik{" "}
+                  <strong className="font-medium text-foreground">Create API key</strong>, lalu salin kuncinya.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-card font-mono text-[10px] font-semibold tabular-nums text-foreground">
+                  3
+                </span>
+                <span>
+                  Tempel kunci pada kolom di atas dan klik{" "}
+                  <strong className="font-medium text-foreground">Uji &amp; Simpan Key</strong>.
+                </span>
+              </li>
+            </ol>
+          </div>
+
+          {/* Jaminan Privasi Transparan */}
+          <div className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/50 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+            <ShieldCheck
+              className="mt-0.5 size-4 shrink-0 text-brand-primary"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <p>
+              <strong className="font-medium text-foreground">
+                Jaminan privasi:
+              </strong>{" "}
+              Kunci API Anda hanya tersimpan lokal di penyimpanan browser
+              perangkat ini dan tidak pernah disimpan atau dicatat di server
+              Appoteker.
+            </p>
           </div>
 
           <DialogFooter>
@@ -356,7 +404,11 @@ export function ByokSettingsModal({
               disabled={!hasByokKey || isVerifying}
               className="h-11 w-full gap-2 px-4 sm:h-10 sm:w-auto"
             >
-              <Trash2 className="size-4" strokeWidth={1.75} aria-hidden="true" />
+              <Trash2
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
               <span>Hapus Key</span>
             </Button>
 
@@ -391,7 +443,7 @@ export function ByokSettingsModal({
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
-                    <span>Uji & Simpan Key</span>
+                    <span>Uji &amp; Simpan Key</span>
                   </>
                 )}
               </Button>

@@ -15,6 +15,7 @@ import {
   FlaskConical,
   HeartHandshake,
   Info,
+  KeyRound,
   Loader2,
   Pill,
   RefreshCw,
@@ -41,8 +42,11 @@ import {
   parsePregnancyProfileDetails,
   type ClinicalRiskTone,
 } from "@/components/clinical";
+import { useAccount } from "@/components/providers/account-provider";
 import { Button } from "@/components/ui/button";
 import { MISSING_REFERENCE_FALLBACK } from "@/lib/ai/schemas";
+import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
+import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
 import type { SourceCitation } from "@/lib/drugs/normalize";
 import type {
   ActiveIngredientRecord,
@@ -629,17 +633,22 @@ export function IngredientMonographView({
     key: string;
     index: number;
   }>({ key: "", index: 0 });
+  const { openByokModal, updateFeatureQuota, refreshAccount } = useAccount();
   const [errorState, setErrorState] = React.useState<{
     key: string;
+    kind: "byok_required" | "quota_exceeded" | "generic";
     message: string;
+    limit?: number;
+    resetAt?: string;
   } | null>(null);
   const [retryCounter, setRetryCounter] = React.useState(0);
 
   const current = syncedById[ingredient.id] ?? ingredient;
   const attemptKey = `${current.id}:${retryCounter}`;
   const hasSyncedProfile = current.clinical_synced_at !== null;
-  const syncError =
-    errorState && errorState.key === attemptKey ? errorState.message : null;
+  const activeError =
+    errorState && errorState.key === attemptKey ? errorState : null;
+  const syncError = activeError?.message ?? null;
   const stageIndex =
     stageState.key === attemptKey ? stageState.index : 0;
   const isSyncing = !hasSyncedProfile && syncError === null;
@@ -674,9 +683,9 @@ export function IngredientMonographView({
       try {
         const response = await fetch("/api/drugs/discover", {
           method: "POST",
-          headers: {
+          headers: buildAiRequestHeaders({
             "Content-Type": "application/json",
-          },
+          }),
           body: JSON.stringify({
             mode: "generic",
             q: current.inn_name,
@@ -685,18 +694,74 @@ export function IngredientMonographView({
         });
 
         const payload = (await response.json().catch(() => ({}))) as
-          | GenericDiscoveryResult
-          | { error?: string; retryAfterSeconds?: number };
+          | (GenericDiscoveryResult & {
+              quota?: DailyFeatureQuotaSnapshot | null;
+            })
+          | {
+              code?: string;
+              error?: string;
+              retryAfterSeconds?: number;
+              limit?: number;
+              resetAt?: string;
+              quota?: DailyFeatureQuotaSnapshot | null;
+            };
 
         if (!isActive) return;
 
         if (response.ok && "found" in payload && payload.found) {
+          if (payload.quota) {
+            updateFeatureQuota(payload.quota);
+          } else if (payload.source === "discovered") {
+            void refreshAccount();
+          }
           setSyncedById((prev) => ({
             ...prev,
             [current.id]: payload.ingredient,
           }));
           setErrorState(null);
           onSyncedRef.current?.(payload.ingredient);
+          return;
+        }
+
+        const errorCode = "code" in payload ? payload.code : undefined;
+
+        if (
+          errorCode === "BYOK_REQUIRED" ||
+          errorCode === "INVALID_BYOK_KEY"
+        ) {
+          setErrorState({
+            key: attemptKey,
+            kind: "byok_required",
+            message:
+              ("error" in payload && payload.error) ||
+              "Akun Free memerlukan Gemini API Key pribadi (BYOK) untuk menarik profil klinis lengkap dari referensi openFDA & LactMed.",
+          });
+          return;
+        }
+
+        if (errorCode === "DAILY_FEATURE_QUOTA_EXCEEDED") {
+          const limit =
+            "limit" in payload && typeof payload.limit === "number"
+              ? payload.limit
+              : 3;
+          const resetAt =
+            "resetAt" in payload && typeof payload.resetAt === "string"
+              ? payload.resetAt
+              : "00:00 WIB";
+          if ("quota" in payload && payload.quota) {
+            updateFeatureQuota(payload.quota);
+          } else {
+            void refreshAccount();
+          }
+          setErrorState({
+            key: attemptKey,
+            kind: "quota_exceeded",
+            limit,
+            resetAt,
+            message:
+              ("error" in payload && payload.error) ||
+              `Kuota harian ${limit}/${limit} untuk fitur Info Obat hari ini telah terpakai dan akan direset otomatis pukul ${resetAt}.`,
+          });
           return;
         }
 
@@ -707,6 +772,7 @@ export function IngredientMonographView({
               : " Silakan coba kembali sebentar lagi.";
           setErrorState({
             key: attemptKey,
+            kind: "generic",
             message: `Permintaan pembaruan referensi klinis sedang padat.${waitSec}`,
           });
           return;
@@ -715,6 +781,7 @@ export function IngredientMonographView({
         if (response.status === 503) {
           setErrorState({
             key: attemptKey,
+            kind: "generic",
             message:
               "Profil klinis zat aktif ini sedang disiapkan permintaan lain. Tekan tombol muat ulang beberapa detik lagi.",
           });
@@ -723,6 +790,7 @@ export function IngredientMonographView({
 
         setErrorState({
           key: attemptKey,
+          kind: "generic",
           message:
             "error" in payload && payload.error
               ? payload.error
@@ -737,6 +805,7 @@ export function IngredientMonographView({
         }
         setErrorState({
           key: attemptKey,
+          kind: "generic",
           message:
             "Koneksi terputus saat mengambil referensi openFDA & LactMed. Periksa jaringan lalu coba kembali.",
         });
@@ -751,7 +820,14 @@ export function IngredientMonographView({
       window.clearTimeout(timerStage2);
       window.clearTimeout(timerStage3);
     };
-  }, [hasSyncedProfile, attemptKey, current.id, current.inn_name]);
+  }, [
+    hasSyncedProfile,
+    attemptKey,
+    current.id,
+    current.inn_name,
+    refreshAccount,
+    updateFeatureQuota,
+  ]);
 
   const tgaCategory = extractPregnancyCategory(current.pregnancy_profile);
   const fdaPregnancy = parseFdaPregnancyDetails(current.pregnancy_profile);
@@ -872,43 +948,96 @@ export function IngredientMonographView({
         </>
       ) : null}
 
-      {/* State 2: Gagal mengambil profil klinis -> tampilkan alert + tombol muat ulang + data TGA/FDA yang sudah ada */}
+      {/* State 2: Gagal / butuh BYOK / kuota harian habis -> tampilkan panduan + data TGA/FDA yang sudah ada */}
       {!hasSyncedProfile && !isSyncing ? (
         <div className="flex flex-col gap-4">
           <div
             role="alert"
-            className="flex flex-col gap-3 rounded-xl border border-clinical-warning-border bg-clinical-warning-bg p-4 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-3 rounded-xl border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg p-4 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="flex items-start gap-2.5">
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+              {activeError?.kind === "byok_required" ? (
+                <KeyRound
+                  className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              ) : activeError?.kind === "quota_exceeded" ? (
+                <Clock
+                  className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              ) : (
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              )}
               <div className="flex flex-col gap-1">
                 <p className="text-sm font-semibold text-clinical-warning-foreground">
-                  Profil klinis lengkap belum termuat
+                  {activeError?.kind === "byok_required"
+                    ? "Kunci API Gemini (BYOK) Diperlukan"
+                    : activeError?.kind === "quota_exceeded"
+                      ? `Kuota Harian Fitur Tercapai (${activeError.limit ?? 3}/${activeError.limit ?? 3})`
+                      : "Profil klinis lengkap belum termuat"}
                 </p>
-                <p className="max-w-[68ch] text-xs leading-relaxed text-foreground">
-                  {syncError ??
-                    "Profil dosis dan efek samping zat aktif ini belum tersinkronisasi dari referensi openFDA & LactMed."}
-                </p>
+                {activeError?.kind === "quota_exceeded" ? (
+                  <p className="max-w-[68ch] text-xs leading-relaxed text-foreground">
+                    Kuota{" "}
+                    <span className="font-mono font-semibold tabular-nums">
+                      {activeError.limit ?? 3}/{activeError.limit ?? 3}
+                    </span>{" "}
+                    untuk fitur Info Obat hari ini telah terpakai dan akan
+                    direset otomatis pukul{" "}
+                    <span className="font-mono font-semibold tabular-nums">
+                      {activeError.resetAt ?? "00:00 WIB"}
+                    </span>
+                    . Data keamanan kehamilan yang sudah tersimpan tetap dapat
+                    Anda lihat di bawah.
+                  </p>
+                ) : (
+                  <p className="max-w-[68ch] text-xs leading-relaxed text-foreground">
+                    {syncError ??
+                      "Profil dosis dan efek samping zat aktif ini belum tersinkronisasi dari referensi openFDA & LactMed."}
+                  </p>
+                )}
               </div>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setRetryCounter((n) => n + 1)}
-              className="h-10 shrink-0 gap-2 px-3.5"
-            >
-              <RefreshCw
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Muat Ulang Referensi</span>
-            </Button>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {activeError?.kind === "byok_required" ? (
+                <Button
+                  type="button"
+                  onClick={() => openByokModal(activeError.message)}
+                  className="h-10 gap-2 px-4"
+                >
+                  <KeyRound
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Atur API Key (BYOK)</span>
+                </Button>
+              ) : null}
+
+              {activeError?.kind !== "quota_exceeded" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setRetryCounter((n) => n + 1)}
+                  className="h-10 gap-2 px-3.5"
+                >
+                  <RefreshCw
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Muat Ulang Referensi</span>
+                </Button>
+              ) : null}
+            </div>
           </div>
 
           <PregnancySafetyCard

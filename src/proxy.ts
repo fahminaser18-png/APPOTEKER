@@ -8,9 +8,9 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     /*
-     * Jalankan penyegaran sesi pada rute aplikasi kecuali aset statis Next.js,
-     * metadata SEO publik (robots.txt, sitemap.xml), dan file gambar statis.
+     * Lindungi seluruh rute halaman dan API aplikasi kecuali aset statis Next.js,
+     * favicon, robots.txt, dan file gambar statis.
      */
-    "/((?!_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|robots.txt|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 };
