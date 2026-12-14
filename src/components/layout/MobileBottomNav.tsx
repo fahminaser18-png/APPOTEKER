@@ -37,7 +37,7 @@ export function MobileBottomNav({ className }: MobileBottomNavProps) {
                 <Link
                   href={item.href}
                   aria-current={active ? "page" : undefined}
-                  aria-label="Scan Resep dan Cek Interaksi"
+                  aria-label="Scan Resep"
                   className="group flex min-h-11 min-w-12 flex-col items-center justify-center gap-0.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span
@@ -61,6 +61,28 @@ export function MobileBottomNav({ className }: MobileBottomNavProps) {
                     {item.shortLabel}
                   </span>
                 </Link>
+              </li>
+            );
+          }
+
+          if (item.disabled) {
+            return (
+              <li
+                key={item.id}
+                className="flex h-full items-center justify-center"
+              >
+                <span
+                  role="link"
+                  aria-disabled="true"
+                  className="flex min-h-11 w-full cursor-not-allowed flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] leading-none font-medium text-muted-foreground/50 select-none"
+                >
+                  <Icon
+                    className="size-5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{item.shortLabel}</span>
+                </span>
               </li>
             );
           }

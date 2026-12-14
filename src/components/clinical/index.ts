@@ -26,6 +26,53 @@ export {
   type DisclaimerBannerProps,
 } from "@/components/clinical/DisclaimerBanner";
 export {
+  DuplicationAlertCard,
+  type DuplicationAlertCardProps,
+} from "@/components/clinical/DuplicationAlertCard";
+export {
+  InteractionCard,
+  type InteractionCardProps,
+} from "@/components/clinical/InteractionCard";
+export {
+  InteractionCheckerWorkspace,
+  InteractionByokGateNotice,
+  InteractionMetricBar,
+  InteractionQuotaExceededNotice,
+  type InteractionByokGateNoticeProps,
+  type InteractionCheckerWorkspaceProps,
+  type InteractionMetricBarProps,
+  type InteractionQuotaExceededNoticeProps,
+} from "@/components/clinical/InteractionCheckerWorkspace";
+export {
+  InteractionDrugPicker,
+  type InteractionDrugPickerProps,
+} from "@/components/clinical/InteractionDrugPicker";
+export {
+  MAX_INTERACTION_DRUGS,
+  MIN_INTERACTION_DRUGS,
+  QUICK_INTERACTION_PRESETS,
+  addInteractionBuilderItem,
+  buildBrandBuilderItem,
+  buildGenericBuilderItem,
+  buildManualBuilderItem,
+  formatInteractionSummaryForClipboard,
+  getInteractionSourceLabel,
+  getSeverityDisplayMeta,
+  mapInteractionApiError,
+  mergeRetriedPairIntoResult,
+  removeInteractionBuilderItem,
+  sortReferenceLinksForDisplay,
+  toInteractionCheckPayload,
+  type AddBuilderItemResult,
+  type DisplayReferenceLink,
+  type InteractionApiErrorPayload,
+  type InteractionBrandIngredientChip,
+  type InteractionBuilderItem,
+  type MappedInteractionApiError,
+  type QuickInteractionPreset,
+  type SeverityDisplayMeta,
+} from "@/components/clinical/interaction-helpers";
+export {
   BrandDetailView,
   type BrandDetailViewProps,
 } from "@/components/clinical/BrandDetailView";

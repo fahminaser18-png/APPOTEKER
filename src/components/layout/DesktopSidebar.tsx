@@ -567,6 +567,47 @@ export function DesktopSidebar({
           const active = isNavItemActive(pathname, item);
           const Icon = item.icon;
 
+          if (item.disabled) {
+            return (
+              <div
+                key={item.id}
+                role="link"
+                aria-disabled="true"
+                title={
+                  collapsed
+                    ? `${item.label} (${item.statusBadge ?? "Segera"})`
+                    : `${item.label} belum aktif`
+                }
+                className={cn(
+                  "flex min-h-10 cursor-not-allowed items-center rounded-lg border border-transparent text-sm text-muted-foreground/60 select-none",
+                  collapsed
+                    ? "justify-center px-0"
+                    : "justify-between gap-2 px-2.5 py-2",
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon
+                    className="size-5 shrink-0 text-muted-foreground/50"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  {!collapsed ? (
+                    <span className="truncate">{item.label}</span>
+                  ) : (
+                    <span className="sr-only">
+                      {item.label} ({item.statusBadge ?? "Segera"})
+                    </span>
+                  )}
+                </span>
+                {!collapsed && item.statusBadge ? (
+                  <span className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
+                    {item.statusBadge}
+                  </span>
+                ) : null}
+              </div>
+            );
+          }
+
           return (
             <Link
               key={item.id}

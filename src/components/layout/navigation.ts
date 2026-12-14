@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  ArrowLeftRight,
   BookOpen,
   Calculator,
   ClipboardCheck,
@@ -15,6 +16,8 @@ export interface AppNavItem {
   href: string;
   icon: LucideIcon;
   matchPrefixes: string[];
+  disabled?: boolean;
+  statusBadge?: string;
 }
 
 export const DESKTOP_NAV_ITEMS: AppNavItem[] = [
@@ -27,12 +30,22 @@ export const DESKTOP_NAV_ITEMS: AppNavItem[] = [
     matchPrefixes: ["/obat"],
   },
   {
+    id: "interaksi",
+    label: "Cek Interaksi",
+    shortLabel: "Interaksi",
+    href: "/interaksi",
+    icon: ArrowLeftRight,
+    matchPrefixes: ["/interaksi"],
+  },
+  {
     id: "kalkulator",
     label: "Kalkulator Dosis",
     shortLabel: "Dosis",
     href: "/kalkulator",
     icon: Calculator,
     matchPrefixes: ["/kalkulator"],
+    disabled: true,
+    statusBadge: "Segera",
   },
   {
     id: "scan-resep",
@@ -74,10 +87,10 @@ export interface MobileNavItem extends AppNavItem {
 
 export const MOBILE_BOTTOM_NAV_ITEMS: MobileNavItem[] = [
   DESKTOP_NAV_ITEMS[0], // Obat
-  DESKTOP_NAV_ITEMS[1], // Dosis
-  { ...DESKTOP_NAV_ITEMS[2], isCenterAction: true }, // Scan (prominent center)
-  DESKTOP_NAV_ITEMS[3], // DRP
-  DESKTOP_NAV_ITEMS[5], // Berita (Farmagazine)
+  DESKTOP_NAV_ITEMS[1], // Interaksi (aktif; Kalkulator Dosis ditunda)
+  { ...DESKTOP_NAV_ITEMS[3], isCenterAction: true }, // Scan (prominent center)
+  DESKTOP_NAV_ITEMS[4], // DRP
+  DESKTOP_NAV_ITEMS[6], // Berita (Farmagazine)
 ];
 
 export type AccountTier = "guest" | "tester" | "byok" | "pro" | "admin";
@@ -97,6 +110,10 @@ export const DEFAULT_ACCOUNT_STATUS: AccountStatusInfo = {
 };
 
 export function isNavItemActive(pathname: string, item: AppNavItem): boolean {
+  if (item.disabled) {
+    return false;
+  }
+
   if (item.href === "/") {
     return (
       pathname === "/" ||
