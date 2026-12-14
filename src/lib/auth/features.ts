@@ -1,5 +1,6 @@
 export const AI_FEATURE_KEYS = [
   "drug_info",
+  "interaction_check",
   "scan_resep",
   "drp_pcne",
   "lit_review",
@@ -13,6 +14,7 @@ export const QUOTA_RESET_AT_LABEL = "00:00 WIB";
 
 export const AI_FEATURE_LABELS: Readonly<Record<AiFeatureKey, string>> = {
   drug_info: "Info Obat",
+  interaction_check: "Cek Interaksi",
   scan_resep: "Scan Resep",
   drp_pcne: "Cek DRP",
   lit_review: "Literature Review",
@@ -29,6 +31,7 @@ export interface DailyFeatureQuotaSnapshot {
 }
 
 export function resolveFeatureKeyFromPathname(pathname: string): AiFeatureKey {
+  if (pathname.startsWith("/interaksi")) return "interaction_check";
   if (pathname.startsWith("/scan-resep")) return "scan_resep";
   if (pathname.startsWith("/drp")) return "drp_pcne";
   if (pathname.startsWith("/lit-review")) return "lit_review";
@@ -43,6 +46,14 @@ export function createEmptyDailyUsageMap(
   return {
     drug_info: {
       featureKey: "drug_info",
+      used: 0,
+      remaining: limit,
+      limit,
+      resetAt: QUOTA_RESET_AT_LABEL,
+      resetDate,
+    },
+    interaction_check: {
+      featureKey: "interaction_check",
       used: 0,
       remaining: limit,
       limit,

@@ -640,6 +640,7 @@ describe("proxy mandatory-login allowlist, redirect sanitizer & feature resolver
   it("memetakan pathname ke featureKey aktif dan mensanitasi ?next redirect", () => {
     expect(resolveFeatureKeyFromPathname("/")).toBe("drug_info");
     expect(resolveFeatureKeyFromPathname("/obat/merek/sanmol")).toBe("drug_info");
+    expect(resolveFeatureKeyFromPathname("/interaksi")).toBe("interaction_check");
     expect(resolveFeatureKeyFromPathname("/scan-resep")).toBe("scan_resep");
     expect(resolveFeatureKeyFromPathname("/drp")).toBe("drp_pcne");
     expect(resolveFeatureKeyFromPathname("/lit-review")).toBe("lit_review");
