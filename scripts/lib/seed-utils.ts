@@ -79,6 +79,153 @@ const CANONICAL_ALIAS_MAP: Record<string, AliasRule> = {
     usanName: "Acetylcysteine",
     synonyms: ["Asetilsistein", "N-acetylcysteine", "NAC"],
   },
+  "n-asetyl-l-cysteine": {
+    innName: "Acetylcysteine",
+    usanName: "Acetylcysteine",
+    synonyms: ["Asetilsistein", "N-acetylcysteine", "N-Asetyl-L-Cysteine", "NAC"],
+  },
+  "acetylsalicylic acid": {
+    innName: "Aspirin",
+    usanName: "Aspirin",
+    synonyms: ["Acetylsalicylic acid", "Asam asetilsalisilat", "ASA"],
+  },
+  aspirin: {
+    innName: "Aspirin",
+    usanName: "Aspirin",
+    synonyms: ["Acetylsalicylic acid", "Asam asetilsalisilat", "ASA"],
+  },
+  chlorphenamine: {
+    innName: "Chlorphenamine",
+    usanName: "Chlorpheniramine",
+    synonyms: ["Chlorpheniramine", "Klorfeniramin", "CTM"],
+  },
+  chlorpheniramine: {
+    innName: "Chlorphenamine",
+    usanName: "Chlorpheniramine",
+    synonyms: ["Chlorpheniramine", "Klorfeniramin", "CTM"],
+  },
+  "chlorphenamine maleate": {
+    innName: "Chlorphenamine",
+    usanName: "Chlorpheniramine",
+    synonyms: [
+      "Chlorpheniramine",
+      "Chlorphenamine maleate",
+      "Chlorpheniramine maleate",
+      "Klorfeniramin",
+      "CTM",
+    ],
+  },
+  "chlorpheniramine maleate": {
+    innName: "Chlorphenamine",
+    usanName: "Chlorpheniramine",
+    synonyms: [
+      "Chlorpheniramine",
+      "Chlorphenamine maleate",
+      "Chlorpheniramine maleate",
+      "Klorfeniramin",
+      "CTM",
+    ],
+  },
+  "glyceryl guaiacolate": {
+    innName: "Guaifenesin",
+    usanName: "Guaifenesin",
+    synonyms: ["Glyceryl guaiacolate", "GG", "Guaiafenesin"],
+  },
+  guaifenesin: {
+    innName: "Guaifenesin",
+    usanName: "Guaifenesin",
+    synonyms: ["Glyceryl guaiacolate", "GG", "Guaiafenesin"],
+  },
+  amoxicilin: {
+    innName: "Amoxicillin",
+    usanName: "Amoxicillin",
+    synonyms: ["Amoxycillin", "Amoksisilin", "Amoxicilin"],
+  },
+  risperidon: {
+    innName: "Risperidone",
+    usanName: "Risperidone",
+    synonyms: ["Risperidon"],
+  },
+  risperidone: {
+    innName: "Risperidone",
+    usanName: "Risperidone",
+    synonyms: ["Risperidon"],
+  },
+  "diphteria toxoid": {
+    innName: "Diphtheria toxoid",
+    usanName: null,
+    synonyms: ["Toksoid difteri", "Diphteria Toxoid"],
+  },
+  "haemophilus type b conjugate vaccine": {
+    innName: "Haemophilus influenzae type b conjugate vaccine",
+    usanName: null,
+    synonyms: [
+      "Hib vaccine",
+      "Haemophilus influenzae tipe b",
+      "Haemophilus type B conjugate vaccine",
+      "Vaksin Hib",
+    ],
+  },
+  "pottasium l-aspartate": {
+    innName: "Potassium L-aspartate",
+    usanName: null,
+    synonyms: ["Pottasium L-Aspartate"],
+  },
+  polymixin: {
+    innName: "Polymyxin",
+    usanName: "Polymyxin",
+    synonyms: ["Polymixin"],
+  },
+  "soya oil": {
+    innName: "Soybean oil",
+    usanName: "Soybean oil",
+    synonyms: ["Soya Oil"],
+  },
+  "na-sitrat": {
+    innName: "Sodium citrate",
+    usanName: "Sodium citrate",
+    synonyms: ["Na-Sitrat", "Natrium sitrat"],
+  },
+  "metamizole": {
+    innName: "Metamizole",
+    usanName: "Dipyrone",
+    synonyms: ["Metamizol", "Dipyrone", "Antalgin"],
+  },
+  phenylpromanolamine: {
+    innName: "Phenylpropanolamine",
+    usanName: "Phenylpropanolamine",
+    synonyms: ["Phenylpromanolamine", "Fenilpropanolamin", "PPA"],
+  },
+  phenylpropanolamine: {
+    innName: "Phenylpropanolamine",
+    usanName: "Phenylpropanolamine",
+    synonyms: ["Fenilpropanolamin", "PPA"],
+  },
+  niaciamide: {
+    innName: "Nicotinamide",
+    usanName: "Niacinamide",
+    synonyms: ["Niacinamide", "niaciamide", "Vitamin B3"],
+  },
+  nicotinamide: {
+    innName: "Nicotinamide",
+    usanName: "Niacinamide",
+    synonyms: ["Niacinamide", "Vitamin B3"],
+  },
+  "l-triptophan": {
+    innName: "L-Tryptophan",
+    usanName: "Tryptophan",
+    synonyms: ["L-Triptophan", "Tryptophan"],
+  },
+  sulbuthiamine: {
+    innName: "Sulbutiamine",
+    usanName: "Sulbutiamine",
+    synonyms: ["Sulbuthiamine"],
+  },
+  trimetilxantine: {
+    innName: "Caffeine",
+    usanName: "Caffeine",
+    synonyms: ["Trimetilxantine", "Trimethylxanthine", "Kafein"],
+  },
   ranitidine: {
     innName: "Ranitidine",
     usanName: "Ranitidine",
@@ -357,7 +504,40 @@ const CANONICAL_ALIAS_MAP: Record<string, AliasRule> = {
 };
 
 const TRAILING_SIMPLE_SALT_REGEX =
-  /\s+(?:hcl|hydrochloride|dihydrochloride|monohydrate|dihydrate|trihydrate|hydrate|hemihydrate|anhydrous)$/i;
+  /\s+(?:di-?hcl|dihcl|hcl|hydrochloride|dihydrochloride|hbr|hydrobromide|monohydrate|dihydrate|trihydrate|hydrate|hemihydrate|hemipentahydrate|sesquihydrate|heptahydrate|anhydrous|anhydrate)$/i;
+
+const INORGANIC_CATION_PREFIX_REGEX =
+  /^(?:sodium|potassium|pottasium|calcium|magnesium|alumini?um|ammonium|zinc|iron|ferrous|ferric|lithium|barium|bismuth|silver|copper|hydrogen|benzalkonium|cetylpyridinium|dibasic|monobasic|dried\s+alumini?um|na-)/i;
+
+const TRAILING_ORGANIC_SALT_REGEX =
+  /\s+(?:besilate|besylate|maleate|dimaleate|fumarate|tartrate|bitartrate|mesilate|mesylate|dimesylate|hyclate|axetil|tromethamine|trometamol|medoxomil|sodium\s+succinate|sodium\s+phosphate|sodium\s+citrate|sodium|potassium|calcium|sulfate|sulphate|citrate|succinate|lactate|nitrate|phosphate|acetate|propionate|bromide|butylbromide|tosylate|esylate|oxalate|pamoate|malate|gluconate|stearate|palmitate|ethylsuccinate|benzoate|salicylate|fosamil|olamine|disodium|dipotassium|di-?hcl|hcl|hbr|monohydrate|dihydrate|trihydrate|hydrate|hemihydrate|hemipentahydrate|sesquihydrate|anhydrous|anhydrate)$/i;
+
+/**
+ * Strips common pharmaceutical organic salt counter-ions (e.g. "Amlodipine besilate" -> "Amlodipine")
+ * for secondary matching against canonical active_ingredients rows (such as TGA entries),
+ * while strictly preserving inorganic salts/electrolytes (e.g. "Sodium chloride", "Zinc sulfate").
+ */
+export function stripPharmaceuticalSaltCounterIon(rawName: string): string | null {
+  const cleaned = normalizeWhitespace(rawName.replace(/\bHC(?:I|ll)\b/g, "HCl"));
+  if (!cleaned || INORGANIC_CATION_PREFIX_REGEX.test(cleaned)) {
+    return null;
+  }
+
+  let current = cleaned;
+  for (let i = 0; i < 3; i++) {
+    const stripped = normalizeWhitespace(current.replace(TRAILING_ORGANIC_SALT_REGEX, ""));
+    if (!stripped || stripped.toLowerCase() === current.toLowerCase()) {
+      break;
+    }
+    current = stripped;
+  }
+
+  if (current.toLowerCase() === cleaned.toLowerCase() || current.length < 3) {
+    return null;
+  }
+
+  return formatDisplayName(current);
+}
 
 export function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
@@ -405,15 +585,21 @@ export function canonicalizeIngredientName(
   options?: { stripTrailingSalt?: boolean; extraSynonyms?: string[] },
 ): CanonicalIngredient {
   const cleanedRaw = normalizeWhitespace(
-    rawName.replace(/[*_`]/g, "").replace(/\s*\(\s*hydrate\s*\)/gi, ""),
+    rawName
+      .replace(/[*_`]/g, "")
+      .replace(/\bHC(?:I|ll)\b/g, "HCl")
+      .replace(/\s*\(\s*hydrate\s*\)/gi, ""),
   );
 
   const collectedSynonyms: string[] = [...(options?.extraSynonyms ?? [])];
   let baseName = cleanedRaw;
 
   if (options?.stripTrailingSalt) {
-    const stripped = normalizeWhitespace(baseName.replace(TRAILING_SIMPLE_SALT_REGEX, ""));
-    if (stripped && stripped.toLowerCase() !== baseName.toLowerCase()) {
+    for (let pass = 0; pass < 3; pass++) {
+      const stripped = normalizeWhitespace(baseName.replace(TRAILING_SIMPLE_SALT_REGEX, ""));
+      if (!stripped || stripped.toLowerCase() === baseName.toLowerCase()) {
+        break;
+      }
       collectedSynonyms.push(baseName);
       baseName = stripped;
     }
