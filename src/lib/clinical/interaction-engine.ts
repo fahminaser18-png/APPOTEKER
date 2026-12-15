@@ -52,17 +52,40 @@ export const interactionCheckItemSchema = z
     },
   );
 
+export const MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP = 30;
+export const INTERACTION_PROGRESSIVE_BATCH_SIZE = 4;
+
+export const pendingInteractionPairSchema = z.object({
+  drugANorm: z.string().min(2).max(160),
+  drugBNorm: z.string().min(2).max(160),
+  drugADisplay: z.string().min(2).max(160),
+  drugBDisplay: z.string().min(2).max(160),
+  drugAUsan: z.string().min(2).max(160),
+  drugBUsan: z.string().min(2).max(160),
+  drugASearchTerms: z.array(z.string().min(1).max(160)).min(1).max(12),
+  drugBSearchTerms: z.array(z.string().min(1).max(160)).min(1).max(12),
+  pairKey: z.string().min(5).max(325),
+  drugASourceBrands: z.array(z.string().max(160)).max(20).default([]),
+  drugBSourceBrands: z.array(z.string().max(160)).max(20).default([]),
+});
+
+export type PendingInteractionPair = z.infer<typeof pendingInteractionPairSchema>;
+
 export const interactionCheckRequestSchema = z.object({
   items: z
     .array(interactionCheckItemSchema)
     .min(2, "Minimal 2 item obat diperlukan untuk cek interaksi.")
-    .max(6, "Maksimal 6 item obat dapat diperiksa sekaligus."),
+    .max(
+      MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP,
+      `Maksimal ${MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP} item obat dapat diperiksa dalam satu sesi.`,
+    ),
+  batchMode: z.enum(["full", "progressive"]).optional().default("full"),
 });
 
 export type InteractionCheckItemInput = z.infer<
   typeof interactionCheckItemSchema
 >;
-export type InteractionCheckRequestInput = z.infer<
+export type InteractionCheckRequestInput = z.input<
   typeof interactionCheckRequestSchema
 >;
 
@@ -142,6 +165,12 @@ export interface InteractionCheckResponse {
   aiAccessUsed: boolean;
   quota: DailyFeatureQuotaSnapshot | null;
   disclaimer: string;
+  /** Diisi saat `batchMode: "progressive"` memiliki pasangan cache miss yang menunggu batch lanjutan. */
+  pendingPairs?: PendingInteractionPair[];
+  /** Token HMAC-SHA256 berbatas waktu untuk endpoint `/api/interactions/check/batch`. */
+  continuationToken?: string | null;
+  /** Ukuran batch disarankan untuk klien (default 4 pasangan per request). */
+  batchSize?: number;
 }
 
 export interface ResolvedAiAccessForInteraction {
@@ -204,6 +233,127 @@ export function sortInteractionResults(
     if (rankDiff !== 0) return rankDiff;
     return a.pairKey.localeCompare(b.pairKey);
   });
+}
+
+/**
+ * Menghitung ringkasan statistik skrining interaksi secara deterministik
+ * untuk hasil akhir maupun akumulasi batch progressive.
+ */
+export function computeInteractionStats(params: {
+  totalInputItems: number;
+  totalActiveIngredients: number;
+  totalPairsChecked: number;
+  duplicationCount: number;
+  interactions: readonly InteractionPairOutcome[];
+  cacheHits: number;
+  cacheMisses: number;
+}): InteractionCheckStats {
+  let majorCount = 0;
+  let moderateCount = 0;
+  let minorCount = 0;
+  let noneCount = 0;
+  let unknownCount = 0;
+  let unverifiedCount = 0;
+  let drugsComGroundedCount = 0;
+  let secondaryGroundedCount = 0;
+
+  for (const item of params.interactions) {
+    if (item.verificationStatus === "unverified") {
+      unverifiedCount += 1;
+      continue;
+    }
+
+    if (item.sourceTier === "drugs_com") {
+      drugsComGroundedCount += 1;
+    } else if (item.sourceTier === "secondary_clinical") {
+      secondaryGroundedCount += 1;
+    }
+
+    switch (item.severity) {
+      case "major":
+        majorCount += 1;
+        break;
+      case "moderate":
+        moderateCount += 1;
+        break;
+      case "minor":
+        minorCount += 1;
+        break;
+      case "none":
+        noneCount += 1;
+        break;
+      case "unknown":
+        unknownCount += 1;
+        break;
+    }
+  }
+
+  return {
+    totalInputItems: params.totalInputItems,
+    totalActiveIngredients: params.totalActiveIngredients,
+    totalPairsChecked: params.totalPairsChecked,
+    duplicationCount: params.duplicationCount,
+    majorCount,
+    moderateCount,
+    minorCount,
+    noneCount,
+    unknownCount,
+    unverifiedCount,
+    cacheHits: params.cacheHits,
+    cacheMisses: params.cacheMisses,
+    drugsComGroundedCount,
+    secondaryGroundedCount,
+  };
+}
+
+/**
+ * Mengevaluasi satu batch `PendingInteractionPair` menggunakan grounding lazy-cache
+ * sambil mempertahankan label merek sumber (`drugASourceBrands`, `drugBSourceBrands`).
+ */
+export async function resolvePendingInteractionBatch(
+  pairs: readonly PendingInteractionPair[],
+  apiKey: string,
+  groundingDeps: InteractionLazyCacheDeps,
+  concurrency: number = MAX_GROUNDING_CONCURRENCY,
+): Promise<InteractionPairOutcome[]> {
+  if (pairs.length === 0) return [];
+
+  const canonicalPairs: CanonicalInteractionPair[] = pairs.map((p) => ({
+    drugANorm: p.drugANorm,
+    drugBNorm: p.drugBNorm,
+    drugADisplay: p.drugADisplay,
+    drugBDisplay: p.drugBDisplay,
+    drugAUsan: p.drugAUsan,
+    drugBUsan: p.drugBUsan,
+    drugASearchTerms: p.drugASearchTerms,
+    drugBSearchTerms: p.drugBSearchTerms,
+    pairKey: p.pairKey,
+  }));
+
+  const sourceBrandsByKey = new Map(
+    pairs.map((p) => [
+      p.pairKey,
+      { a: [...p.drugASourceBrands], b: [...p.drugBSourceBrands] },
+    ]),
+  );
+
+  const grounded = await resolveMissingPairsWithConcurrency(
+    canonicalPairs,
+    apiKey,
+    groundingDeps,
+    concurrency,
+  );
+
+  return sortInteractionResults(
+    grounded.map((item) => {
+      const brands = sourceBrandsByKey.get(item.pairKey);
+      return {
+        ...item,
+        drugASourceBrands: brands?.a ?? [],
+        drugBSourceBrands: brands?.b ?? [],
+      };
+    }),
+  );
 }
 
 function addNormalizedContribution(
@@ -500,9 +650,11 @@ export async function runInteractionCheck(
     }
   }
 
+  const isProgressive = input.batchMode === "progressive";
   let aiAccessUsed = false;
   let quota: DailyFeatureQuotaSnapshot | null = null;
   let missResults: GroundedInteractionResult[] = [];
+  let pendingPairs: PendingInteractionPair[] = [];
 
   // Hemat Kuota: panggil resolveAiAccess HANYA jika ada minimal 1 pasangan cache miss (1x per request)
   if (missingPairs.length > 0) {
@@ -510,12 +662,24 @@ export async function runInteractionCheck(
     aiAccessUsed = true;
     quota = access.quota;
 
-    missResults = await resolveMissingPairsWithConcurrency(
-      missingPairs,
-      access.apiKey,
-      deps.groundingDeps,
-      MAX_GROUNDING_CONCURRENCY,
-    );
+    if (isProgressive) {
+      pendingPairs = missingPairs.map((pair) => {
+        const entryA = activeRegistry.get(pair.drugANorm);
+        const entryB = activeRegistry.get(pair.drugBNorm);
+        return {
+          ...pair,
+          drugASourceBrands: entryA ? [...entryA.sourceBrands] : [],
+          drugBSourceBrands: entryB ? [...entryB.sourceBrands] : [],
+        };
+      });
+    } else {
+      missResults = await resolveMissingPairsWithConcurrency(
+        missingPairs,
+        access.apiKey,
+        deps.groundingDeps,
+        MAX_GROUNDING_CONCURRENCY,
+      );
+    }
   }
 
   const combinedOutcomes: InteractionPairOutcome[] = [
@@ -533,81 +697,36 @@ export async function runInteractionCheck(
 
   const sortedInteractions = sortInteractionResults(combinedOutcomes);
 
-  let majorCount = 0;
-  let moderateCount = 0;
-  let minorCount = 0;
-  let noneCount = 0;
-  let unknownCount = 0;
-  let unverifiedCount = 0;
-  let drugsComGroundedCount = 0;
-  let secondaryGroundedCount = 0;
-
-  for (const item of sortedInteractions) {
-    if (item.verificationStatus === "unverified") {
-      unverifiedCount += 1;
-      continue;
-    }
-
-    if (item.sourceTier === "drugs_com") {
-      drugsComGroundedCount += 1;
-    } else if (item.sourceTier === "secondary_clinical") {
-      secondaryGroundedCount += 1;
-    }
-
-    switch (item.severity) {
-      case "major":
-        majorCount += 1;
-        break;
-      case "moderate":
-        moderateCount += 1;
-        break;
-      case "minor":
-        minorCount += 1;
-        break;
-      case "none":
-        noneCount += 1;
-        break;
-      case "unknown":
-        unknownCount += 1;
-        break;
-    }
-  }
-
   return {
     resolvedIngredients,
     unresolvedItems,
     duplications,
     interactions: sortedInteractions,
-    stats: {
+    stats: computeInteractionStats({
       totalInputItems: input.items.length,
       totalActiveIngredients: resolvedIngredients.length,
       totalPairsChecked: allPairs.length,
       duplicationCount: duplications.length,
-      majorCount,
-      moderateCount,
-      minorCount,
-      noneCount,
-      unknownCount,
-      unverifiedCount,
+      interactions: sortedInteractions,
       cacheHits: hitResults.length,
       cacheMisses: missingPairs.length,
-      drugsComGroundedCount,
-      secondaryGroundedCount,
-    },
+    }),
     aiAccessUsed,
     quota,
     disclaimer: INTERACTION_CLINICAL_DISCLAIMER,
+    ...(isProgressive
+      ? {
+          pendingPairs,
+          continuationToken: null,
+          batchSize: INTERACTION_PROGRESSIVE_BATCH_SIZE,
+        }
+      : {}),
   };
 }
 
 // ============================================================================
 // Default Supabase-backed Engine Dependencies
 // ============================================================================
-
-function quotePostgrestValue(value: string): string {
-  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `"${escaped}"`;
-}
 
 interface RawProductJoinRow {
   id: string;
@@ -880,27 +999,44 @@ export function createDefaultInteractionEngineDeps(
     async fetchCachedInteractionsBatch(pairs: CanonicalInteractionPair[]) {
       if (pairs.length === 0) return [];
 
-      const orFilter = pairs
-        .map(
-          (pair) =>
-            `and(drug_a_norm.eq.${quotePostgrestValue(pair.drugANorm)},drug_b_norm.eq.${quotePostgrestValue(pair.drugBNorm)})`,
-        )
-        .join(",");
+      const requestedPairKeys = new Set(pairs.map((p) => p.pairKey));
+      const uniqueA = Array.from(new Set(pairs.map((p) => p.drugANorm)));
+      const uniqueB = Array.from(new Set(pairs.map((p) => p.drugBNorm)));
+      const CHUNK_SIZE = 40;
+      const rows: CachedDrugInteractionRow[] = [];
 
-      const { data, error } = await supabaseAdmin
-        .from("drug_interactions")
-        .select(INTERACTION_CACHE_COLUMNS)
-        .or(orFilter);
+      for (let aIdx = 0; aIdx < uniqueA.length; aIdx += CHUNK_SIZE) {
+        const sliceA = uniqueA.slice(aIdx, aIdx + CHUNK_SIZE);
+        for (let bIdx = 0; bIdx < uniqueB.length; bIdx += CHUNK_SIZE) {
+          const sliceB = uniqueB.slice(bIdx, bIdx + CHUNK_SIZE);
+          const { data, error } = await supabaseAdmin
+            .from("drug_interactions")
+            .select(INTERACTION_CACHE_COLUMNS)
+            .in("drug_a_norm", sliceA)
+            .in("drug_b_norm", sliceB);
 
-      if (error) {
-        throw new Error(
-          `Gagal membaca cache interaksi (drug_interactions): ${error.message}`,
-        );
+          if (error) {
+            throw new Error(
+              `Gagal membaca cache interaksi (drug_interactions): ${error.message}`,
+            );
+          }
+
+          for (const raw of (data ?? []) as unknown as Array<
+            Record<string, unknown>
+          >) {
+            const normalized = normalizeCachedInteractionRow(raw);
+            if (
+              requestedPairKeys.has(
+                `${normalized.drug_a_norm}::${normalized.drug_b_norm}`,
+              )
+            ) {
+              rows.push(normalized);
+            }
+          }
+        }
       }
 
-      return ((data ?? []) as unknown as Array<Record<string, unknown>>).map(
-        normalizeCachedInteractionRow,
-      );
+      return rows;
     },
 
     resolveAiAccess: options.resolveAiAccess,
