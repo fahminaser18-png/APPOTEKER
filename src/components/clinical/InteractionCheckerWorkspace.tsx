@@ -13,25 +13,31 @@ import {
   Copy,
   Database,
   FlaskConical,
+  Info,
   KeyRound,
   Layers,
   Loader2,
   Pill,
   ShieldAlert,
   ShieldCheck,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
+import { ConfirmationDrugList } from "@/components/clinical/ConfirmationDrugList";
 import { DuplicationAlertCard } from "@/components/clinical/DuplicationAlertCard";
 import {
   MAX_INTERACTION_DRUGS,
   MIN_INTERACTION_DRUGS,
   QUICK_INTERACTION_PRESETS,
   addInteractionBuilderItem,
+  addInteractionBuilderItemsBulk,
   formatInteractionSummaryForClipboard,
   mapInteractionApiError,
+  mergeBatchResultsIntoInteractionResponse,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
+  toBuilderItemFromExtractedDrug,
   toInteractionCheckPayload,
   type InteractionApiErrorPayload,
   type InteractionBuilderItem,
@@ -40,11 +46,20 @@ import {
 } from "@/components/clinical/interaction-helpers";
 import { InteractionCard } from "@/components/clinical/InteractionCard";
 import { InteractionDrugPicker } from "@/components/clinical/InteractionDrugPicker";
+import { PrescriptionDropzone } from "@/components/clinical/PrescriptionDropzone";
 import { useAccount } from "@/components/providers/account-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { QUOTA_RESET_AT_LABEL } from "@/lib/auth/features";
+import {
+  QUOTA_RESET_AT_LABEL,
+  type DailyFeatureQuotaSnapshot,
+} from "@/lib/auth/features";
 import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
+import {
+  extractImageFileFromClipboardData,
+  preparePrescriptionImageForUpload,
+  validateClientPrescriptionFile,
+} from "@/lib/client/prescription-image";
 import {
   isRecognizedLocalDrugName,
   splitAndNormalizeDrugName,
@@ -53,7 +68,9 @@ import {
   sortInteractionResults,
   type InteractionCheckResponse,
   type InteractionPairOutcome,
+  type PendingInteractionPair,
 } from "@/lib/clinical/interaction-engine";
+import type { ExtractedPrescriptionDrug } from "@/lib/services/prescription-ocr";
 import { cn } from "@/lib/utils";
 
 const SCREENING_LOADING_STAGES = [
@@ -62,15 +79,245 @@ const SCREENING_LOADING_STAGES = [
   "Menyelesaikan verifikasi referensi klinis pasangan obat baru...",
 ] as const;
 
+const OCR_GENERIC_ERROR_MESSAGE =
+  "Gagal membaca daftar obat dari screenshot resep. Coba ambil gambar lebih jelas atau tambahkan obat secara manual.";
+
+/**
+ * Memetakan respons gagal dari layanan OCR screenshot resep sambil menjaga
+ * pesan klinis khusus OCR pada status 400/413/500 tanpa tertukar teks cek interaksi.
+ */
+export function mapPrescriptionOcrApiError(
+  status: number,
+  payload: InteractionApiErrorPayload,
+): MappedInteractionApiError {
+  const mapped = mapInteractionApiError(status, {
+    ...payload,
+    featureKey: payload.featureKey ?? "scan_resep",
+  });
+
+  if (
+    mapped.type === "auth_required" ||
+    mapped.type === "byok_required" ||
+    mapped.type === "quota_exceeded"
+  ) {
+    return mapped;
+  }
+
+  if (
+    payload.code === "INVALID_IMAGE" ||
+    payload.code === "IMAGE_TOO_LARGE" ||
+    status === 413
+  ) {
+    return mapped;
+  }
+
+  return {
+    type: "error",
+    message: OCR_GENERIC_ERROR_MESSAGE,
+  };
+}
+
+/**
+ * Menentukan apakah banner aman hijau ("Tidak Ditemukan Interaksi Klinis Bermakna")
+ * boleh ditampilkan. Harus selalu ditahan selama batch progresif berjalan, dihentikan
+ * sebelum selesai, atau masih terdapat pasangan yang belum diverifikasi.
+ */
+export function shouldShowAllClearInteractionBanner(params: {
+  isBatching: boolean;
+  batchWasStopped: boolean;
+  result: InteractionCheckResponse | null;
+  notableCount: number;
+  noneCount: number;
+}): boolean {
+  if (!params.result || params.isBatching || params.batchWasStopped) {
+    return false;
+  }
+  if ((params.result.pendingPairs?.length ?? 0) > 0) {
+    return false;
+  }
+  return (
+    params.result.duplications.length === 0 &&
+    params.notableCount === 0 &&
+    params.noneCount > 0
+  );
+}
+
+export type ProgressiveBatchLoopOutcome =
+  | { status: "completed" }
+  | { status: "aborted" }
+  | { status: "auth_required" }
+  | { status: "error"; mappedError: MappedInteractionApiError }
+  | { status: "network_error" };
+
+function isAbortException(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return true;
+  }
+  if (error instanceof Error && error.name === "AbortError") {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Menjalankan loop sequential POST `/api/interactions/check/batch` per chunk (maks. 4)
+ * dengan dukungan `AbortController` agar tombol Hentikan menjaga hasil parsial secara bersih.
+ */
+export async function runProgressiveInteractionBatchLoop(params: {
+  pendingPairs: readonly PendingInteractionPair[];
+  continuationToken: string;
+  batchSize?: number;
+  signal: AbortSignal;
+  fetchFn?: typeof fetch;
+  buildHeaders?: () => HeadersInit;
+  onChunkSuccess: (
+    outcomes: InteractionPairOutcome[],
+    completed: number,
+    total: number,
+  ) => void;
+}): Promise<ProgressiveBatchLoopOutcome> {
+  const total = params.pendingPairs.length;
+  const chunkSize = Math.max(1, params.batchSize ?? 4);
+  const doFetch = params.fetchFn ?? fetch;
+  const getHeaders =
+    params.buildHeaders ??
+    (() => buildAiRequestHeaders({ "Content-Type": "application/json" }));
+
+  let completedCount = 0;
+
+  try {
+    for (let i = 0; i < total; i += chunkSize) {
+      if (params.signal.aborted) {
+        return { status: "aborted" };
+      }
+
+      const chunk = params.pendingPairs.slice(i, i + chunkSize);
+      const batchRes = await doFetch("/api/interactions/check/batch", {
+        method: "POST",
+        headers: getHeaders(),
+        body: JSON.stringify({
+          continuationToken: params.continuationToken,
+          pairs: chunk,
+        }),
+        signal: params.signal,
+        cache: "no-store",
+      });
+
+      if (!batchRes.ok) {
+        const errPayload = (await batchRes
+          .json()
+          .catch(() => ({}))) as InteractionApiErrorPayload;
+        const mappedError = mapInteractionApiError(batchRes.status, errPayload);
+        if (mappedError.type === "auth_required") {
+          return { status: "auth_required" };
+        }
+        return { status: "error", mappedError };
+      }
+
+      const batchData = (await batchRes.json().catch(() => ({}))) as {
+        interactions?: InteractionPairOutcome[];
+      };
+      const outcomes = Array.isArray(batchData.interactions)
+        ? batchData.interactions
+        : [];
+
+      completedCount = Math.min(completedCount + chunk.length, total);
+      params.onChunkSuccess(outcomes, completedCount, total);
+    }
+
+    return { status: "completed" };
+  } catch (error: unknown) {
+    if (isAbortException(error, params.signal)) {
+      return { status: "aborted" };
+    }
+    return { status: "network_error" };
+  }
+}
+
+export interface ProgressiveBatchStatusCardProps {
+  completed: number;
+  total: number;
+  onStop: () => void;
+}
+
+export function ProgressiveBatchStatusCard({
+  completed,
+  total,
+  onStop,
+}: ProgressiveBatchStatusCardProps) {
+  const safeTotal = Math.max(1, total);
+  const clampedCompleted = Math.min(Math.max(0, completed), safeTotal);
+  const percent = Math.round((clampedCompleted / safeTotal) * 100);
+
+  return (
+    <section
+      role="status"
+      aria-live="polite"
+      aria-label="Progres verifikasi pasangan interaksi obat bertahap"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 md:p-5"
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-2.5">
+          <Loader2
+            className="mt-0.5 size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium text-foreground">
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {clampedCompleted}/{safeTotal}
+              </span>{" "}
+              pasangan baru diverifikasi
+            </p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Peringatan duplikasi zat aktif dan interaksi dari cache instan
+              sudah ditampilkan di bawah sembari verifikasi berjalan.
+            </p>
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onStop}
+          className="min-h-11 shrink-0 gap-1.5 px-3 text-xs font-medium md:min-h-9"
+        >
+          <Square className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+          <span>Hentikan</span>
+        </Button>
+      </div>
+
+      <div
+        role="progressbar"
+        aria-label="Progres verifikasi pasangan obat"
+        aria-valuemin={0}
+        aria-valuemax={safeTotal}
+        aria-valuenow={clampedCompleted}
+        className="h-2 w-full overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className="h-full rounded-full bg-brand-primary transition-[width] duration-300 motion-reduce:transition-none"
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </section>
+  );
+}
+
 export interface InteractionByokGateNoticeProps {
   message: string;
   isInvalidKey?: boolean;
+  actionHint?: string;
   onOpenByokModal: () => void;
 }
 
 export function InteractionByokGateNotice({
   message,
   isInvalidKey = false,
+  actionHint = "Daftar obat yang sudah Anda susun tetap tersimpan. Setelah kunci aktif, tekan kembali tombol Periksa Interaksi.",
   onOpenByokModal,
 }: InteractionByokGateNoticeProps) {
   return (
@@ -93,10 +340,7 @@ export function InteractionByokGateNotice({
           <p className="max-w-[68ch] text-xs leading-relaxed text-foreground sm:text-sm">
             {message}
           </p>
-          <p className="text-xs text-muted-foreground">
-            Daftar obat yang sudah Anda susun tetap tersimpan. Setelah kunci
-            aktif, tekan kembali tombol Periksa Interaksi.
-          </p>
+          <p className="text-xs text-muted-foreground">{actionHint}</p>
         </div>
       </div>
 
@@ -571,17 +815,24 @@ function SelectedDrugRow({
 export interface InteractionCheckerWorkspaceProps {
   initialItems?: InteractionBuilderItem[];
   initialResult?: InteractionCheckResponse | null;
+  initialStagedOcrItems?: ExtractedPrescriptionDrug[] | null;
+  initialBatchProgress?: { completed: number; total: number } | null;
+  initialBatchWasStopped?: boolean;
 }
 
 export function InteractionCheckerWorkspace({
   initialItems = [],
   initialResult = null,
+  initialStagedOcrItems = null,
+  initialBatchProgress = null,
+  initialBatchWasStopped = false,
 }: InteractionCheckerWorkspaceProps = {}) {
   const router = useRouter();
   const {
     user,
     hasByokKey,
     maskedByokKey,
+    byokModalOpen,
     getFeatureQuota,
     updateFeatureQuota,
     refreshAccount,
@@ -590,9 +841,10 @@ export function InteractionCheckerWorkspace({
 
   const [items, setItems] =
     React.useState<InteractionBuilderItem[]>(initialItems);
-  const [builderFeedback, setBuilderFeedback] = React.useState<string | null>(
-    null,
-  );
+  const [builderFeedback, setBuilderFeedback] = React.useState<{
+    tone: "info" | "warning";
+    message: string;
+  } | null>(null);
   const [isChecking, setIsChecking] = React.useState(false);
   const [loadingStageIndex, setLoadingStageIndex] = React.useState(0);
   const [result, setResult] = React.useState<InteractionCheckResponse | null>(
@@ -605,17 +857,58 @@ export function InteractionCheckerWorkspace({
   const [byokMaskedAtError, setByokMaskedAtError] = React.useState<
     string | null
   >(null);
+  const [byokNoticeSource, setByokNoticeSource] = React.useState<
+    "interaction" | "ocr" | null
+  >(null);
   const [retryingPairKey, setRetryingPairKey] = React.useState<string | null>(
     null,
   );
   const [showNoneSection, setShowNoneSection] = React.useState(false);
   const [copiedSummary, setCopiedSummary] = React.useState(false);
 
+  // State OCR Screenshot Resep (WAJIB HITL via ConfirmationDrugList)
+  const [isExtractingOcr, setIsExtractingOcr] = React.useState(false);
+  const [ocrError, setOcrError] = React.useState<string | null>(null);
+  const [stagedOcrItems, setStagedOcrItems] = React.useState<
+    ExtractedPrescriptionDrug[] | null
+  >(initialStagedOcrItems);
+  const [ocrSessionId, setOcrSessionId] = React.useState(0);
+
+  // State Progressive Batching & Tombol Hentikan
+  const [isBatching, setIsBatching] = React.useState(
+    Boolean(initialBatchProgress),
+  );
+  const [batchProgress, setBatchProgress] = React.useState<{
+    completed: number;
+    total: number;
+  } | null>(initialBatchProgress);
+  const [batchWasStopped, setBatchWasStopped] = React.useState(
+    initialBatchWasStopped,
+  );
+  const batchAbortControllerRef = React.useRef<AbortController | null>(null);
+
   // Deteksi murni saat pengguna baru saja menyimpan/memperbarui kunci BYOK setelah terkena gatekeeper
   const isByokRestored =
     accessNotice?.type === "byok_required" &&
     hasByokKey &&
     (!accessNotice.isInvalidKey || maskedByokKey !== byokMaskedAtError);
+
+  const effectiveOcrError =
+    byokNoticeSource === "ocr" && isByokRestored ? null : ocrError;
+
+  const abortActiveBatch = React.useCallback(() => {
+    const activeController = batchAbortControllerRef.current;
+    batchAbortControllerRef.current = null;
+    activeController?.abort();
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      const activeController = batchAbortControllerRef.current;
+      batchAbortControllerRef.current = null;
+      activeController?.abort();
+    };
+  }, []);
 
   // Rotasi pesan status progresif selama verifikasi berlangsung
   React.useEffect(() => {
@@ -648,20 +941,18 @@ export function InteractionCheckerWorkspace({
 
   const handleAddItem = React.useCallback(
     (candidate: InteractionBuilderItem) => {
-      setItems((prev) => {
-        const next = addInteractionBuilderItem(prev, candidate);
-        if (!next.ok) {
-          setBuilderFeedback(next.message);
-          return prev;
-        }
-        setBuilderFeedback(null);
-        if (result) {
-          setHasUnsyncedListChange(true);
-        }
-        return next.items;
-      });
+      const next = addInteractionBuilderItem(items, candidate);
+      if (!next.ok) {
+        setBuilderFeedback({ tone: "warning", message: next.message });
+        return;
+      }
+      setItems(next.items);
+      setBuilderFeedback(null);
+      if (result) {
+        setHasUnsyncedListChange(true);
+      }
     },
-    [result],
+    [items, result],
   );
 
   const handleRemoveItem = React.useCallback(
@@ -675,25 +966,52 @@ export function InteractionCheckerWorkspace({
     [result],
   );
 
+  const handleStopBatch = React.useCallback(() => {
+    if (!isBatching) return;
+    // Biarkan ref tetap terikat hingga loop berakhir agar catch/finally mengenali
+    // penghentian oleh pengguna dan tetap mempertahankan hasil parsial yang sudah masuk.
+    batchAbortControllerRef.current?.abort();
+    setIsBatching(false);
+    setBatchProgress(null);
+    setBatchWasStopped(true);
+  }, [isBatching]);
+
   const handleClearList = React.useCallback(() => {
+    abortActiveBatch();
     setItems([]);
     setBuilderFeedback(null);
     setResult(null);
     setAccessNotice(null);
     setByokMaskedAtError(null);
+    setByokNoticeSource(null);
     setHasUnsyncedListChange(false);
     setShowNoneSection(false);
-  }, []);
+    setIsBatching(false);
+    setBatchProgress(null);
+    setBatchWasStopped(false);
+    setStagedOcrItems(null);
+    setOcrError(null);
+  }, [abortActiveBatch]);
 
-  const handleApplyPreset = React.useCallback((preset: QuickInteractionPreset) => {
-    setItems([...preset.items]);
-    setBuilderFeedback(null);
-    setAccessNotice(null);
-    setByokMaskedAtError(null);
-    setResult(null);
-    setHasUnsyncedListChange(false);
-    setShowNoneSection(false);
-  }, []);
+  const handleApplyPreset = React.useCallback(
+    (preset: QuickInteractionPreset) => {
+      abortActiveBatch();
+      setItems([...preset.items]);
+      setBuilderFeedback(null);
+      setAccessNotice(null);
+      setByokMaskedAtError(null);
+      setByokNoticeSource(null);
+      setResult(null);
+      setHasUnsyncedListChange(false);
+      setShowNoneSection(false);
+      setIsBatching(false);
+      setBatchProgress(null);
+      setBatchWasStopped(false);
+      setStagedOcrItems(null);
+      setOcrError(null);
+    },
+    [abortActiveBatch],
+  );
 
   const syncQuotaAfterAiUse = React.useCallback(
     (payload: Pick<InteractionCheckResponse, "aiAccessUsed" | "quota">) => {
@@ -707,20 +1025,258 @@ export function InteractionCheckerWorkspace({
     [refreshAccount, updateFeatureQuota],
   );
 
+  const handlePrescriptionImageFile = React.useCallback(
+    async (rawFile: File) => {
+      if (isExtractingOcr || isChecking || isBatching) {
+        return;
+      }
+
+      const validation = validateClientPrescriptionFile(rawFile);
+      if (!validation.ok) {
+        setOcrError(validation.error);
+        return;
+      }
+
+      setIsExtractingOcr(true);
+      setOcrError(null);
+      setBuilderFeedback(null);
+      if (byokNoticeSource === "ocr") {
+        setAccessNotice(null);
+        setByokMaskedAtError(null);
+        setByokNoticeSource(null);
+      }
+
+      try {
+        const preparedFile = await preparePrescriptionImageForUpload(rawFile);
+        const formData = new FormData();
+        formData.append("image", preparedFile);
+
+        const response = await fetch("/api/ai/prescription-ocr", {
+          method: "POST",
+          headers: buildAiRequestHeaders(),
+          body: formData,
+          cache: "no-store",
+        });
+
+        const payload = (await response.json().catch(() => ({}))) as
+          | {
+              isPrescription?: boolean;
+              items?: ExtractedPrescriptionDrug[];
+              aiAccessUsed?: boolean;
+              quota?: DailyFeatureQuotaSnapshot | null;
+            }
+          | InteractionApiErrorPayload;
+
+        if (!response.ok) {
+          const mapped = mapPrescriptionOcrApiError(
+            response.status,
+            payload as InteractionApiErrorPayload,
+          );
+
+          if (mapped.type === "auth_required") {
+            handleUnauthorized();
+            return;
+          }
+
+          if (mapped.type === "quota_exceeded") {
+            if (mapped.quota) {
+              updateFeatureQuota(mapped.quota);
+            } else {
+              void refreshAccount();
+            }
+            setOcrError(mapped.message);
+            return;
+          }
+
+          if (mapped.type === "byok_required") {
+            setByokMaskedAtError(maskedByokKey);
+            setByokNoticeSource("ocr");
+            setAccessNotice(mapped);
+            setOcrError(mapped.message);
+            return;
+          }
+
+          setOcrError(mapped.message);
+          return;
+        }
+
+        const ocrData = payload as {
+          isPrescription?: boolean;
+          items?: ExtractedPrescriptionDrug[];
+          aiAccessUsed?: boolean;
+          quota?: DailyFeatureQuotaSnapshot | null;
+        };
+
+        if (ocrData.quota) {
+          updateFeatureQuota(ocrData.quota);
+        } else if (ocrData.aiAccessUsed) {
+          void refreshAccount();
+        }
+
+        const extractedItems = Array.isArray(ocrData.items)
+          ? ocrData.items
+          : [];
+        if (!ocrData.isPrescription || extractedItems.length === 0) {
+          setStagedOcrItems(null);
+          setOcrError(
+            "Tidak ditemukan daftar nama obat yang terbaca jelas pada gambar tersebut. Gunakan screenshot e-resep yang fokus pada daftar obat atau tambahkan secara manual.",
+          );
+          return;
+        }
+
+        // WAJIB HITL (AGENTS.md §4.6): hentikan di panel konfirmasi, jangan jalankan interaksi otomatis.
+        setOcrSessionId((prev) => prev + 1);
+        setStagedOcrItems(extractedItems);
+        setOcrError(null);
+      } catch {
+        setOcrError(
+          "Koneksi terputus saat membaca screenshot resep. Periksa jaringan internet Anda lalu coba kembali.",
+        );
+      } finally {
+        setIsExtractingOcr(false);
+      }
+    },
+    [
+      byokNoticeSource,
+      handleUnauthorized,
+      isBatching,
+      isChecking,
+      isExtractingOcr,
+      maskedByokKey,
+      refreshAccount,
+      updateFeatureQuota,
+    ],
+  );
+
+  // Listener Ctrl+V Global untuk menempel screenshot resep langsung dari clipboard
+  React.useEffect(() => {
+    function onWindowPaste(event: ClipboardEvent) {
+      if (byokModalOpen || isExtractingOcr || isChecking || isBatching) {
+        return;
+      }
+
+      const imageFile = extractImageFileFromClipboardData(event.clipboardData);
+      if (!imageFile) {
+        return;
+      }
+
+      event.preventDefault();
+      void handlePrescriptionImageFile(imageFile);
+    }
+
+    window.addEventListener("paste", onWindowPaste);
+    return () => {
+      window.removeEventListener("paste", onWindowPaste);
+    };
+  }, [
+    byokModalOpen,
+    handlePrescriptionImageFile,
+    isBatching,
+    isChecking,
+    isExtractingOcr,
+  ]);
+
+  const handleConfirmOcrList = React.useCallback(
+    (confirmed: ExtractedPrescriptionDrug[], mode: "append" | "replace") => {
+      const mapped = confirmed
+        .map(toBuilderItemFromExtractedDrug)
+        .filter((item): item is InteractionBuilderItem => item !== null);
+
+      const bulk = addInteractionBuilderItemsBulk(items, mapped, mode);
+      setItems(bulk.items);
+      setStagedOcrItems(null);
+      setOcrError(null);
+      if (result) {
+        setHasUnsyncedListChange(true);
+      }
+
+      if (mode === "replace") {
+        const capNote =
+          bulk.truncatedByCapCount > 0
+            ? ` (${bulk.truncatedByCapCount} melebihi batas ${MAX_INTERACTION_DRUGS} obat dilewati.)`
+            : "";
+        setBuilderFeedback({
+          tone: bulk.addedCount > 0 ? "info" : "warning",
+          message:
+            bulk.addedCount > 0
+              ? `Daftar obat diganti dengan ${bulk.addedCount} obat dari screenshot. Tekan Periksa Interaksi untuk memulai.${capNote}`
+              : "Tidak ada nama obat valid dari hasil bacaan yang dapat dimasukkan.",
+        });
+        return;
+      }
+
+      if (bulk.addedCount > 0) {
+        const notes: string[] = [];
+        if (bulk.skippedDuplicateCount > 0) {
+          notes.push(`${bulk.skippedDuplicateCount} duplikat dilewati`);
+        }
+        if (bulk.truncatedByCapCount > 0) {
+          notes.push(
+            `${bulk.truncatedByCapCount} melebihi batas ${MAX_INTERACTION_DRUGS} obat`,
+          );
+        }
+        const suffix = notes.length > 0 ? ` (${notes.join(", ")}.)` : "";
+        setBuilderFeedback({
+          tone: "info",
+          message: `${bulk.addedCount} obat dari screenshot ditambahkan ke daftar. Tekan Periksa Interaksi untuk memulai.${suffix}`,
+        });
+      } else if (
+        bulk.truncatedByCapCount > 0 &&
+        bulk.skippedDuplicateCount === 0
+      ) {
+        setBuilderFeedback({
+          tone: "warning",
+          message: `Daftar sudah mencapai batas maksimal ${MAX_INTERACTION_DRUGS} obat.`,
+        });
+      } else {
+        setBuilderFeedback({
+          tone: "warning",
+          message: "Semua obat dari screenshot sudah ada di dalam daftar.",
+        });
+      }
+    },
+    [items, result],
+  );
+
+  const handleConfirmOcrAppend = React.useCallback(
+    (confirmed: ExtractedPrescriptionDrug[]) => {
+      handleConfirmOcrList(confirmed, "append");
+    },
+    [handleConfirmOcrList],
+  );
+
+  const handleConfirmOcrReplace = React.useCallback(
+    (confirmed: ExtractedPrescriptionDrug[]) => {
+      handleConfirmOcrList(confirmed, "replace");
+    },
+    [handleConfirmOcrList],
+  );
+
+  const handleCancelOcr = React.useCallback(() => {
+    setStagedOcrItems(null);
+  }, []);
+
   const handleRunCheck = React.useCallback(async () => {
     if (
       items.length < MIN_INTERACTION_DRUGS ||
       items.length > MAX_INTERACTION_DRUGS ||
-      isChecking
+      isChecking ||
+      isBatching ||
+      isExtractingOcr
     ) {
       return;
     }
 
+    abortActiveBatch();
     setLoadingStageIndex(0);
     setIsChecking(true);
+    setIsBatching(false);
+    setBatchProgress(null);
+    setBatchWasStopped(false);
     setBuilderFeedback(null);
     setAccessNotice(null);
     setByokMaskedAtError(null);
+    setByokNoticeSource(null);
     setCopiedSummary(false);
 
     try {
@@ -729,7 +1285,10 @@ export function InteractionCheckerWorkspace({
         headers: buildAiRequestHeaders({
           "Content-Type": "application/json",
         }),
-        body: JSON.stringify(toInteractionCheckPayload(items)),
+        body: JSON.stringify({
+          ...toInteractionCheckPayload(items),
+          batchMode: "progressive",
+        }),
         cache: "no-store",
       });
 
@@ -758,6 +1317,7 @@ export function InteractionCheckerWorkspace({
 
         if (mapped.type === "byok_required") {
           setByokMaskedAtError(maskedByokKey);
+          setByokNoticeSource("interaction");
         }
 
         setAccessNotice(mapped);
@@ -773,7 +1333,66 @@ export function InteractionCheckerWorkspace({
       setResult(sortedResponse);
       setHasUnsyncedListChange(false);
       setShowNoneSection(false);
+      // Kuota Cek Interaksi dipotong 1x di endpoint awal, bukan per chunk batch
       syncQuotaAfterAiUse(sortedResponse);
+
+      const pendingPairs = sortedResponse.pendingPairs ?? [];
+      const continuationToken = sortedResponse.continuationToken ?? null;
+
+      if (pendingPairs.length > 0 && continuationToken) {
+        const controller = new AbortController();
+        batchAbortControllerRef.current = controller;
+
+        // Keluar dari skeleton agar duplikasi & hasil cache instan langsung terlihat
+        setIsChecking(false);
+        setLoadingStageIndex(0);
+        setIsBatching(true);
+        setBatchProgress({ completed: 0, total: pendingPairs.length });
+
+        const loopOutcome = await runProgressiveInteractionBatchLoop({
+          pendingPairs,
+          continuationToken,
+          batchSize: sortedResponse.batchSize,
+          signal: controller.signal,
+          onChunkSuccess: (outcomes, completed, total) => {
+            if (batchAbortControllerRef.current !== controller) return;
+            setResult((prev) =>
+              prev
+                ? mergeBatchResultsIntoInteractionResponse(prev, outcomes)
+                : prev,
+            );
+            setBatchProgress({ completed, total });
+          },
+        });
+
+        if (batchAbortControllerRef.current !== controller) {
+          return;
+        }
+
+        batchAbortControllerRef.current = null;
+        setIsBatching(false);
+        setBatchProgress(null);
+
+        if (loopOutcome.status === "aborted") {
+          setBatchWasStopped(true);
+        } else if (loopOutcome.status === "auth_required") {
+          handleUnauthorized();
+        } else if (loopOutcome.status === "error") {
+          if (loopOutcome.mappedError.type === "byok_required") {
+            setByokMaskedAtError(maskedByokKey);
+            setByokNoticeSource("interaction");
+          }
+          setAccessNotice(loopOutcome.mappedError);
+          setBatchWasStopped(true);
+        } else if (loopOutcome.status === "network_error") {
+          setAccessNotice({
+            type: "error",
+            message:
+              "Koneksi terputus saat melanjutkan verifikasi pasangan obat. Hasil yang sudah terverifikasi tetap ditampilkan.",
+          });
+          setBatchWasStopped(true);
+        }
+      }
     } catch {
       setAccessNotice({
         type: "error",
@@ -785,8 +1404,11 @@ export function InteractionCheckerWorkspace({
       setLoadingStageIndex(0);
     }
   }, [
+    abortActiveBatch,
     handleUnauthorized,
+    isBatching,
     isChecking,
+    isExtractingOcr,
     items,
     maskedByokKey,
     refreshAccount,
@@ -796,11 +1418,12 @@ export function InteractionCheckerWorkspace({
 
   const handleRetryUnverifiedPair = React.useCallback(
     async (target: InteractionPairOutcome) => {
-      if (retryingPairKey !== null || isChecking) return;
+      if (retryingPairKey !== null || isChecking || isBatching) return;
 
       setRetryingPairKey(target.pairKey);
       setAccessNotice(null);
       setByokMaskedAtError(null);
+      setByokNoticeSource(null);
 
       try {
         const response = await fetch("/api/interactions/check", {
@@ -839,6 +1462,7 @@ export function InteractionCheckerWorkspace({
           }
           if (mapped.type === "byok_required") {
             setByokMaskedAtError(maskedByokKey);
+            setByokNoticeSource("interaction");
           }
           setAccessNotice(mapped);
           return;
@@ -863,6 +1487,7 @@ export function InteractionCheckerWorkspace({
     },
     [
       handleUnauthorized,
+      isBatching,
       isChecking,
       maskedByokKey,
       refreshAccount,
@@ -923,11 +1548,21 @@ export function InteractionCheckerWorkspace({
   const canCheck =
     items.length >= MIN_INTERACTION_DRUGS &&
     items.length <= MAX_INTERACTION_DRUGS &&
-    !isChecking;
+    !isChecking &&
+    !isBatching &&
+    !isExtractingOcr;
 
   // Pastikan maksimal 1 tombol Primary (--brand-primary) dalam satu viewport (DESIGN.md §6.5)
   const hasByokPrimaryNotice =
     accessNotice?.type === "byok_required" && !isByokRestored;
+  const hasOtherPrimaryCta = hasByokPrimaryNotice || stagedOcrItems !== null;
+  const showAllClearBanner = shouldShowAllClearInteractionBanner({
+    isBatching,
+    batchWasStopped,
+    result,
+    notableCount: notableInteractions.length,
+    noneCount: noneInteractions.length,
+  });
 
   return (
     <div className="flex w-full flex-1 flex-col gap-5">
@@ -938,9 +1573,9 @@ export function InteractionCheckerWorkspace({
             Cek Interaksi Obat
           </h1>
           <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-muted-foreground md:text-[15px]">
-            Susun daftar 2 hingga 6 obat untuk mendeteksi duplikasi zat aktif
-            serta interaksi mayor, moderat, dan minor berbasis referensi klinis
-            terverifikasi.
+            Susun daftar obat pasien (termasuk resep polifarmasi) untuk
+            mendeteksi duplikasi zat aktif serta interaksi mayor, moderat, dan
+            minor berbasis referensi klinis terverifikasi.
           </p>
         </div>
 
@@ -980,7 +1615,7 @@ export function InteractionCheckerWorkspace({
 
       {/* Full-Width Split-Pane di Desktop, Susunan Vertikal di Mobile */}
       <div className="grid w-full grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(350px,40%)_minmax(0,1fr)] xl:grid-cols-[minmax(380px,38%)_minmax(0,1fr)]">
-        {/* PANEL KIRI — Penyusun Daftar Obat (2-6 Obat) */}
+        {/* PANEL KIRI — Penyusun Daftar Obat Polifarmasi & Screenshot Resep */}
         <section
           aria-labelledby="daftar-obat-heading"
           className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4 md:p-5 lg:sticky lg:top-6"
@@ -997,7 +1632,7 @@ export function InteractionCheckerWorkspace({
                 data-drug-count={items.length}
                 className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground"
               >
-                {items.length}/{MAX_INTERACTION_DRUGS} obat
+                {items.length} obat
               </span>
             </div>
 
@@ -1005,7 +1640,7 @@ export function InteractionCheckerWorkspace({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={items.length === 0 || isChecking}
+              disabled={items.length === 0 || isChecking || isExtractingOcr}
               onClick={handleClearList}
               className="min-h-11 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground md:min-h-8"
             >
@@ -1018,25 +1653,61 @@ export function InteractionCheckerWorkspace({
             </Button>
           </div>
 
+          <PrescriptionDropzone
+            disabled={isChecking || isBatching}
+            isExtracting={isExtractingOcr}
+            onFileSelected={(file) => void handlePrescriptionImageFile(file)}
+            errorMessage={effectiveOcrError}
+          />
+
           <InteractionDrugPicker
-            disabled={items.length >= MAX_INTERACTION_DRUGS || isChecking}
+            disabled={
+              items.length >= MAX_INTERACTION_DRUGS ||
+              isChecking ||
+              isBatching ||
+              isExtractingOcr
+            }
             existingKeys={existingKeys}
             onSelectItem={handleAddItem}
             onUnauthorized={handleUnauthorized}
           />
 
+          {stagedOcrItems !== null ? (
+            <ConfirmationDrugList
+              key={ocrSessionId}
+              items={stagedOcrItems}
+              existingDrugCount={items.length}
+              onConfirmAppend={handleConfirmOcrAppend}
+              onConfirmReplace={handleConfirmOcrReplace}
+              onCancel={handleCancelOcr}
+            />
+          ) : null}
+
           {builderFeedback ? (
             <p
               role="status"
               aria-live="polite"
-              className="flex items-center gap-1.5 rounded-lg border border-clinical-warning-border bg-clinical-warning-bg px-3 py-2 text-xs text-clinical-warning-foreground"
+              className={cn(
+                "flex items-start gap-1.5 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                builderFeedback.tone === "info"
+                  ? "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground"
+                  : "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground",
+              )}
             >
-              <AlertCircle
-                className="size-3.5 shrink-0"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>{builderFeedback}</span>
+              {builderFeedback.tone === "info" ? (
+                <Info
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              ) : (
+                <AlertCircle
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{builderFeedback.message}</span>
             </p>
           ) : null}
 
@@ -1044,14 +1715,14 @@ export function InteractionCheckerWorkspace({
           {items.length > 0 ? (
             <ul
               aria-label="Daftar obat terpilih untuk cek interaksi"
-              className="flex flex-col gap-2"
+              className="flex max-h-[420px] flex-col gap-2 overflow-y-auto pr-1"
             >
               {items.map((item, idx) => (
                 <SelectedDrugRow
                   key={item.key}
                   item={item}
                   index={idx}
-                  disabled={isChecking}
+                  disabled={isChecking || isBatching || isExtractingOcr}
                   onRemove={handleRemoveItem}
                 />
               ))}
@@ -1066,17 +1737,17 @@ export function InteractionCheckerWorkspace({
                 <span className="font-mono font-semibold tabular-nums text-foreground">
                   {MIN_INTERACTION_DRUGS}
                 </span>{" "}
-                obat merek lokal, generik, atau manual, atau pilih contoh cepat
-                di panel sebelah.
+                obat lewat screenshot resep (Ctrl+V), pencarian katalog, atau
+                pilih contoh cepat di panel sebelah.
               </p>
             </div>
           )}
 
-          {/* Aksi Utama — 1 Tombol Primary */}
+          {/* Aksi Utama — Maksimal 1 Tombol Primary per Viewport */}
           <div className="flex flex-col gap-2 border-t border-border pt-3.5">
             <Button
               type="button"
-              variant={hasByokPrimaryNotice ? "outline" : "default"}
+              variant={hasOtherPrimaryCta ? "outline" : "default"}
               disabled={!canCheck}
               onClick={() => void handleRunCheck()}
               className="h-11 w-full gap-2 px-4 text-sm font-semibold"
@@ -1089,6 +1760,15 @@ export function InteractionCheckerWorkspace({
                     aria-hidden="true"
                   />
                   <span>Memeriksa Interaksi...</span>
+                </>
+              ) : isBatching ? (
+                <>
+                  <Loader2
+                    className="size-4 animate-spin motion-reduce:animate-none"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Melanjutkan Verifikasi...</span>
                 </>
               ) : (
                 <>
@@ -1110,7 +1790,7 @@ export function InteractionCheckerWorkspace({
                 </span>{" "}
                 obat lagi untuk mengaktifkan pemeriksaan.
               </p>
-            ) : hasUnsyncedListChange && !isChecking ? (
+            ) : hasUnsyncedListChange && !isChecking && !isBatching ? (
               <p className="text-center text-xs text-clinical-warning-foreground">
                 Daftar obat berubah — tekan Periksa Interaksi untuk memperbarui
                 hasil.
@@ -1142,9 +1822,18 @@ export function InteractionCheckerWorkspace({
                 aria-hidden="true"
               />
               <span>
-                Kunci API pribadi tersimpan di browser Anda. Daftar obat tetap
-                utuh — tekan <strong>Periksa Interaksi</strong> untuk
-                melanjutkan skrining.
+                {byokNoticeSource === "ocr" ? (
+                  <>
+                    Kunci API pribadi tersimpan di browser Anda. Tempel atau
+                    unggah ulang screenshot resep untuk membaca daftar obat.
+                  </>
+                ) : (
+                  <>
+                    Kunci API pribadi tersimpan di browser Anda. Daftar obat
+                    tetap utuh — tekan <strong>Periksa Interaksi</strong> untuk
+                    melanjutkan skrining.
+                  </>
+                )}
               </span>
             </div>
           ) : null}
@@ -1154,6 +1843,11 @@ export function InteractionCheckerWorkspace({
             <InteractionByokGateNotice
               message={accessNotice.message}
               isInvalidKey={accessNotice.isInvalidKey}
+              actionHint={
+                byokNoticeSource === "ocr"
+                  ? "Daftar obat yang sudah Anda susun tetap tersimpan. Setelah kunci aktif, tempel atau unggah ulang screenshot resep Anda."
+                  : undefined
+              }
               onOpenByokModal={() => openByokModal(accessNotice.message)}
             />
           ) : null}
@@ -1213,11 +1907,11 @@ export function InteractionCheckerWorkspace({
                     1
                   </span>
                   <p className="text-xs font-semibold text-foreground">
-                    Susun 2–6 Obat
+                    Susun atau Tempel Screenshot Resep
                   </p>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    Cari merek lokal, zat aktif generik, atau ketik manual nama
-                    obat yang sedang digunakan pasien.
+                    Tempel screenshot e-resep dengan Ctrl+V, unggah gambar,
+                    atau cari merek lokal, zat aktif generik, dan obat manual.
                   </p>
                 </li>
                 <li className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/35 p-3.5">
@@ -1288,6 +1982,49 @@ export function InteractionCheckerWorkspace({
                 onCopySummary={() => void handleCopySummary()}
               />
 
+              {/* Status Progres Batch Polifarmasi + Tombol Hentikan */}
+              {isBatching && batchProgress ? (
+                <ProgressiveBatchStatusCard
+                  completed={batchProgress.completed}
+                  total={batchProgress.total}
+                  onStop={handleStopBatch}
+                />
+              ) : null}
+
+              {/* Catatan Netral Bila Batch Dihentikan Sebelum Selesai */}
+              {!isBatching && batchWasStopped ? (
+                <section
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground"
+                >
+                  <Info
+                    className="mt-0.5 size-4 shrink-0 text-foreground"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Pemeriksaan bertahap dihentikan sebelum selesai.{" "}
+                    {(result.pendingPairs?.length ?? 0) > 0 ? (
+                      <>
+                        Sisa{" "}
+                        <span className="font-mono font-semibold tabular-nums text-foreground">
+                          {result.pendingPairs?.length}
+                        </span>{" "}
+                        pasangan yang belum dicek tidak ditampilkan.{" "}
+                      </>
+                    ) : (
+                      "Sisa pasangan yang belum dicek tidak ditampilkan. "
+                    )}
+                    Pasangan yang sudah selesai telah tersimpan di cache — tekan{" "}
+                    <strong className="font-medium text-foreground">
+                      Periksa Interaksi
+                    </strong>{" "}
+                    lagi kapan saja untuk melanjutkan.
+                  </span>
+                </section>
+              ) : null}
+
               {/* Pemberitahuan Item yang Tidak Dapat Dikenali (jika ada) */}
               {result.unresolvedItems.length > 0 ? (
                 <section
@@ -1339,10 +2076,8 @@ export function InteractionCheckerWorkspace({
                 </section>
               ) : null}
 
-              {/* Status Aman Ringkas bila 0 Duplikasi dan 0 Interaksi Signifikan/Unverified */}
-              {result.duplications.length === 0 &&
-              notableInteractions.length === 0 &&
-              noneInteractions.length > 0 ? (
+              {/* Status Aman Ringkas bila seluruh pasangan sudah selesai dan 0 Duplikasi & 0 Signifikan/Unverified */}
+              {showAllClearBanner ? (
                 <section
                   role="status"
                   className="flex items-start gap-3 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg p-4 md:p-5"
