@@ -1,22 +1,27 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ConfirmationDrugList } from "@/components/clinical/ConfirmationDrugList";
 import { DuplicationAlertCard } from "@/components/clinical/DuplicationAlertCard";
 import {
   MAX_INTERACTION_DRUGS,
   addInteractionBuilderItem,
+  addInteractionBuilderItemsBulk,
   buildBrandBuilderItem,
   buildGenericBuilderItem,
   buildManualBuilderItem,
   formatInteractionSummaryForClipboard,
   mapInteractionApiError,
+  mergeBatchResultsIntoInteractionResponse,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
   selectFocusedDisplayReferenceLinks,
   sortReferenceLinksForDisplay,
+  toBuilderItemFromExtractedDrug,
   toInteractionCheckPayload,
   type InteractionBuilderItem,
 } from "@/components/clinical/interaction-helpers";
+import { PrescriptionDropzone } from "@/components/clinical/PrescriptionDropzone";
 import { InteractionCard } from "@/components/clinical/InteractionCard";
 import {
   InteractionByokGateNotice,
@@ -34,6 +39,7 @@ import type {
   BrandSearchItem,
   GenericSearchItem,
 } from "@/lib/services/drug-search";
+import type { ExtractedPrescriptionDrug } from "@/lib/services/prescription-ocr";
 
 const mockPush = vi.fn();
 const mockOpenByokModal = vi.fn();
@@ -346,8 +352,10 @@ const sampleFullResponse: InteractionCheckResponse = {
     "Informasi interaksi obat pada Appoteker berfungsi sebagai alat bantu keputusan klinis (CDSS).",
 };
 
-describe("Interaction drug list builder (2-6 obat)", () => {
-  it("menambah/menghapus obat merek, generik, dan manual, menjaga batas maks 6 obat, serta mengizinkan 2 merek berbeda dengan zat aktif sama", () => {
+describe("Interaction drug list builder (2-30 obat polifarmasi)", () => {
+  it("mendukung penambahan 13+ obat polifarmasi tanpa batas 6 obat, menjaga batas keamanan 30 obat, serta mengizinkan 2 merek berbeda dengan zat aktif sama", () => {
+    expect(MAX_INTERACTION_DRUGS).toBe(30);
+
     const sanmol = buildBrandBuilderItem(
       makeBrandSample("11111111-1111-4111-8111-111111111111", "Sanmol", [
         { id: "ing-pct", inn: "Paracetamol", strength: 500, unit: "mg" },
@@ -379,39 +387,151 @@ describe("Interaction drug list builder (2-6 obat)", () => {
     expect(r2.ok).toBe(true);
     if (r2.ok) list = r2.items;
 
-    // 4. Tambah Generik & Manual hingga 6 obat
+    // 4. Tambah Generik & Manual melewati batas lama 6 obat hingga 13+ obat
     const r3 = addInteractionBuilderItem(list, captopril);
     expect(r3.ok).toBe(true);
     if (r3.ok) list = r3.items;
 
-    for (const manualName of ["Warfarin", "Simvastatin", "Clarithromycin"]) {
-      const m = buildManualBuilderItem(manualName);
+    for (let i = 4; i <= 15; i++) {
+      const m = buildManualBuilderItem(`Obat Polifarmasi ${i}`);
       expect(m).not.toBeNull();
       const added = addInteractionBuilderItem(list, m!);
       expect(added.ok).toBe(true);
       if (added.ok) list = added.items;
     }
 
+    expect(list).toHaveLength(15);
+
+    // 5. Isi hingga batas keamanan server MAX_INTERACTION_DRUGS (30), lalu tolak ke-31
+    for (let i = 16; i <= MAX_INTERACTION_DRUGS; i++) {
+      const m = buildManualBuilderItem(`Obat Polifarmasi ${i}`)!;
+      const added = addInteractionBuilderItem(list, m);
+      expect(added.ok).toBe(true);
+      if (added.ok) list = added.items;
+    }
+
     expect(list).toHaveLength(MAX_INTERACTION_DRUGS);
 
-    // 5. Tolak obat ke-7
-    const seventh = buildManualBuilderItem("Metformin")!;
-    const overflow = addInteractionBuilderItem(list, seventh);
+    const overflow = addInteractionBuilderItem(
+      list,
+      buildManualBuilderItem("Obat Ke-31")!,
+    );
     expect(overflow.ok).toBe(false);
     if (!overflow.ok) expect(overflow.reason).toBe("limit_reached");
 
-    // 6. Hapus 1 obat -> kembali jadi 5 dan payload sesuai kontrak API
+    // 6. Hapus 1 obat -> kembali jadi 29 dan payload sesuai kontrak API
     const reduced = removeInteractionBuilderItem(list, panadol.key);
-    expect(reduced).toHaveLength(5);
+    expect(reduced).toHaveLength(MAX_INTERACTION_DRUGS - 1);
 
     const payload = toInteractionCheckPayload(reduced.slice(0, 3));
     expect(payload).toEqual({
       items: [
         { productId: "11111111-1111-4111-8111-111111111111" },
         { ingredientId: "33333333-3333-4333-8333-333333333333" },
-        { name: "Warfarin" },
+        { name: "Obat Polifarmasi 4" },
       ],
     });
+  });
+
+  it("memetakan hasil ekstraksi OCR ke builder item dan mendukung penambahan massal append/replace dengan deduplikasi & batas 30", () => {
+    const brandExtracted: ExtractedPrescriptionDrug = {
+      id: "ocr-0",
+      rawName: "Sanmol 500 mg",
+      suggestedName: "Sanmol",
+      strength: "500 mg",
+      dosageForm: "Tablet",
+      confidence: "high",
+      matchedKind: "brand",
+      productId: "11111111-1111-4111-8111-111111111111",
+      ingredientId: null,
+      brandManufacturer: "Sanbe Farma",
+      brandIngredients: [
+        { id: "pct", innName: "Paracetamol", strengthText: "500 mg" },
+      ],
+      usanName: null,
+      drugClass: null,
+    };
+    const genericExtracted: ExtractedPrescriptionDrug = {
+      id: "ocr-1",
+      rawName: "Captopril 25mg",
+      suggestedName: "Captopril",
+      strength: "25 mg",
+      dosageForm: "Tablet",
+      confidence: "medium",
+      matchedKind: "generic",
+      productId: null,
+      ingredientId: "33333333-3333-4333-8333-333333333333",
+      brandManufacturer: null,
+      brandIngredients: [],
+      usanName: "Captopril",
+      drugClass: "ACE Inhibitor",
+    };
+    const manualExtracted: ExtractedPrescriptionDrug = {
+      id: "ocr-2",
+      rawName: "Obat   Baru",
+      suggestedName: "  Obat   Baru ",
+      strength: null,
+      dosageForm: null,
+      confidence: "low",
+      matchedKind: "manual",
+      productId: null,
+      ingredientId: null,
+      brandManufacturer: null,
+      brandIngredients: [],
+      usanName: null,
+      drugClass: null,
+    };
+    const tooShortExtracted: ExtractedPrescriptionDrug = {
+      ...manualExtracted,
+      id: "ocr-3",
+      suggestedName: "A",
+    };
+
+    const bItem = toBuilderItemFromExtractedDrug(brandExtracted);
+    const gItem = toBuilderItemFromExtractedDrug(genericExtracted);
+    const mItem = toBuilderItemFromExtractedDrug(manualExtracted);
+    expect(toBuilderItemFromExtractedDrug(tooShortExtracted)).toBeNull();
+
+    expect(bItem).toMatchObject({
+      key: "brand:11111111-1111-4111-8111-111111111111",
+      kind: "brand",
+      label: "Sanmol",
+    });
+    expect(gItem).toMatchObject({
+      key: "generic:33333333-3333-4333-8333-333333333333",
+      kind: "generic",
+      label: "Captopril",
+    });
+    expect(mItem).toMatchObject({
+      key: "manual:obat baru",
+      kind: "manual",
+      label: "Obat Baru",
+    });
+
+    // Append mode dengan duplikat eksisting + duplikat antar kandidat
+    const existing = [bItem!];
+    const bulkAppend = addInteractionBuilderItemsBulk(
+      existing,
+      [bItem!, gItem!, mItem!, gItem!],
+      "append",
+    );
+    expect(bulkAppend.items).toHaveLength(3);
+    expect(bulkAppend.addedCount).toBe(2);
+    expect(bulkAppend.skippedDuplicateCount).toBe(2);
+    expect(bulkAppend.truncatedByCapCount).toBe(0);
+
+    // Replace mode + pemotongan batas cap 30
+    const thirtyTwo = Array.from({ length: 32 }, (_, idx) =>
+      buildManualBuilderItem(`Kandidat ${idx + 1}`)!,
+    );
+    const bulkReplace = addInteractionBuilderItemsBulk(
+      existing,
+      thirtyTwo,
+      "replace",
+    );
+    expect(bulkReplace.items).toHaveLength(30);
+    expect(bulkReplace.addedCount).toBe(30);
+    expect(bulkReplace.truncatedByCapCount).toBe(2);
   });
 });
 
@@ -642,11 +762,11 @@ describe("BYOK & Quota Gatekeeper UI (Zero Developer Copy Leakage)", () => {
 });
 
 describe("Workspace, Clipboard SOAP Summary, Retry Merge & Sidebar Quota Sync", () => {
-  it("merender state awal ruang kerja /interaksi dengan contoh cepat preset dan counter 0/6 obat", () => {
+  it("merender state awal ruang kerja /interaksi dengan contoh cepat preset dan counter 0/30 obat", () => {
     const html = renderToStaticMarkup(<InteractionCheckerWorkspace />);
 
     expect(html).toContain("Cek Interaksi Obat");
-    expect(html).toContain("0/6 obat");
+    expect(html).toContain("0/30 obat");
     expect(html).toContain("Cotrimoxazole + Captopril");
     expect(html).toContain("Paracetamol + Warfarin");
     expect(html).toContain("Periksa Interaksi");
@@ -775,5 +895,263 @@ describe("Workspace, Clipboard SOAP Summary, Retry Merge & Sidebar Quota Sync", 
     expect(html).toContain("Kalkulator Dosis");
     expect(html).toContain('aria-disabled="true"');
     expect(html).toContain("Segera");
+  });
+
+  it("menggabungkan hasil batch progresif secara akurat, menghapus pendingPairs yang selesai, dan mengurutkan Major di atas Moderate", () => {
+    const initial: InteractionCheckResponse = {
+      resolvedIngredients: [],
+      unresolvedItems: [],
+      duplications: [],
+      interactions: [sampleModerateSecondary],
+      pendingPairs: [
+        {
+          drugANorm: "captopril",
+          drugBNorm: "trimethoprim",
+          drugADisplay: "Captopril",
+          drugBDisplay: "Trimethoprim",
+          drugAUsan: "Captopril",
+          drugBUsan: "Trimethoprim",
+          drugASearchTerms: ["Captopril"],
+          drugBSearchTerms: ["Trimethoprim"],
+          pairKey: "captopril::trimethoprim",
+          drugASourceBrands: ["Tensicap"],
+          drugBSourceBrands: ["Bactrim"],
+        },
+        {
+          drugANorm: "captopril",
+          drugBNorm: "ibuprofen",
+          drugADisplay: "Captopril",
+          drugBDisplay: "Ibuprofen",
+          drugAUsan: "Captopril",
+          drugBUsan: "Ibuprofen",
+          drugASearchTerms: ["Captopril"],
+          drugBSearchTerms: ["Ibuprofen"],
+          pairKey: "captopril::ibuprofen",
+          drugASourceBrands: ["Tensicap"],
+          drugBSourceBrands: [],
+        },
+      ],
+      stats: {
+        totalInputItems: 4,
+        totalActiveIngredients: 4,
+        totalPairsChecked: 3,
+        duplicationCount: 0,
+        majorCount: 0,
+        moderateCount: 1,
+        minorCount: 0,
+        noneCount: 0,
+        unknownCount: 0,
+        unverifiedCount: 0,
+        cacheHits: 1,
+        cacheMisses: 2,
+        drugsComGroundedCount: 0,
+        secondaryGroundedCount: 1,
+      },
+      aiAccessUsed: true,
+      quota: null,
+      disclaimer: "Disclaimer",
+    };
+
+    const merged = mergeBatchResultsIntoInteractionResponse(initial, [
+      sampleMajorDrugsCom,
+    ]);
+    expect(merged.interactions).toHaveLength(2);
+    expect(merged.interactions[0].severity).toBe("major");
+    expect(merged.pendingPairs).toHaveLength(1);
+    expect(merged.pendingPairs?.[0]?.pairKey).toBe("captopril::ibuprofen");
+    expect(merged.stats.majorCount).toBe(1);
+    expect(merged.stats.moderateCount).toBe(1);
+    expect(merged.stats.drugsComGroundedCount).toBe(1);
+    expect(merged.stats.secondaryGroundedCount).toBe(1);
+  });
+
+  it("memetakan INVALID_IMAGE, IMAGE_TOO_LARGE, INVALID_BATCH_TOKEN, dan DAILY_FEATURE_QUOTA_EXCEEDED scan_resep secara bersih tanpa istilah teknis", () => {
+    const invalidImage = mapInteractionApiError(400, {
+      code: "INVALID_IMAGE",
+      error: "raw error",
+    });
+    expect(invalidImage.type).toBe("error");
+    if (invalidImage.type === "error") {
+      expect(invalidImage.message).toContain("PNG, JPG, atau WebP");
+      expect(invalidImage.message).not.toMatch(/INVALID_IMAGE|400|endpoint/i);
+    }
+
+    const tooLarge = mapInteractionApiError(413, {
+      code: "IMAGE_TOO_LARGE",
+      error: "raw error",
+    });
+    expect(tooLarge.type).toBe("error");
+    if (tooLarge.type === "error") {
+      expect(tooLarge.message).toContain("5 MB");
+      expect(tooLarge.message).not.toMatch(/IMAGE_TOO_LARGE|413|payload/i);
+    }
+
+    const invalidBatch = mapInteractionApiError(403, {
+      code: "INVALID_BATCH_TOKEN",
+      error: "raw error",
+    });
+    expect(invalidBatch.type).toBe("error");
+    if (invalidBatch.type === "error") {
+      expect(invalidBatch.message).toContain("Periksa Interaksi");
+      expect(invalidBatch.message).not.toMatch(/INVALID_BATCH_TOKEN|HMAC|token|403/i);
+    }
+
+    const scanQuota = mapInteractionApiError(429, {
+      code: "DAILY_FEATURE_QUOTA_EXCEEDED",
+      featureKey: "scan_resep",
+      limit: 3,
+      resetAt: "00:00 WIB",
+    });
+    expect(scanQuota.type).toBe("quota_exceeded");
+    if (scanQuota.type === "quota_exceeded") {
+      expect(scanQuota.message).toContain("3/3");
+      expect(scanQuota.message).toContain("00:00 WIB");
+      expect(scanQuota.message).toContain("screenshot resep");
+      expect(scanQuota.message).not.toMatch(/DAILY_FEATURE_QUOTA_EXCEEDED|scan_resep|429/i);
+    }
+
+    const scanByok = mapInteractionApiError(403, {
+      code: "BYOK_REQUIRED",
+      featureKey: "scan_resep",
+      action: "OPEN_BYOK_MODAL",
+    });
+    expect(scanByok.type).toBe("byok_required");
+    if (scanByok.type === "byok_required") {
+      expect(scanByok.message).toContain("Gemini API Key pribadi (BYOK)");
+      expect(scanByok.message).toContain("screenshot resep");
+    }
+
+    const generic400 = mapInteractionApiError(400, {
+      code: "VALIDATION_ERROR",
+    });
+    expect(generic400.type).toBe("error");
+    if (generic400.type === "error") {
+      expect(generic400.message).toContain("maksimal 30 obat");
+    }
+  });
+});
+
+describe("PrescriptionDropzone & ConfirmationDrugList (HITL)", () => {
+  it("merender PrescriptionDropzone bersih tanpa teks UU PDP dan menampilkan status proses serta error dengan benar", () => {
+    const idleHtml = renderToStaticMarkup(
+      <PrescriptionDropzone onFileSelected={vi.fn()} />,
+    );
+    expect(idleHtml).toContain("Ctrl+V");
+    expect(idleHtml).toContain("Pilih Gambar");
+    expect(idleHtml).toContain("border-dashed");
+    expect(idleHtml).toContain("min-h-11");
+    expect(idleHtml.toLowerCase()).not.toContain("uu pdp");
+
+    const loadingHtml = renderToStaticMarkup(
+      <PrescriptionDropzone
+        isExtracting
+        onFileSelected={vi.fn()}
+        errorMessage="Ukuran gambar melebihi batas 5 MB."
+      />,
+    );
+    expect(loadingHtml).toContain("Membaca daftar obat dari screenshot resep...");
+    expect(loadingHtml).toContain("role=\"alert\"");
+    expect(loadingHtml).toContain("Ukuran gambar melebihi batas 5 MB.");
+  });
+
+  it("merender ConfirmationDrugList HITL dengan lencana Merek/Generik/Manual, Perlu cek, font-mono tabular-nums, dan tombol aksi", () => {
+    const items: ExtractedPrescriptionDrug[] = [
+      {
+        id: "ocr-0",
+        rawName: "Sanmol 500 mg",
+        suggestedName: "Sanmol",
+        strength: "500 mg",
+        dosageForm: "Tablet",
+        confidence: "high",
+        matchedKind: "brand",
+        productId: "11111111-1111-4111-8111-111111111111",
+        ingredientId: null,
+        brandManufacturer: "Sanbe Farma",
+        brandIngredients: [
+          { id: "pct", innName: "Paracetamol", strengthText: "500 mg" },
+        ],
+        usanName: null,
+        drugClass: null,
+      },
+      {
+        id: "ocr-1",
+        rawName: "Captopril 25 mg",
+        suggestedName: "Captopril",
+        strength: "25 mg",
+        dosageForm: "Tablet",
+        confidence: "medium",
+        matchedKind: "generic",
+        productId: null,
+        ingredientId: "33333333-3333-4333-8333-333333333333",
+        brandManufacturer: null,
+        brandIngredients: [],
+        usanName: "Captopril",
+        drugClass: "ACE Inhibitor",
+      },
+      {
+        id: "ocr-2",
+        rawName: "Amoxilin?",
+        suggestedName: "Amoxilin?",
+        strength: null,
+        dosageForm: null,
+        confidence: "low",
+        matchedKind: "manual",
+        productId: null,
+        ingredientId: null,
+        brandManufacturer: null,
+        brandIngredients: [],
+        usanName: null,
+        drugClass: null,
+      },
+    ];
+
+    const withExistingHtml = renderToStaticMarkup(
+      <ConfirmationDrugList
+        items={items}
+        existingDrugCount={2}
+        onConfirmAppend={vi.fn()}
+        onConfirmReplace={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(withExistingHtml).toContain("Konfirmasi Obat Hasil Bacaan");
+    expect(withExistingHtml).toContain("Sanmol");
+    expect(withExistingHtml).toContain("Merek");
+    expect(withExistingHtml).toContain("Generik");
+    expect(withExistingHtml).toContain("Manual");
+    expect(withExistingHtml).toContain("Zat aktif: Paracetamol");
+    expect(withExistingHtml).toContain("Perlu cek");
+    expect(withExistingHtml).toContain("3 obat");
+    expect(withExistingHtml).toContain("font-mono");
+    expect(withExistingHtml).toContain("tabular-nums");
+    expect(withExistingHtml).toContain("Tambahkan ke Daftar");
+    expect(withExistingHtml).toContain("Ganti Daftar");
+    expect(withExistingHtml).toContain("Batal");
+    expect(withExistingHtml.toLowerCase()).not.toContain("uu pdp");
+
+    const emptyExistingHtml = renderToStaticMarkup(
+      <ConfirmationDrugList
+        items={items}
+        existingDrugCount={0}
+        onConfirmAppend={vi.fn()}
+        onConfirmReplace={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(emptyExistingHtml).toContain("Tambahkan ke Daftar");
+    expect(emptyExistingHtml).not.toContain("Ganti Daftar");
+
+    const zeroItemsHtml = renderToStaticMarkup(
+      <ConfirmationDrugList
+        items={[]}
+        existingDrugCount={0}
+        onConfirmAppend={vi.fn()}
+        onConfirmReplace={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(zeroItemsHtml).toContain("Seluruh baris hasil bacaan dihapus.");
+    expect(zeroItemsHtml).toContain("0 obat");
   });
 });
