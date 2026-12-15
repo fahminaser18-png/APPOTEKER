@@ -61,6 +61,7 @@ export {
   mapInteractionApiError,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
+  selectFocusedDisplayReferenceLinks,
   sortReferenceLinksForDisplay,
   toInteractionCheckPayload,
   type AddBuilderItemResult,

@@ -17,7 +17,8 @@ const TAVILY_TIMEOUT_MS = 8_000;
 const OPENFDA_TIMEOUT_MS = 8_000;
 const PUBMED_TIMEOUT_MS = 8_000;
 const SYNTHESIS_ATTEMPT_TIMEOUT_MS = 22_000;
-const MAX_TAVILY_EVIDENCE_ITEMS = 4;
+const MAX_TAVILY_EVIDENCE_ITEMS = 2;
+const MAX_SECONDARY_REFERENCE_LINKS = 3;
 const MAX_TAVILY_SNIPPET_CHARS = 1_800;
 const MAX_OPENFDA_EXCERPT_CHARS = 2_400;
 const MAX_PUBMED_ARTICLES = 5;
@@ -63,6 +64,7 @@ export interface ClinicalEvidenceItem {
   domain: string;
   isSpecificInteractionPage: boolean;
   excerpt: string;
+  mentionsPartnerDirectly?: boolean;
 }
 
 export interface InteractionSynthesisInput {
@@ -527,9 +529,18 @@ export function filterAndRankTavilyDrugsComEvidence(
     return a.item.url.localeCompare(b.item.url);
   });
 
+  // Bila sudah ditemukan halaman interaksi spesifik (drugs.com/drug-interactions/...),
+  // buang monografi umum / package insert kombinasi lain agar referensi tetap fokus pada interaksi saja.
+  const hasSpecificInteractionPage = scored.some(
+    (entry) => entry.item.isSpecificInteractionPage,
+  );
+  const filteredEntries = hasSpecificInteractionPage
+    ? scored.filter((entry) => entry.item.isSpecificInteractionPage)
+    : scored;
+
   const seenUrls = new Set<string>();
   const deduped: ClinicalEvidenceItem[] = [];
-  for (const entry of scored) {
+  for (const entry of filteredEntries) {
     const key = entry.item.url.replace(/\/+$/, "").toLowerCase();
     if (seenUrls.has(key)) continue;
     seenUrls.add(key);
@@ -738,6 +749,7 @@ async function queryOpenFdaSingleDrugInteraction(
         domain: "dailymed.nlm.nih.gov",
         isSpecificInteractionPage: false,
         excerpt,
+        mentionsPartnerDirectly,
       };
     } catch {
       // Coba query fallback berikutnya atau kembalikan null secara aman
@@ -1241,6 +1253,37 @@ export function mapCachedRowToResult(
  * - Anti-Cache saat gagal: bila kedua pass gagal/0 bukti atau sintesis Gemini gagal ->
  *   DILARANG menyimpan ke cache, kembalikan `unverified`.
  */
+export function selectFocusedSecondaryEvidence(
+  openFdaEvidence: readonly ClinicalEvidenceItem[],
+  pubMedEvidence: readonly ClinicalEvidenceItem[],
+  maxLinks: number = MAX_SECONDARY_REFERENCE_LINKS,
+): ClinicalEvidenceItem[] {
+  const sortedOpenFda = [...openFdaEvidence].sort((a, b) => {
+    const aDirect = a.mentionsPartnerDirectly ? 0 : 1;
+    const bDirect = b.mentionsPartnerDirectly ? 0 : 1;
+    return aDirect - bDirect;
+  });
+
+  const selected: ClinicalEvidenceItem[] = [];
+
+  // Prioritaskan label DailyMed yang menyebut obat pasangan langsung (maks. 2)
+  const openFdaCap = pubMedEvidence.length > 0 ? Math.min(2, maxLinks - 1) : maxLinks;
+  for (const item of sortedOpenFda.slice(0, Math.max(1, openFdaCap))) {
+    if (selected.length < maxLinks) {
+      selected.push(item);
+    }
+  }
+
+  // Lengkapi dengan artikel PubMed paling relevan (maks. 2, total keseluruhan maks. maxLinks)
+  for (const item of pubMedEvidence.slice(0, 2)) {
+    if (selected.length < maxLinks) {
+      selected.push(item);
+    }
+  }
+
+  return selected;
+}
+
 export async function resolveInteractionPairWithGrounding(
   pair: CanonicalInteractionPair,
   apiKey: string,
@@ -1250,6 +1293,11 @@ export async function resolveInteractionPairWithGrounding(
 
   // --- PASS 1: TAVILY SEARCH (DRUGS.COM-FIRST, MAKS 1 KREDIT) ---
   let pass1Evidence: ClinicalEvidenceItem[] = [];
+  let pass1SpecificUnknownCandidate: {
+    parsed: ParsedInteractionGroundingPayload;
+    links: InteractionReferenceLink[];
+  } | null = null;
+
   try {
     const tavilyOutcome = await deps.searchTavilyDrugsCom(pair);
     if (tavilyOutcome.status === "ok" && tavilyOutcome.results.length > 0) {
@@ -1261,7 +1309,7 @@ export async function resolveInteractionPairWithGrounding(
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[interaction-lazy-cache] Pass 1 Tavily gagal tak terduga untuk ${pair.pairKey}: ${message}; lanjut ke Pass 2 fallback.`,
+      `[interaction-lazy-cache] Pass 1 Tavily gagal tak terduga untuk ${pair.pairKey}: ${message}; otomatis lanjut ke Pass 2.`,
     );
     pass1Evidence = [];
   }
@@ -1269,9 +1317,9 @@ export async function resolveInteractionPairWithGrounding(
   if (pass1Evidence.length > 0) {
     const pass1Links = evidenceItemsToReferenceLinks(pass1Evidence);
     if (pass1Links.length > 0) {
-      let rawText: string;
+      let pass1RawText: string | null = null;
       try {
-        rawText = await deps.synthesizeInteractionJson({
+        pass1RawText = await deps.synthesizeInteractionJson({
           pass: 1,
           pair,
           apiKey,
@@ -1284,39 +1332,51 @@ export async function resolveInteractionPairWithGrounding(
         }
         const message = error instanceof Error ? error.message : String(error);
         console.warn(
-          `[interaction-lazy-cache] Sintesis Gemini Pass 1 gagal untuk ${pair.pairKey}: ${message}`,
+          `[interaction-lazy-cache] Sintesis Gemini Pass 1 gagal untuk ${pair.pairKey}: ${message}; otomatis lanjut ke Pass 2.`,
         );
-        return buildUnverifiedResult(pair, "SYNTHESIS_PROVIDER_UNAVAILABLE");
+        pass1RawText = null;
       }
 
-      const parsed = parseInteractionGroundingJson(rawText);
-      if (!parsed) {
-        return buildUnverifiedResult(pair, "INVALID_SYNTHESIS_JSON");
+      const parsed = pass1RawText
+        ? parseInteractionGroundingJson(pass1RawText)
+        : null;
+
+      // Pass 1 dianggap lolos bila menghasilkan klasifikasi tegas (major/moderate/minor/none).
+      // Bila hasil Pass 1 masih "unknown" (Bukti Terbatas) atau gagal parse/timeout,
+      // otomatis lanjut ke Pass 2 dalam request yang sama tanpa perlu klik "Coba Verifikasi Ulang".
+      if (parsed && parsed.severity !== "unknown") {
+        const verifiedAt = new Date(deps.now()).toISOString();
+        const payload: UpsertDrugInteractionPayload = {
+          drug_a_norm: pair.drugANorm,
+          drug_b_norm: pair.drugBNorm,
+          drug_a_display: pair.drugADisplay,
+          drug_b_display: pair.drugBDisplay,
+          severity: parsed.severity,
+          summary_id: parsed.summary_id,
+          mechanism_id: parsed.mechanism_id,
+          clinical_effect_id: parsed.clinical_effect_id,
+          management_id: parsed.management_id,
+          monitoring_parameters: parsed.monitoring_parameters,
+          reference_links: pass1Links,
+          primary_source: "Drugs.com",
+          source_tier: "drugs_com",
+          verified_at: verifiedAt,
+        };
+
+        const saved = await deps.upsertCachedInteraction(payload);
+        return {
+          ...mapCachedRowToResult(saved),
+          fromCache: false,
+        };
       }
 
-      const verifiedAt = new Date(deps.now()).toISOString();
-      const payload: UpsertDrugInteractionPayload = {
-        drug_a_norm: pair.drugANorm,
-        drug_b_norm: pair.drugBNorm,
-        drug_a_display: pair.drugADisplay,
-        drug_b_display: pair.drugBDisplay,
-        severity: parsed.severity,
-        summary_id: parsed.summary_id,
-        mechanism_id: parsed.mechanism_id,
-        clinical_effect_id: parsed.clinical_effect_id,
-        management_id: parsed.management_id,
-        monitoring_parameters: parsed.monitoring_parameters,
-        reference_links: pass1Links,
-        primary_source: "Drugs.com",
-        source_tier: "drugs_com",
-        verified_at: verifiedAt,
-      };
-
-      const saved = await deps.upsertCachedInteraction(payload);
-      return {
-        ...mapCachedRowToResult(saved),
-        fromCache: false,
-      };
+      if (
+        parsed &&
+        parsed.severity === "unknown" &&
+        pass1Links.some((link) => link.isSpecificInteractionPage)
+      ) {
+        pass1SpecificUnknownCandidate = { parsed, links: pass1Links };
+      }
     }
   }
 
@@ -1350,64 +1410,96 @@ export async function resolveInteractionPairWithGrounding(
     );
   }
 
-  const pass2Evidence: ClinicalEvidenceItem[] = [
+  const pass2AllEvidence: ClinicalEvidenceItem[] = [
     ...openFdaEvidence,
     ...pubMedEvidence,
   ];
-  const pass2Links = evidenceItemsToReferenceLinks(pass2Evidence);
+  const pass2FocusedEvidence = selectFocusedSecondaryEvidence(
+    openFdaEvidence,
+    pubMedEvidence,
+  );
+  const pass2Links = evidenceItemsToReferenceLinks(pass2FocusedEvidence);
 
-  if (pass2Evidence.length === 0 || pass2Links.length === 0) {
-    return buildUnverifiedResult(pair, "NO_VERIFIED_CLINICAL_SOURCE");
-  }
-
-  let pass2RawText: string;
-  try {
-    pass2RawText = await deps.synthesizeInteractionJson({
-      pass: 2,
-      pair,
-      apiKey,
-      system,
-      prompt: buildSecondaryClinicalSynthesisPrompt(pair, pass2Evidence),
-    });
-  } catch (error: unknown) {
-    if (isGeminiProviderAuthError(error)) {
-      throw error;
+  if (pass2AllEvidence.length > 0 && pass2Links.length > 0) {
+    let pass2RawText: string | null = null;
+    try {
+      pass2RawText = await deps.synthesizeInteractionJson({
+        pass: 2,
+        pair,
+        apiKey,
+        system,
+        prompt: buildSecondaryClinicalSynthesisPrompt(pair, pass2AllEvidence),
+      });
+    } catch (error: unknown) {
+      if (isGeminiProviderAuthError(error)) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `[interaction-lazy-cache] Sintesis Gemini Pass 2 gagal untuk ${pair.pairKey}: ${message}`,
+      );
+      pass2RawText = null;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    console.warn(
-      `[interaction-lazy-cache] Sintesis Gemini Pass 2 gagal untuk ${pair.pairKey}: ${message}`,
-    );
-    return buildUnverifiedResult(pair, "SYNTHESIS_PROVIDER_UNAVAILABLE");
+
+    const pass2Parsed = pass2RawText
+      ? parseInteractionGroundingJson(pass2RawText)
+      : null;
+
+    if (pass2Parsed) {
+      const verifiedAt = new Date(deps.now()).toISOString();
+      const payload: UpsertDrugInteractionPayload = {
+        drug_a_norm: pair.drugANorm,
+        drug_b_norm: pair.drugBNorm,
+        drug_a_display: pair.drugADisplay,
+        drug_b_display: pair.drugBDisplay,
+        severity: pass2Parsed.severity,
+        summary_id: pass2Parsed.summary_id,
+        mechanism_id: pass2Parsed.mechanism_id,
+        clinical_effect_id: pass2Parsed.clinical_effect_id,
+        management_id: pass2Parsed.management_id,
+        monitoring_parameters: pass2Parsed.monitoring_parameters,
+        reference_links: pass2Links,
+        primary_source: deriveSecondaryPrimarySourceLabel(pass2FocusedEvidence),
+        source_tier: "secondary_clinical",
+        verified_at: verifiedAt,
+      };
+
+      const saved = await deps.upsertCachedInteraction(payload);
+      return {
+        ...mapCachedRowToResult(saved),
+        fromCache: false,
+      };
+    }
   }
 
-  const pass2Parsed = parseInteractionGroundingJson(pass2RawText);
-  if (!pass2Parsed) {
-    return buildUnverifiedResult(pair, "INVALID_SYNTHESIS_JSON");
+  // Jika Pass 2 kosong/gagal tetapi Pass 1 memiliki halaman interaksi spesifik Drugs.com
+  if (pass1SpecificUnknownCandidate) {
+    const verifiedAt = new Date(deps.now()).toISOString();
+    const payload: UpsertDrugInteractionPayload = {
+      drug_a_norm: pair.drugANorm,
+      drug_b_norm: pair.drugBNorm,
+      drug_a_display: pair.drugADisplay,
+      drug_b_display: pair.drugBDisplay,
+      severity: pass1SpecificUnknownCandidate.parsed.severity,
+      summary_id: pass1SpecificUnknownCandidate.parsed.summary_id,
+      mechanism_id: pass1SpecificUnknownCandidate.parsed.mechanism_id,
+      clinical_effect_id: pass1SpecificUnknownCandidate.parsed.clinical_effect_id,
+      management_id: pass1SpecificUnknownCandidate.parsed.management_id,
+      monitoring_parameters:
+        pass1SpecificUnknownCandidate.parsed.monitoring_parameters,
+      reference_links: pass1SpecificUnknownCandidate.links,
+      primary_source: "Drugs.com",
+      source_tier: "drugs_com",
+      verified_at: verifiedAt,
+    };
+    const saved = await deps.upsertCachedInteraction(payload);
+    return {
+      ...mapCachedRowToResult(saved),
+      fromCache: false,
+    };
   }
 
-  const verifiedAt = new Date(deps.now()).toISOString();
-  const payload: UpsertDrugInteractionPayload = {
-    drug_a_norm: pair.drugANorm,
-    drug_b_norm: pair.drugBNorm,
-    drug_a_display: pair.drugADisplay,
-    drug_b_display: pair.drugBDisplay,
-    severity: pass2Parsed.severity,
-    summary_id: pass2Parsed.summary_id,
-    mechanism_id: pass2Parsed.mechanism_id,
-    clinical_effect_id: pass2Parsed.clinical_effect_id,
-    management_id: pass2Parsed.management_id,
-    monitoring_parameters: pass2Parsed.monitoring_parameters,
-    reference_links: pass2Links,
-    primary_source: deriveSecondaryPrimarySourceLabel(pass2Evidence),
-    source_tier: "secondary_clinical",
-    verified_at: verifiedAt,
-  };
-
-  const saved = await deps.upsertCachedInteraction(payload);
-  return {
-    ...mapCachedRowToResult(saved),
-    fromCache: false,
-  };
+  return buildUnverifiedResult(pair, "NO_VERIFIED_CLINICAL_SOURCE");
 }
 
 /**

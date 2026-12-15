@@ -46,6 +46,10 @@ import { Button } from "@/components/ui/button";
 import { QUOTA_RESET_AT_LABEL } from "@/lib/auth/features";
 import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
 import {
+  isRecognizedLocalDrugName,
+  splitAndNormalizeDrugName,
+} from "@/lib/clinical/drug-name-aliases";
+import {
   sortInteractionResults,
   type InteractionCheckResponse,
   type InteractionPairOutcome,
@@ -420,8 +424,33 @@ function SelectedDrugRow({
   disabled: boolean;
   onRemove: (key: string) => void;
 }) {
+  const manualIngredients = React.useMemo(
+    () => (item.kind === "manual" ? splitAndNormalizeDrugName(item.name) : []),
+    [item],
+  );
+  const isManualRecognized = React.useMemo(
+    () => (item.kind === "manual" ? isRecognizedLocalDrugName(item.name) : false),
+    [item],
+  );
+
   const isCombinationBrand =
     item.kind === "brand" && item.ingredients.length > 1;
+  const isCombinationManual =
+    item.kind === "manual" && manualIngredients.length > 1;
+  const combinationCount = isCombinationBrand
+    ? item.ingredients.length
+    : isCombinationManual
+      ? manualIngredients.length
+      : 0;
+
+  const manualCanonicalHint =
+    item.kind === "manual" &&
+    isManualRecognized &&
+    manualIngredients.length === 1 &&
+    manualIngredients[0].displayName.toLowerCase() !==
+      item.label.trim().toLowerCase()
+      ? manualIngredients[0].displayName
+      : null;
 
   return (
     <li className="flex items-start justify-between gap-2.5 rounded-xl border border-border bg-background/70 px-3 py-2.5">
@@ -451,13 +480,13 @@ function SelectedDrugRow({
             </span>
           )}
 
-          {isCombinationBrand ? (
+          {combinationCount > 1 ? (
             <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">
               <Layers className="size-3" strokeWidth={1.75} aria-hidden="true" />
               <span>
                 Kombinasi{" "}
                 <span className="font-mono tabular-nums">
-                  {item.ingredients.length}
+                  {combinationCount}
                 </span>{" "}
                 zat aktif
               </span>
@@ -484,6 +513,15 @@ function SelectedDrugRow({
               USAN: {item.usanName}
             </p>
           ) : null}
+
+          {manualCanonicalHint ? (
+            <p className="truncate text-xs text-muted-foreground">
+              Dikenali sebagai:{" "}
+              <span className="font-medium text-foreground">
+                {manualCanonicalHint}
+              </span>
+            </p>
+          ) : null}
         </div>
 
         {item.kind === "brand" && item.ingredients.length > 0 ? (
@@ -499,6 +537,17 @@ function SelectedDrugRow({
                     {ing.strengthText}
                   </span>
                 ) : null}
+              </span>
+            ))}
+          </div>
+        ) : isCombinationManual ? (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            {manualIngredients.map((ing) => (
+              <span
+                key={`${item.key}-${ing.norm}`}
+                className="inline-flex items-center rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-foreground"
+              >
+                {ing.displayName}
               </span>
             ))}
           </div>

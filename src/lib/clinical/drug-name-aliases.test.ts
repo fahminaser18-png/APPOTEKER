@@ -80,16 +80,40 @@ describe("drug-name-aliases — Normalizer INN <-> USAN, Salt Stripping & Pemeca
   });
 
   describe("splitAndNormalizeDrugName() — pemecah kombinasi populer & delimiter", () => {
-    it("memecah Cotrimoxazole / Co-trimoxazole / Kotrimoksazol menjadi sulfamethoxazole + trimethoprim", () => {
+    it("memecah Cotrimoxazole / Co-trimoxazole / Kotrimoksazol / Cotrimoksazol / Cotrimoxazol menjadi sulfamethoxazole + trimethoprim", () => {
       for (const variant of [
         "Cotrimoxazole",
         "Co-trimoxazole 480 mg",
         "Kotrimoksazol Forte",
+        "cotrimoksazol",
+        "cotrimoxazol",
+        "co-trimoksazol",
+        "cotrimoxasol",
+        "Sanprima",
         "TMP-SMX",
       ]) {
         const parts = splitAndNormalizeDrugName(variant);
-        expect(parts.map((p) => p.norm)).toEqual(["sulfamethoxazole", "trimethoprim"]);
+        expect(parts.map((p) => p.norm), variant).toEqual([
+          "sulfamethoxazole",
+          "trimethoprim",
+        ]);
       }
+    });
+
+    it("mengenali variasi fonetik Indonesia <-> Inggris dan typo ringan aman tanpa salah cocok lintas obat", () => {
+      expect(normalizeDrugIngredient("spironolakton")?.norm).toBe("spironolactone");
+      expect(normalizeDrugIngredient("kaptopril")?.norm).toBe("captopril");
+      expect(normalizeDrugIngredient("deksametazon")?.norm).toBe("dexamethasone");
+      expect(normalizeDrugIngredient("siprofloksasin")?.norm).toBe("ciprofloxacin");
+      expect(normalizeDrugIngredient("parasetmol")?.norm).toBe("acetaminophen");
+      expect(normalizeDrugIngredient("amlodiphine")?.norm).toBe("amlodipine");
+      expect(
+        splitAndNormalizeDrugName("amoksisilin klavulanat").map((p) => p.norm),
+      ).toEqual(["amoxicillin", "clavulanic acid"]);
+
+      // Pastikan tidak salah cocok pada obat berbeda
+      expect(normalizeDrugIngredient("metoprolol")?.norm).toBe("metoprolol");
+      expect(normalizeDrugIngredient("propranolol")?.norm).toBe("propranolol");
     });
 
     it("memecah Amoxicillin Clavulanate / Co-amoxiclav menjadi amoxicillin + clavulanic acid", () => {

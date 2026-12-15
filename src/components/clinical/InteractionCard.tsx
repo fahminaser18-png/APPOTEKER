@@ -20,7 +20,7 @@ import { ClinicalNumericText } from "@/components/clinical/ClinicalNumericText";
 import {
   getInteractionSourceLabel,
   getSeverityDisplayMeta,
-  sortReferenceLinksForDisplay,
+  selectFocusedDisplayReferenceLinks,
 } from "@/components/clinical/interaction-helpers";
 import type { InteractionPairOutcome } from "@/lib/clinical/interaction-engine";
 import { cn } from "@/lib/utils";
@@ -114,7 +114,7 @@ export function InteractionCard({
   );
   const sourceMeta = getInteractionSourceLabel(interaction);
   const sortedLinks = React.useMemo(
-    () => sortReferenceLinksForDisplay(interaction.referenceLinks),
+    () => selectFocusedDisplayReferenceLinks(interaction.referenceLinks),
     [interaction.referenceLinks],
   );
 

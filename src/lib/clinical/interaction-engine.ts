@@ -3,11 +3,16 @@ import { z } from "zod";
 import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
 import {
   buildCanonicalInteractionPair,
+  isRecognizedLocalDrugName,
   splitAndNormalizeDrugName,
   type CanonicalInteractionPair,
   type NormalizedDrugIngredient,
 } from "@/lib/clinical/drug-name-aliases";
 import { normalizeWhitespace } from "@/lib/drugs/normalize";
+import {
+  evaluateClinicalMatch,
+  searchDrugs,
+} from "@/lib/services/drug-search";
 import {
   createDefaultInteractionLazyCacheDeps,
   isInteractionCacheStale,
@@ -144,6 +149,15 @@ export interface ResolvedAiAccessForInteraction {
   quota: DailyFeatureQuotaSnapshot | null;
 }
 
+export interface ManualNameResolution {
+  sourceType: "brand" | "generic" | "text";
+  label: string;
+  productId?: string;
+  ingredientId?: string;
+  dbIngredients?: ResolvedIngredientRecordInput[];
+  normalizedIngredients?: NormalizedDrugIngredient[];
+}
+
 export interface InteractionEngineDeps {
   fetchProductsByIds: (
     productIds: string[],
@@ -151,6 +165,9 @@ export interface InteractionEngineDeps {
   fetchIngredientsByIds: (
     ingredientIds: string[],
   ) => Promise<ResolvedIngredientRecordInput[]>;
+  resolveManualName?: (
+    rawName: string,
+  ) => Promise<ManualNameResolution | null>;
   fetchCachedInteractionsBatch: (
     pairs: CanonicalInteractionPair[],
   ) => Promise<CachedDrugInteractionRow[]>;
@@ -323,14 +340,63 @@ export async function runInteractionCheck(
     }
 
     if (!resolvedAny && item.name) {
-      const expanded = splitAndNormalizeDrugName(item.name);
-      for (const normIng of expanded) {
-        addNormalizedContribution(activeRegistry, normIng, {
-          inputIndex: idx,
-          label: item.name,
-          sourceType: "text",
-        });
-        resolvedAny = true;
+      // Bila teks manual belum dikenali kamus lokal/kombinasi, coba petakan ke katalog Supabase (merek/generik) atau RxNav NIH
+      if (deps.resolveManualName && !isRecognizedLocalDrugName(item.name)) {
+        const preliminary = splitAndNormalizeDrugName(item.name);
+        if (preliminary.length <= 1) {
+          try {
+            const resolvedManual = await deps.resolveManualName(item.name);
+            if (resolvedManual) {
+              if (
+                resolvedManual.dbIngredients &&
+                resolvedManual.dbIngredients.length > 0
+              ) {
+                for (const ingRecord of resolvedManual.dbIngredients) {
+                  const expanded = expandDbIngredientRecord(ingRecord);
+                  for (const normIng of expanded) {
+                    addNormalizedContribution(activeRegistry, normIng, {
+                      inputIndex: idx,
+                      label: resolvedManual.label,
+                      sourceType: resolvedManual.sourceType,
+                      productId: resolvedManual.productId,
+                      ingredientId:
+                        ingRecord.ingredientId ?? resolvedManual.ingredientId,
+                    });
+                    resolvedAny = true;
+                  }
+                }
+              } else if (
+                resolvedManual.normalizedIngredients &&
+                resolvedManual.normalizedIngredients.length > 0
+              ) {
+                for (const normIng of resolvedManual.normalizedIngredients) {
+                  addNormalizedContribution(activeRegistry, normIng, {
+                    inputIndex: idx,
+                    label: resolvedManual.label,
+                    sourceType: resolvedManual.sourceType,
+                    productId: resolvedManual.productId,
+                    ingredientId: resolvedManual.ingredientId,
+                  });
+                  resolvedAny = true;
+                }
+              }
+            }
+          } catch {
+            // Aman fallback ke normalisasi teks lokal bila lookup eksternal gagal
+          }
+        }
+      }
+
+      if (!resolvedAny) {
+        const expanded = splitAndNormalizeDrugName(item.name);
+        for (const normIng of expanded) {
+          addNormalizedContribution(activeRegistry, normIng, {
+            inputIndex: idx,
+            label: item.name,
+            sourceType: "text",
+          });
+          resolvedAny = true;
+        }
       }
     }
 
@@ -537,6 +603,178 @@ interface RawProductJoinRow {
 const INTERACTION_CACHE_COLUMNS =
   "id, drug_a_norm, drug_b_norm, drug_a_display, drug_b_display, severity, summary_id, mechanism_id, clinical_effect_id, management_id, monitoring_parameters, reference_links, primary_source, source_tier, verified_at, updated_at";
 
+const RXNAV_MANUAL_TIMEOUT_MS = 2_500;
+
+function isConfidentManualCatalogMatch(
+  query: string,
+  candidateLabel: string,
+  similarityScore: number,
+): boolean {
+  const metrics = evaluateClinicalMatch(query, candidateLabel);
+  if (metrics.isExact || metrics.isWordExact) return true;
+  if (metrics.isPrefix && query.length >= 4 && similarityScore >= 0.65) {
+    return true;
+  }
+  return (
+    query.length >= 5 &&
+    metrics.bestEditDist <= 1 &&
+    similarityScore >= 0.72
+  );
+}
+
+/**
+ * Fallback gratis RxNav NIH untuk menormalkan teks manual (typo / ejaan internasional /
+ * merek global / obat kombinasi) menjadi zat aktif tunggal USAN resmi.
+ */
+export async function resolveManualNameViaRxNav(
+  rawName: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<NormalizedDrugIngredient[] | null> {
+  const cleaned = normalizeWhitespace(rawName);
+  if (cleaned.length < 3) return null;
+
+  try {
+    const approxRes = await fetchImpl(
+      `https://rxnav.nlm.nih.gov/REST/approximateTerm.json?term=${encodeURIComponent(cleaned)}&maxEntries=3`,
+      { signal: AbortSignal.timeout(RXNAV_MANUAL_TIMEOUT_MS) },
+    );
+    if (!approxRes.ok) return null;
+
+    const approxJson = (await approxRes.json()) as {
+      approximateGroup?: {
+        candidate?: Array<{ rxcui?: string; score?: string; name?: string }>;
+      };
+    };
+    const top = approxJson.approximateGroup?.candidate?.find(
+      (c) => c.rxcui && Number(c.score ?? 0) >= 60,
+    );
+    if (!top?.rxcui) return null;
+
+    const relRes = await fetchImpl(
+      `https://rxnav.nlm.nih.gov/REST/rxcui/${encodeURIComponent(top.rxcui)}/related.json?tty=IN`,
+      { signal: AbortSignal.timeout(RXNAV_MANUAL_TIMEOUT_MS) },
+    );
+    if (!relRes.ok) return null;
+
+    const relJson = (await relRes.json()) as {
+      relatedGroup?: {
+        conceptGroup?: Array<{
+          tty?: string;
+          conceptProperties?: Array<{ name?: string }>;
+        }>;
+      };
+    };
+
+    const inNames: string[] = [];
+    for (const group of relJson.relatedGroup?.conceptGroup ?? []) {
+      for (const prop of group.conceptProperties ?? []) {
+        if (typeof prop.name === "string" && prop.name.trim()) {
+          inNames.push(prop.name.trim());
+        }
+      }
+    }
+
+    if (inNames.length === 0) return null;
+
+    const normalized: NormalizedDrugIngredient[] = [];
+    const seen = new Set<string>();
+    for (const name of inNames) {
+      for (const item of splitAndNormalizeDrugName(name)) {
+        if (!seen.has(item.norm)) {
+          seen.add(item.norm);
+          normalized.push(item);
+        }
+      }
+    }
+
+    return normalized.length > 0 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveManualNameFromCatalogOrRxNav(
+  rawName: string,
+  supabaseAdmin: SupabaseClient,
+): Promise<ManualNameResolution | null> {
+  const cleaned = normalizeWhitespace(rawName);
+  if (cleaned.length < 2) return null;
+
+  // 1. Cek katalog Supabase (generik & merek lokal) secara paralel
+  const [genericSettled, brandSettled] = await Promise.allSettled([
+    searchDrugs({ q: cleaned, mode: "generic", limit: 3 }, supabaseAdmin),
+    searchDrugs({ q: cleaned, mode: "brand", limit: 3 }, supabaseAdmin),
+  ]);
+
+  if (
+    genericSettled.status === "fulfilled" &&
+    genericSettled.value.mode === "generic" &&
+    genericSettled.value.items.length > 0
+  ) {
+    const top = genericSettled.value.items[0];
+    if (
+      isConfidentManualCatalogMatch(
+        cleaned,
+        top.matched_term || top.inn_name,
+        top.similarity_score,
+      )
+    ) {
+      return {
+        sourceType: "generic",
+        label: top.inn_name,
+        ingredientId: top.id,
+        dbIngredients: [
+          {
+            ingredientId: top.id,
+            innName: top.inn_name,
+            usanName: top.usan_name,
+          },
+        ],
+      };
+    }
+  }
+
+  if (
+    brandSettled.status === "fulfilled" &&
+    brandSettled.value.mode === "brand" &&
+    brandSettled.value.items.length > 0
+  ) {
+    const topBrand = brandSettled.value.items.find(
+      (item) =>
+        item.ingredients.length > 0 &&
+        isConfidentManualCatalogMatch(
+          cleaned,
+          item.brand_name,
+          item.similarity_score,
+        ),
+    );
+    if (topBrand) {
+      return {
+        sourceType: "brand",
+        label: topBrand.brand_name,
+        productId: topBrand.id,
+        dbIngredients: topBrand.ingredients.map((ing) => ({
+          ingredientId: ing.id,
+          innName: ing.inn_name,
+          usanName: ing.usan_name,
+        })),
+      };
+    }
+  }
+
+  // 2. Fallback gratis RxNav NIH untuk obat/ejaan/kombinasi internasional
+  const rxNavIngredients = await resolveManualNameViaRxNav(cleaned);
+  if (rxNavIngredients && rxNavIngredients.length > 0) {
+    return {
+      sourceType: "text",
+      label: cleaned,
+      normalizedIngredients: rxNavIngredients,
+    };
+  }
+
+  return null;
+}
+
 export function createDefaultInteractionEngineDeps(
   supabaseAdmin: SupabaseClient,
   options: {
@@ -544,6 +782,8 @@ export function createDefaultInteractionEngineDeps(
   },
 ): InteractionEngineDeps {
   return {
+    resolveManualName: (rawName) =>
+      resolveManualNameFromCatalogOrRxNav(rawName, supabaseAdmin),
     async fetchProductsByIds(productIds: string[]) {
       if (productIds.length === 0) return [];
 

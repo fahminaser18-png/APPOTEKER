@@ -3,6 +3,7 @@ import { AiAccessDeniedError } from "@/lib/auth/ai-access";
 import type { CanonicalInteractionPair } from "@/lib/clinical/drug-name-aliases";
 import {
   interactionCheckRequestSchema,
+  resolveManualNameViaRxNav,
   runInteractionCheck,
   sortInteractionResults,
   type InteractionEngineDeps,
@@ -428,5 +429,107 @@ describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & 
     expect(deps.fetchCachedInteractionsBatch).toHaveBeenCalledTimes(1);
     expect(deps.resolveAiAccess).not.toHaveBeenCalled();
     expect(result.interactions[0].severity).toBe("moderate");
+  });
+
+  it("memetakan input manual merek lokal kombinasi lewat resolveManualName dan fallback RxNav", async () => {
+    const resolveManualName = vi.fn(async (raw: string) => {
+      if (raw.toLowerCase() === "merek kombo lokal") {
+        return {
+          sourceType: "brand" as const,
+          label: "Merek Kombo Lokal",
+          productId: PRODUCT_CLANEXI_ID,
+          dbIngredients: [
+            {
+              ingredientId: "aaaa1111-1111-4111-8111-111111111111",
+              innName: "Sulfamethoxazole",
+              usanName: "Sulfamethoxazole",
+            },
+            {
+              ingredientId: "bbbb2222-2222-4222-8222-222222222222",
+              innName: "Trimethoprim",
+              usanName: "Trimethoprim",
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    const deps = makeEngineDeps({
+      resolveManualName,
+      fetchCachedInteractionsBatch: vi.fn(
+        async (pairs: CanonicalInteractionPair[]) =>
+          pairs.map((p, idx) =>
+            makeCachedRow({
+              id: idx + 1,
+              drug_a_norm: p.drugANorm,
+              drug_b_norm: p.drugBNorm,
+              drug_a_display: p.drugADisplay,
+              drug_b_display: p.drugBDisplay,
+              severity:
+                p.drugANorm === "captopril" && p.drugBNorm === "trimethoprim"
+                  ? "major"
+                  : "none",
+            }),
+          ),
+      ),
+    });
+
+    const result = await runInteractionCheck(
+      {
+        items: [{ name: "Captopril" }, { name: "Merek Kombo Lokal" }],
+      },
+      deps,
+    );
+
+    // Captopril sudah dikenali kamus lokal (tidak panggil resolveManualName); Merek Kombo Lokal dipetakan!
+    expect(resolveManualName).toHaveBeenCalledTimes(1);
+    expect(resolveManualName).toHaveBeenCalledWith("Merek Kombo Lokal");
+    expect(result.resolvedIngredients.map((i) => i.norm)).toEqual([
+      "captopril",
+      "sulfamethoxazole",
+      "trimethoprim",
+    ]);
+    expect(result.interactions[0].severity).toBe("major");
+    expect(result.interactions[0].drugBSourceBrands).toEqual(["Merek Kombo Lokal"]);
+
+    // Uji helper RxNav gratis untuk memecah kombinasi internasional
+    const fakeRxFetch = vi.fn(async (url: string) => {
+      if (url.includes("approximateTerm.json")) {
+        return new Response(
+          JSON.stringify({
+            approximateGroup: {
+              candidate: [{ rxcui: "198335", score: "85" }],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          relatedGroup: {
+            conceptGroup: [
+              {
+                tty: "IN",
+                conceptProperties: [
+                  { name: "Sulfamethoxazole" },
+                  { name: "Trimethoprim" },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const rxParts = await resolveManualNameViaRxNav(
+      "Septra DS",
+      fakeRxFetch as unknown as typeof fetch,
+    );
+    expect(rxParts?.map((p) => p.norm)).toEqual([
+      "sulfamethoxazole",
+      "trimethoprim",
+    ]);
   });
 });

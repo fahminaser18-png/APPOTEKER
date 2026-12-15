@@ -762,25 +762,45 @@ for (const entry of DRUG_ALIAS_CATALOG) {
 const NAMED_COMBINATION_MAP: Readonly<Record<string, readonly string[]>> = {
   // Cotrimoxazole
   cotrimoxazole: ["sulfamethoxazole", "trimethoprim"],
+  cotrimoxazol: ["sulfamethoxazole", "trimethoprim"],
+  cotrimoksazol: ["sulfamethoxazole", "trimethoprim"],
   "co-trimoxazole": ["sulfamethoxazole", "trimethoprim"],
   "co trimoxazole": ["sulfamethoxazole", "trimethoprim"],
+  "co-trimoksazol": ["sulfamethoxazole", "trimethoprim"],
+  "co trimoksazol": ["sulfamethoxazole", "trimethoprim"],
+  "co-trimoxazol": ["sulfamethoxazole", "trimethoprim"],
   kotrimoksazol: ["sulfamethoxazole", "trimethoprim"],
+  kotrimoksazole: ["sulfamethoxazole", "trimethoprim"],
+  kotrimoxazol: ["sulfamethoxazole", "trimethoprim"],
+  kotrimoxazole: ["sulfamethoxazole", "trimethoprim"],
+  "sulfamethoxazole trimethoprim": ["sulfamethoxazole", "trimethoprim"],
+  "trimethoprim sulfamethoxazole": ["sulfamethoxazole", "trimethoprim"],
+  "sulfametoksazol trimetoprim": ["sulfamethoxazole", "trimethoprim"],
+  "trimetoprim sulfametoksazol": ["sulfamethoxazole", "trimethoprim"],
   "tmp-smx": ["sulfamethoxazole", "trimethoprim"],
   "tmp smx": ["sulfamethoxazole", "trimethoprim"],
   "smx-tmp": ["sulfamethoxazole", "trimethoprim"],
   bactrim: ["sulfamethoxazole", "trimethoprim"],
+  sanprima: ["sulfamethoxazole", "trimethoprim"],
+  primadex: ["sulfamethoxazole", "trimethoprim"],
   // Amoxicillin + Clavulanic Acid
   "amoxicillin clavulanate": ["amoxicillin", "clavulanic acid"],
   "amoxicillin-clavulanate": ["amoxicillin", "clavulanic acid"],
   "amoxicillin clavulanic acid": ["amoxicillin", "clavulanic acid"],
   "amoxycillin clavulanate": ["amoxicillin", "clavulanic acid"],
   "amoxycillin clavulanic acid": ["amoxicillin", "clavulanic acid"],
+  "amoksisilin klavulanat": ["amoxicillin", "clavulanic acid"],
+  "amoksisilin asam klavulanat": ["amoxicillin", "clavulanic acid"],
   "co-amoxiclav": ["amoxicillin", "clavulanic acid"],
   "co amoxiclav": ["amoxicillin", "clavulanic acid"],
   coamoxiclav: ["amoxicillin", "clavulanic acid"],
+  "ko-amoksiklav": ["amoxicillin", "clavulanic acid"],
+  koamoksiklav: ["amoxicillin", "clavulanic acid"],
   amoxiclav: ["amoxicillin", "clavulanic acid"],
   amoxyclav: ["amoxicillin", "clavulanic acid"],
+  amoksiklav: ["amoxicillin", "clavulanic acid"],
   augmentin: ["amoxicillin", "clavulanic acid"],
+  claneksi: ["amoxicillin", "clavulanic acid"],
   // Beta-lactam + inhibitor lain
   "ampicillin sulbactam": ["ampicillin", "sulbactam"],
   "ampicillin-sulbactam": ["ampicillin", "sulbactam"],
@@ -833,8 +853,192 @@ const NAMED_COMBINATION_MAP: Readonly<Record<string, readonly string[]>> = {
   "paracetamol ibuprofen": ["acetaminophen", "ibuprofen"],
   "4fdc": ["ethambutol", "isoniazid", "pyrazinamide", "rifampin"],
   "oat 4fdc": ["ethambutol", "isoniazid", "pyrazinamide", "rifampin"],
+  rhze: ["ethambutol", "isoniazid", "pyrazinamide", "rifampin"],
+  hrze: ["ethambutol", "isoniazid", "pyrazinamide", "rifampin"],
   "2fdc": ["isoniazid", "rifampin"],
+  "oat 2fdc": ["isoniazid", "rifampin"],
 };
+
+// ============================================================================
+// Pencocokan Fonetik Indonesia <-> Inggris & Fuzzy Aman (Tanpa False Positive)
+// ============================================================================
+
+export function toPhoneticDrugKey(raw: string): string {
+  const cleaned = normalizeWhitespace(
+    raw
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[-_]+/g, " "),
+  );
+  if (!cleaned) return "";
+
+  return cleaned
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => {
+      let w = word
+        .replace(/ks/g, "x")
+        .replace(/ph/g, "f")
+        .replace(/th/g, "t")
+        .replace(/ch/g, "k")
+        .replace(/c(?=[eiy])/g, "s")
+        .replace(/c/g, "k")
+        .replace(/z/g, "s")
+        .replace(/y/g, "i")
+        .replace(/([a-z])\1+/g, "$1");
+      if (w.length >= 5 && (w.endsWith("e") || w.endsWith("a"))) {
+        w = w.slice(0, -1);
+      }
+      return w;
+    })
+    .join(" ");
+}
+
+function toCompactPhoneticKey(raw: string): string {
+  return toPhoneticDrugKey(raw).replace(/\s+/g, "");
+}
+
+function levenshteinBounded(a: string, b: string, maxDist: number): number {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (a === b) return 0;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+
+  let prev = Array.from({ length: lenB + 1 }, (_, j) => j);
+  let curr = new Array<number>(lenB + 1);
+
+  for (let i = 1; i <= lenA; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const chA = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lenB; j++) {
+      const cost = chA === b.charCodeAt(j - 1) ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const swap = prev;
+    prev = curr;
+    curr = swap;
+  }
+
+  return prev[lenB];
+}
+
+// Indeks fonetik unik (otomatis menolak kunci yang ambigu lintas 2 zat aktif berbeda)
+const PHONETIC_ALIAS_LOOKUP = new Map<string, AliasEntry | null>();
+const PHONETIC_ALIAS_CANDIDATES: Array<{
+  compactKey: string;
+  entry: AliasEntry;
+}> = [];
+
+for (const entry of DRUG_ALIAS_CATALOG) {
+  const terms = new Set([entry.norm, entry.displayName, entry.usanName, ...entry.aliases]);
+  const seenForEntry = new Set<string>();
+  for (const term of terms) {
+    for (const key of [toPhoneticDrugKey(term), toCompactPhoneticKey(term)]) {
+      if (key.length < 4) continue;
+      if (!seenForEntry.has(key)) {
+        seenForEntry.add(key);
+        const existing = PHONETIC_ALIAS_LOOKUP.get(key);
+        if (existing === undefined) {
+          PHONETIC_ALIAS_LOOKUP.set(key, entry);
+        } else if (existing !== null && existing.norm !== entry.norm) {
+          PHONETIC_ALIAS_LOOKUP.set(key, null);
+        }
+      }
+    }
+    const compact = toCompactPhoneticKey(term);
+    if (compact.length >= 6) {
+      PHONETIC_ALIAS_CANDIDATES.push({ compactKey: compact, entry });
+    }
+  }
+}
+
+const PHONETIC_COMBO_LOOKUP = new Map<string, readonly string[] | null>();
+const PHONETIC_COMBO_CANDIDATES: Array<{
+  compactKey: string;
+  parts: readonly string[];
+  canonicalSig: string;
+}> = [];
+
+for (const [rawKey, parts] of Object.entries(NAMED_COMBINATION_MAP)) {
+  const sig = [...parts].sort().join("::");
+  for (const key of [toPhoneticDrugKey(rawKey), toCompactPhoneticKey(rawKey)]) {
+    if (key.length < 4) continue;
+    const existing = PHONETIC_COMBO_LOOKUP.get(key);
+    if (existing === undefined) {
+      PHONETIC_COMBO_LOOKUP.set(key, parts);
+    } else if (
+      existing !== null &&
+      [...existing].sort().join("::") !== sig
+    ) {
+      PHONETIC_COMBO_LOOKUP.set(key, null);
+    }
+  }
+  const compact = toCompactPhoneticKey(rawKey);
+  if (compact.length >= 6) {
+    PHONETIC_COMBO_CANDIDATES.push({ compactKey: compact, parts, canonicalSig: sig });
+  }
+}
+
+function findFuzzyAliasEntry(cleanedLower: string): AliasEntry | null {
+  const compact = toCompactPhoneticKey(cleanedLower);
+  if (compact.length < 6) return null;
+
+  const maxDist = compact.length >= 9 ? 2 : 1;
+  let bestDist = maxDist + 1;
+  let bestEntry: AliasEntry | null = null;
+  let tied = false;
+
+  for (const candidate of PHONETIC_ALIAS_CANDIDATES) {
+    if (candidate.compactKey[0] !== compact[0]) continue;
+    const maxLen = Math.max(compact.length, candidate.compactKey.length);
+    const dist = levenshteinBounded(compact, candidate.compactKey, maxDist);
+    if (dist > maxDist || dist / maxLen > 0.2) continue;
+
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestEntry = candidate.entry;
+      tied = false;
+    } else if (dist === bestDist && bestEntry && bestEntry.norm !== candidate.entry.norm) {
+      tied = true;
+    }
+  }
+
+  return tied ? null : bestEntry;
+}
+
+function findFuzzyCombination(cleanedLower: string): readonly string[] | null {
+  const compact = toCompactPhoneticKey(cleanedLower);
+  if (compact.length < 6) return null;
+
+  const maxDist = compact.length >= 9 ? 2 : 1;
+  let bestDist = maxDist + 1;
+  let bestParts: readonly string[] | null = null;
+  let bestSig: string | null = null;
+  let tied = false;
+
+  for (const candidate of PHONETIC_COMBO_CANDIDATES) {
+    if (candidate.compactKey[0] !== compact[0]) continue;
+    const maxLen = Math.max(compact.length, candidate.compactKey.length);
+    const dist = levenshteinBounded(compact, candidate.compactKey, maxDist);
+    if (dist > maxDist || dist / maxLen > 0.2) continue;
+
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestParts = candidate.parts;
+      bestSig = candidate.canonicalSig;
+      tied = false;
+    } else if (dist === bestDist && bestSig && bestSig !== candidate.canonicalSig) {
+      tied = true;
+    }
+  }
+
+  return tied ? null : bestParts;
+}
 
 const MULTI_WORD_SALT_SUFFIXES: readonly string[] = [
   "disodium phosphate",
@@ -1150,9 +1354,41 @@ export function stripPharmaceuticalSalts(raw: string): string {
   return PROTECTED_INORGANIC_MAP[finalText] ?? finalText;
 }
 
+function toNormalizedFromEntry(entry: AliasEntry): NormalizedDrugIngredient {
+  const terms = Array.from(
+    new Set([entry.usanName, ...(entry.extraSearchTerms ?? [])]),
+  );
+  return {
+    norm: entry.norm,
+    displayName: entry.displayName,
+    usanName: entry.usanName,
+    searchTerms: terms,
+  };
+}
+
+function lookupAliasEntry(cleanedLower: string): AliasEntry | null {
+  const direct = ALIAS_LOOKUP.get(cleanedLower);
+  if (direct) return direct;
+
+  const spaceVariant = cleanedLower.replace(/-/g, " ");
+  const bySpace = ALIAS_LOOKUP.get(spaceVariant);
+  if (bySpace) return bySpace;
+
+  const phonetic = PHONETIC_ALIAS_LOOKUP.get(toPhoneticDrugKey(cleanedLower));
+  if (phonetic) return phonetic;
+
+  const compactPhonetic = PHONETIC_ALIAS_LOOKUP.get(
+    toCompactPhoneticKey(cleanedLower),
+  );
+  if (compactPhonetic) return compactPhonetic;
+
+  return findFuzzyAliasEntry(cleanedLower);
+}
+
 /**
  * Menormalisasi satu nama zat aktif tunggal menjadi bentuk kanonik USAN (untuk
  * kunci tabel `drug_interactions` & pencarian Drugs.com) serta nama tampilan INN.
+ * Mendukung ejaan Indonesia/Inggris (fonetik) dan typo ringan aman.
  */
 export function normalizeDrugIngredient(
   raw: string,
@@ -1162,32 +1398,9 @@ export function normalizeDrugIngredient(
     return null;
   }
 
-  const direct = ALIAS_LOOKUP.get(cleaned);
-  if (direct) {
-    const terms = Array.from(
-      new Set([direct.usanName, ...(direct.extraSearchTerms ?? [])]),
-    );
-    return {
-      norm: direct.norm,
-      displayName: direct.displayName,
-      usanName: direct.usanName,
-      searchTerms: terms,
-    };
-  }
-
-  // Cek kecocokan jika tanda hubung diubah jadi spasi atau sebaliknya
-  const spaceVariant = cleaned.replace(/-/g, " ");
-  const bySpace = ALIAS_LOOKUP.get(spaceVariant);
-  if (bySpace) {
-    const terms = Array.from(
-      new Set([bySpace.usanName, ...(bySpace.extraSearchTerms ?? [])]),
-    );
-    return {
-      norm: bySpace.norm,
-      displayName: bySpace.displayName,
-      usanName: bySpace.usanName,
-      searchTerms: terms,
-    };
+  const matched = lookupAliasEntry(cleaned);
+  if (matched) {
+    return toNormalizedFromEntry(matched);
   }
 
   const norm = cleaned.toLowerCase();
@@ -1208,7 +1421,35 @@ function lookupNamedCombination(cleanedLower: string): readonly string[] | null 
   const bySpace = NAMED_COMBINATION_MAP[hyphenToSpace];
   if (bySpace) return bySpace;
 
-  return null;
+  const phonetic = PHONETIC_COMBO_LOOKUP.get(toPhoneticDrugKey(cleanedLower));
+  if (phonetic) return phonetic;
+
+  const compactPhonetic = PHONETIC_COMBO_LOOKUP.get(
+    toCompactPhoneticKey(cleanedLower),
+  );
+  if (compactPhonetic) return compactPhonetic;
+
+  return findFuzzyCombination(cleanedLower);
+}
+
+/**
+ * Mengembalikan `true` bila nama teks manual sudah dikenali secara deterministik
+ * oleh kamus alias INN/USAN atau peta kombinasi populer (sehingga tidak perlu
+ * pencarian ulang ke katalog/RxNav).
+ */
+export function isRecognizedLocalDrugName(raw: string): boolean {
+  const trimmed = normalizeWhitespace(raw);
+  if (!trimmed) return false;
+
+  const baseCleaned = cleanDosageAndForm(trimmed);
+  if (lookupNamedCombination(baseCleaned)) return true;
+
+  const saltStripped = stripPharmaceuticalSalts(trimmed);
+  if (lookupNamedCombination(saltStripped)) return true;
+  if (PROTECTED_INORGANIC_MAP[saltStripped]) return true;
+  if (lookupAliasEntry(saltStripped)) return true;
+
+  return false;
 }
 
 /**

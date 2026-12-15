@@ -12,6 +12,7 @@ import {
   mapInteractionApiError,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
+  selectFocusedDisplayReferenceLinks,
   sortReferenceLinksForDisplay,
   toInteractionCheckPayload,
   type InteractionBuilderItem,
@@ -497,6 +498,60 @@ describe("DuplicationAlertCard & InteractionCard rendering", () => {
     expect(html).toContain("Coba Verifikasi Ulang");
     expect(html).not.toContain("Tautan Referensi Primer");
     expect(html).not.toContain("<a ");
+  });
+
+  it("menyaring monografi umum / package insert Drugs.com di tampilan kartu saat halaman interaksi spesifik tersedia", () => {
+    const focused = selectFocusedDisplayReferenceLinks([
+      {
+        title: "Captopril and Spironolactone Interactions",
+        url: "https://www.drugs.com/drug-interactions/captopril-with-spironolactone-498-0-2105-0.html",
+        resolvedUrl:
+          "https://www.drugs.com/drug-interactions/captopril-with-spironolactone-498-0-2105-0.html",
+        domain: "drugs.com",
+        isSpecificInteractionPage: true,
+        verifiedFromGrounding: true,
+      },
+      {
+        title: "Captopril Tablets: Package Insert",
+        url: "https://www.drugs.com/pro/captopril.html",
+        resolvedUrl: "https://www.drugs.com/pro/captopril.html",
+        domain: "drugs.com",
+        isSpecificInteractionPage: false,
+        verifiedFromGrounding: true,
+      },
+      {
+        title: "Captopril and Hydrochlorothiazide Tablet: Package Insert",
+        url: "https://www.drugs.com/pro/captopril-and-hydrochlorothiazide.html",
+        resolvedUrl:
+          "https://www.drugs.com/pro/captopril-and-hydrochlorothiazide.html",
+        domain: "drugs.com",
+        isSpecificInteractionPage: false,
+        verifiedFromGrounding: true,
+      },
+    ]);
+
+    expect(focused).toHaveLength(1);
+    expect(focused[0].title).toBe("Captopril and Spironolactone Interactions");
+  });
+
+  it("menampilkan pratinjau pemecahan zat aktif kombinasi untuk input manual seperti cotrimoksazol di panel kiri", () => {
+    const html = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialItems={[
+          {
+            key: "manual:cotrimoksazol",
+            kind: "manual",
+            name: "cotrimoksazol",
+            label: "cotrimoksazol",
+          },
+        ]}
+      />,
+    );
+
+    expect(html).toContain("cotrimoksazol");
+    expect(html).toContain("Kombinasi");
+    expect(html).toContain("Sulfamethoxazole");
+    expect(html).toContain("Trimethoprim");
   });
 
   it("membuang URL tidak aman / kosong agar tidak pernah merender tautan palsu", () => {

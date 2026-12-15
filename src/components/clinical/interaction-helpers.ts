@@ -304,6 +304,32 @@ export function sortReferenceLinksForDisplay(
   return deduped;
 }
 
+/**
+ * Menyaring daftar tautan agar kartu tetap fokus pada referensi interaksi inti:
+ * - Bila tersedia halaman interaksi spesifik Drugs.com (`isSpecificInteractionPage: true`),
+ *   buang seluruh monografi umum / package insert Drugs.com lain (maks. 2 tautan).
+ * - Untuk sumber sekunder (US FDA / PubMed), tampilkan maksimal 3 tautan paling relevan.
+ */
+export function selectFocusedDisplayReferenceLinks(
+  links: readonly InteractionReferenceLink[] | null | undefined,
+): DisplayReferenceLink[] {
+  const sorted = sortReferenceLinksForDisplay(links);
+  if (sorted.length === 0) return [];
+
+  const hasSpecificDrugsCom = sorted.some(
+    (link) => link.isDrugsCom && link.isSpecificInteractionPage,
+  );
+
+  if (hasSpecificDrugsCom) {
+    const focused = sorted.filter(
+      (link) => !link.isDrugsCom || link.isSpecificInteractionPage,
+    );
+    return focused.slice(0, 2);
+  }
+
+  return sorted.slice(0, 3);
+}
+
 export interface SeverityDisplayMeta {
   badgeLabel: string;
   headingLabel: string;

@@ -217,7 +217,7 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
       }
     });
 
-    it("menempatkan drugs.com/drug-interactions/... (isSpecificInteractionPage: true) di indeks 0, membuang indeks generik dan domain non-drugs.com", () => {
+    it("menempatkan drugs.com/drug-interactions/... (isSpecificInteractionPage: true) di indeks 0 dan membuang monografi umum/package insert, indeks generik, serta domain non-drugs.com", () => {
       const pair = buildCanonicalInteractionPair("Paracetamol", "Warfarin")!;
       const rawResults: TavilySearchResultItem[] = [
         {
@@ -249,18 +249,12 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
       ];
 
       const ranked = filterAndRankTavilyDrugsComEvidence(rawResults, pair);
-      expect(ranked).toHaveLength(2);
+      expect(ranked).toHaveLength(1);
       expect(ranked[0]).toMatchObject({
         sourceKind: "drugs_com",
         domain: "drugs.com",
         isSpecificInteractionPage: true,
         url: "https://www.drugs.com/drug-interactions/acetaminophen-with-warfarin-11-0-2311-0.html",
-      });
-      expect(ranked[1]).toMatchObject({
-        sourceKind: "drugs_com",
-        domain: "drugs.com",
-        isSpecificInteractionPage: false,
-        url: "https://www.drugs.com/monograph/warfarin.html",
       });
     });
   });
@@ -406,8 +400,8 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
       expect(result.verificationStatus).toBe("verified");
       expect(result.sourceTier).toBe("drugs_com");
       expect(result.primarySource).toBe("Drugs.com");
-      expect(result.referenceLinks).toHaveLength(2);
-      // Halaman spesifik drugs.com/drug-interactions/... wajib di indeks 0
+      // Hanya halaman interaksi spesifik Drugs.com yang disimpan (monografi umum dibuang)
+      expect(result.referenceLinks).toHaveLength(1);
       expect(result.referenceLinks[0]).toMatchObject({
         domain: "drugs.com",
         isSpecificInteractionPage: true,
@@ -574,7 +568,7 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
         expect(depsEmpty.synthesizeInteractionJson).not.toHaveBeenCalled();
         expect(depsEmpty.upsertCachedInteraction).not.toHaveBeenCalled();
 
-        // Skenario B: Bukti ada tetapi sintesis Gemini error (503)
+        // Skenario B: Bukti ada di Pass 1 tetapi sintesis Gemini Pass 1 & Pass 2 gagal -> tidak di-cache
         const depsGeminiFail = makeBaseDeps({
           searchTavilyDrugsCom: vi.fn(async () => ({
             status: "ok" as const,
@@ -587,6 +581,8 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
               },
             ],
           })),
+          fetchOpenFdaEvidence: vi.fn(async () => []),
+          fetchPubMedEvidence: vi.fn(async () => []),
           synthesizeInteractionJson: vi.fn(async () => {
             const err = new Error("Service Unavailable");
             (err as Error & { statusCode?: number }).statusCode = 503;
@@ -603,9 +599,97 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
         expect(resGeminiFail.verificationStatus).toBe("unverified");
         expect(resGeminiFail.referenceLinks).toEqual([]);
         expect(depsGeminiFail.upsertCachedInteraction).not.toHaveBeenCalled();
+        // Otomatis mencoba Pass 2 saat Pass 1 gagal sintesis tanpa perlu klik verifikasi ulang
+        expect(depsGeminiFail.fetchOpenFdaEvidence).toHaveBeenCalledTimes(1);
+        expect(depsGeminiFail.fetchPubMedEvidence).toHaveBeenCalledTimes(1);
       } finally {
         warnSpy.mockRestore();
       }
+    });
+
+    it("otomatis lanjut ke Pass 2 dalam 1 request yang sama (tanpa klik verifikasi ulang) bila Pass 1 menghasilkan severity 'unknown' atau gagal sintesis", async () => {
+      const pair = buildCanonicalInteractionPair("Captopril", "Trimethoprim")!;
+
+      const deps = makeBaseDeps({
+        searchTavilyDrugsCom: vi.fn(async () => ({
+          status: "ok" as const,
+          results: [
+            {
+              title: "Captopril Monograph - Drugs.com",
+              url: "https://www.drugs.com/monograph/captopril.html",
+              content:
+                "Captopril general monograph mentioning trimethoprim interaction briefly.",
+            },
+          ],
+        })),
+        fetchOpenFdaEvidence: vi.fn(async () => [
+          {
+            sourceKind: "openfda" as const,
+            title: "US FDA / DailyMed — SULFAMETHOXAZOLE AND TRIMETHOPRIM",
+            url: buildDailyMedUrl("079c828c-148f-45b9-966e-d8906043b2a2"),
+            domain: "dailymed.nlm.nih.gov",
+            isSpecificInteractionPage: false,
+            excerpt:
+              "Hyperkalemia reported with concomitant ACE inhibitors such as captopril.",
+            mentionsPartnerDirectly: true,
+          },
+        ]),
+        fetchPubMedEvidence: vi.fn(async () => [
+          {
+            sourceKind: "pubmed" as const,
+            title: "Trimethoprim and ACE inhibitor hyperkalemia study (2024)",
+            url: buildPubMedUrl("1981707"),
+            domain: "ncbi.nlm.nih.gov",
+            isSpecificInteractionPage: false,
+            excerpt: "Severe hyperkalemia with captopril and trimethoprim.",
+          },
+          {
+            sourceKind: "pubmed" as const,
+            title: "Second study (2023)",
+            url: buildPubMedUrl("1981708"),
+            domain: "ncbi.nlm.nih.gov",
+            isSpecificInteractionPage: false,
+            excerpt: "Second abstract.",
+          },
+          {
+            sourceKind: "pubmed" as const,
+            title: "Third study (2022)",
+            url: buildPubMedUrl("1981709"),
+            domain: "ncbi.nlm.nih.gov",
+            isSpecificInteractionPage: false,
+            excerpt: "Third abstract.",
+          },
+          {
+            sourceKind: "pubmed" as const,
+            title: "Fourth study (2021)",
+            url: buildPubMedUrl("1981710"),
+            domain: "ncbi.nlm.nih.gov",
+            isSpecificInteractionPage: false,
+            excerpt: "Fourth abstract.",
+          },
+        ]),
+        synthesizeInteractionJson: vi.fn(async ({ pass }) => {
+          if (pass === 1) {
+            return makeValidJsonText({ severity: "unknown" });
+          }
+          return makeValidJsonText({ severity: "major" });
+        }),
+      });
+
+      const result = await resolveInteractionPairWithGrounding(
+        pair,
+        "AIzaSyValidByokKey_123",
+        deps,
+      );
+
+      expect(deps.fetchOpenFdaEvidence).toHaveBeenCalledTimes(1);
+      expect(deps.fetchPubMedEvidence).toHaveBeenCalledTimes(1);
+      expect(result.verificationStatus).toBe("verified");
+      expect(result.severity).toBe("major");
+      expect(result.sourceTier).toBe("secondary_clinical");
+      expect(result.primarySource).toBe("US FDA & PubMed");
+      // Referensi Pass 2 tetap ringkas (maks. 3 tautan, bukan 5+)
+      expect(result.referenceLinks.length).toBeLessThanOrEqual(3);
     });
   });
 
