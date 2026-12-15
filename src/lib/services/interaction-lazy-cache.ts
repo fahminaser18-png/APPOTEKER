@@ -10,10 +10,18 @@ import { normalizeWhitespace } from "@/lib/drugs/normalize";
 
 export const INTERACTION_CACHE_TTL_DAYS = 180;
 export const MAX_GROUNDING_CONCURRENCY = 2;
+export const TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
-const GROUNDING_ATTEMPT_TIMEOUT_MS = 22_000;
-const REDIRECT_RESOLVE_TIMEOUT_MS = 2_500;
-const MAX_REDIRECT_HOPS = 3;
+const TAVILY_TIMEOUT_MS = 8_000;
+const OPENFDA_TIMEOUT_MS = 8_000;
+const PUBMED_TIMEOUT_MS = 8_000;
+const SYNTHESIS_ATTEMPT_TIMEOUT_MS = 22_000;
+const MAX_TAVILY_EVIDENCE_ITEMS = 4;
+const MAX_TAVILY_SNIPPET_CHARS = 1_800;
+const MAX_OPENFDA_EXCERPT_CHARS = 2_400;
+const MAX_PUBMED_ARTICLES = 5;
+const MAX_PUBMED_ABSTRACT_CHARS = 1_200;
 
 export const INTERACTION_SEVERITIES = [
   "major",
@@ -36,9 +44,33 @@ export interface InteractionReferenceLink {
   verifiedFromGrounding: true;
 }
 
-export interface RawGroundingChunk {
-  uri: string;
-  title?: string | null;
+export interface TavilySearchResultItem {
+  title: string;
+  url: string;
+  content: string;
+  score?: number;
+}
+
+export interface TavilyPass1Outcome {
+  status: "ok" | "skipped" | "empty" | "failed";
+  results: TavilySearchResultItem[];
+}
+
+export interface ClinicalEvidenceItem {
+  sourceKind: "drugs_com" | "openfda" | "pubmed";
+  title: string;
+  url: string;
+  domain: string;
+  isSpecificInteractionPage: boolean;
+  excerpt: string;
+}
+
+export interface InteractionSynthesisInput {
+  pass: 1 | 2;
+  pair: CanonicalInteractionPair;
+  apiKey: string;
+  system: string;
+  prompt: string;
 }
 
 export interface CachedDrugInteractionRow {
@@ -98,24 +130,19 @@ export interface GroundedInteractionResult {
   unverifiedReason?: string;
 }
 
-export interface GroundingExecutionInput {
-  pass: 1 | 2;
-  pair: CanonicalInteractionPair;
-  apiKey: string;
-  system: string;
-  prompt: string;
-}
-
-export interface GroundingExecutionOutput {
-  text: string;
-  groundingChunks: RawGroundingChunk[];
-}
-
 export interface InteractionLazyCacheDeps {
-  executeGroundedSearch: (
-    input: GroundingExecutionInput,
-  ) => Promise<GroundingExecutionOutput>;
-  resolveRedirectUrl: (uri: string) => Promise<string | undefined>;
+  searchTavilyDrugsCom: (
+    pair: CanonicalInteractionPair,
+  ) => Promise<TavilyPass1Outcome>;
+  fetchOpenFdaEvidence: (
+    pair: CanonicalInteractionPair,
+  ) => Promise<ClinicalEvidenceItem[]>;
+  fetchPubMedEvidence: (
+    pair: CanonicalInteractionPair,
+  ) => Promise<ClinicalEvidenceItem[]>;
+  synthesizeInteractionJson: (
+    input: InteractionSynthesisInput,
+  ) => Promise<string>;
   upsertCachedInteraction: (
     payload: UpsertDrugInteractionPayload,
   ) => Promise<CachedDrugInteractionRow>;
@@ -267,239 +294,17 @@ function parseSafeHttpUrl(raw: string): URL | null {
   }
 }
 
-function isGroundingRedirectHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  return (
-    host === "vertexaisearch.cloud.google.com" ||
-    host.endsWith(".vertexaisearch.cloud.google.com")
-  );
-}
-
-/**
- * Me-resolve URL redirect `vertexaisearch.cloud.google.com/...` secara aman
- * memakai `HEAD`/`GET` dengan `redirect: "manual"` dan timeout ketat (default 2,5 detik).
- * Tidak pernah melempar error jika timeout/diblokir (mengembalikan `undefined`).
- */
-export async function resolveGroundingRedirectUrl(
-  rawUri: string,
-  options?: {
-    fetchImpl?: typeof fetch;
-    timeoutMs?: number;
-  },
-): Promise<string | undefined> {
-  const initialUrl = parseSafeHttpUrl(rawUri);
-  if (!initialUrl) return undefined;
-
-  if (!isGroundingRedirectHost(initialUrl.hostname)) {
-    return initialUrl.toString();
-  }
-
-  const fetchImpl = options?.fetchImpl ?? fetch;
-  const timeoutMs = options?.timeoutMs ?? REDIRECT_RESOLVE_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
-
-  let currentUrl = initialUrl.toString();
-
-  for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 50) {
-      return undefined;
-    }
-
-    let nextLocation: string | null = null;
-
-    // 1. Coba HEAD manual redirect terlebih dahulu
-    try {
-      const headRes = await fetchImpl(currentUrl, {
-        method: "HEAD",
-        redirect: "manual",
-        signal: AbortSignal.timeout(remainingMs),
-      });
-
-      if (headRes.status >= 300 && headRes.status < 400) {
-        nextLocation = headRes.headers.get("location");
-      } else if (
-        headRes.status === 405 ||
-        headRes.status === 403 ||
-        headRes.status === 400 ||
-        headRes.status === 501
-      ) {
-        // 2. Fallback GET manual redirect tanpa mengunduh isi body
-        const getRemaining = deadline - Date.now();
-        if (getRemaining > 50) {
-          const getRes = await fetchImpl(currentUrl, {
-            method: "GET",
-            redirect: "manual",
-            signal: AbortSignal.timeout(getRemaining),
-          });
-          if (getRes.status >= 300 && getRes.status < 400) {
-            nextLocation = getRes.headers.get("location");
-          }
-          try {
-            await getRes.body?.cancel();
-          } catch {
-            // Abaikan error penutupan stream
-          }
-        }
-      }
-    } catch {
-      return undefined;
-    }
-
-    if (!nextLocation) {
-      return undefined;
-    }
-
-    try {
-      const resolvedNext = new URL(nextLocation, currentUrl);
-      if (
-        resolvedNext.protocol !== "http:" &&
-        resolvedNext.protocol !== "https:"
-      ) {
-        return undefined;
-      }
-      currentUrl = resolvedNext.toString();
-      if (!isGroundingRedirectHost(resolvedNext.hostname)) {
-        return currentUrl;
-      }
-    } catch {
-      return undefined;
-    }
-  }
-
-  const finalParsed = parseSafeHttpUrl(currentUrl);
-  if (finalParsed && !isGroundingRedirectHost(finalParsed.hostname)) {
-    return finalParsed.toString();
-  }
-  return undefined;
-}
-
-interface ClinicalDomainRule {
-  canonicalDomain: string;
-  primarySourceLabel: string;
-  priority: number;
-  matchesHost: (host: string) => boolean;
-}
-
-const CLINICAL_DOMAIN_RULES: readonly ClinicalDomainRule[] = [
-  {
-    canonicalDomain: "drugs.com",
-    primarySourceLabel: "Drugs.com",
-    priority: 1,
-    matchesHost: (h) => h === "drugs.com" || h.endsWith(".drugs.com"),
-  },
-  {
-    canonicalDomain: "fda.gov",
-    primarySourceLabel: "US FDA",
-    priority: 2,
-    matchesHost: (h) => h === "fda.gov" || h.endsWith(".fda.gov"),
-  },
-  {
-    canonicalDomain: "dailymed.nlm.nih.gov",
-    primarySourceLabel: "US FDA",
-    priority: 2,
-    matchesHost: (h) => h === "dailymed.nlm.nih.gov",
-  },
-  {
-    canonicalDomain: "bnf.nice.org.uk",
-    primarySourceLabel: "BNF/NHS",
-    priority: 3,
-    matchesHost: (h) =>
-      h === "bnf.nice.org.uk" || h.endsWith(".bnf.nice.org.uk"),
-  },
-  {
-    canonicalDomain: "nice.org.uk",
-    primarySourceLabel: "BNF/NHS",
-    priority: 3,
-    matchesHost: (h) => h === "nice.org.uk" || h.endsWith(".nice.org.uk"),
-  },
-  {
-    canonicalDomain: "nhs.uk",
-    primarySourceLabel: "BNF/NHS",
-    priority: 3,
-    matchesHost: (h) => h === "nhs.uk" || h.endsWith(".nhs.uk"),
-  },
-  {
-    canonicalDomain: "ncbi.nlm.nih.gov",
-    primarySourceLabel: "NCBI/PubMed",
-    priority: 4,
-    matchesHost: (h) =>
-      h === "ncbi.nlm.nih.gov" || h.endsWith(".ncbi.nlm.nih.gov"),
-  },
-  {
-    canonicalDomain: "medscape.com",
-    primarySourceLabel: "Medscape",
-    priority: 5,
-    matchesHost: (h) => h === "medscape.com" || h.endsWith(".medscape.com"),
-  },
-  {
-    canonicalDomain: "ema.europa.eu",
-    primarySourceLabel: "EMA",
-    priority: 6,
-    matchesHost: (h) => h === "ema.europa.eu" || h.endsWith(".ema.europa.eu"),
-  },
-  {
-    canonicalDomain: "medicines.org.uk",
-    primarySourceLabel: "EMC/UK",
-    priority: 6,
-    matchesHost: (h) =>
-      h === "medicines.org.uk" || h.endsWith(".medicines.org.uk"),
-  },
-  {
-    canonicalDomain: "who.int",
-    primarySourceLabel: "WHO",
-    priority: 6,
-    matchesHost: (h) => h === "who.int" || h.endsWith(".who.int"),
-  },
-];
-
 function stripCommonHostPrefixes(hostname: string): string {
   return hostname.toLowerCase().replace(/^(?:www|m|mobile)\./, "");
 }
 
-function matchClinicalDomainRule(hostname: string): ClinicalDomainRule | null {
-  const clean = stripCommonHostPrefixes(hostname);
-  for (const rule of CLINICAL_DOMAIN_RULES) {
-    if (rule.matchesHost(clean)) {
-      return rule;
-    }
-  }
-  return null;
-}
-
-/**
- * Saat URL redirect `vertexaisearch.cloud.google.com` gagal di-resolve (timeout/diblokir),
- * Gemini sering menyertakan nama domain asli pada `web.title` (mis. "drugs.com" atau "fda.gov").
- * Inferensi konservatif ini HANYA digunakan untuk chunk redirect Vertex yang gagal di-resolve.
- */
-function inferClinicalRuleFromVertexTitle(
-  title: string | null | undefined,
-): ClinicalDomainRule | null {
-  if (!title) return null;
-  const lower = title.trim().toLowerCase();
-  if (!lower) return null;
-
-  for (const rule of CLINICAL_DOMAIN_RULES) {
-    if (
-      lower === rule.canonicalDomain ||
-      lower.includes(rule.canonicalDomain) ||
-      (rule.canonicalDomain === "drugs.com" && /\bdrugs\.com\b/.test(lower)) ||
-      (rule.canonicalDomain === "bnf.nice.org.uk" &&
-        /\bbnf\b/.test(lower) &&
-        /\bnice\b/.test(lower)) ||
-      (rule.canonicalDomain === "ncbi.nlm.nih.gov" &&
-        /\bpubmed\b|\bncbi\b/.test(lower))
-    ) {
-      return rule;
-    }
-  }
-
-  return null;
+function isDrugsComHost(hostname: string): boolean {
+  const host = stripCommonHostPrefixes(hostname);
+  return host === "drugs.com" || host.endsWith(".drugs.com");
 }
 
 function isSpecificDrugsComInteractionUrl(url: URL): boolean {
-  const host = stripCommonHostPrefixes(url.hostname);
-  if (host !== "drugs.com" && !host.endsWith(".drugs.com")) {
+  if (!isDrugsComHost(url.hostname)) {
     return false;
   }
   return (
@@ -508,138 +313,759 @@ function isSpecificDrugsComInteractionUrl(url: URL): boolean {
   );
 }
 
-export function derivePrimarySourceLabel(
-  link: InteractionReferenceLink | undefined,
-): string {
-  if (!link) return "Referensi Klinis";
-  const rule = matchClinicalDomainRule(link.domain);
-  return rule?.primarySourceLabel ?? link.domain;
+function collectDrugMatchTerms(
+  usan: string,
+  display: string,
+  norm: string,
+  searchTerms: readonly string[],
+): string[] {
+  const set = new Set<string>();
+  for (const raw of [usan, display, norm, ...searchTerms]) {
+    const cleaned = normalizeWhitespace(raw).toLowerCase();
+    if (cleaned.length >= 3) {
+      set.add(cleaned);
+    }
+  }
+  return Array.from(set);
+}
+
+function textMentionsAnyTerm(haystackLower: string, terms: readonly string[]): boolean {
+  return terms.some((term) => haystackLower.includes(term));
+}
+
+function truncateExcerpt(text: string, maxChars: number): string {
+  const cleaned = normalizeWhitespace(text);
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+// ============================================================================
+// PASS 1 — Tavily Search (Drugs.com-First, Jaminan Ketat <= 1 Kredit / Pasangan)
+// ============================================================================
+
+export function resolveTavilyApiKey(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const key = env.TAVILY_API_KEY?.trim();
+  return key && key.length > 0 ? key : null;
+}
+
+export function buildTavilyDrugsComQuery(pair: CanonicalInteractionPair): string {
+  return `"${pair.drugAUsan}" "${pair.drugBUsan}" drug interactions`;
 }
 
 /**
- * Memproses `groundingChunks` dari Gemini Search Grounding:
- * - Me-resolve redirect vertexaisearch secara aman (timeout 2,5 detik)
- * - Mengurutkan prioritas ketat:
- *   1. `drugs.com/drug-interactions/...` (`isSpecificInteractionPage: true`) — indeks 0
- *   2. Halaman `drugs.com/...` lainnya
- *   3. `fda.gov` / `dailymed`, `bnf.nice.org.uk` / `nhs.uk`, `ncbi.nlm.nih.gov`, `medscape.com`, dll.
- *   4. Membuang tautan non-medis/forum/blog acak.
+ * Memanggil Tavily Search API TEPAT SATU KALI untuk Pass 1 Drugs.com-First.
+ * - Terkunci `search_depth: "basic"` (1 kredit) dan `include_domains: ["drugs.com"]`.
+ * - Tanpa retry untuk menjamin maksimal 1 kredit per pasangan cache miss.
+ * - Failover sunyi (`status: "skipped" | "failed" | "empty"`) agar langsung turun ke Pass 2.
  */
-export async function rankAndFilterReferenceLinks(
-  chunks: readonly RawGroundingChunk[],
-  resolveRedirect: (uri: string) => Promise<string | undefined> = (uri) =>
-    resolveGroundingRedirectUrl(uri),
-): Promise<InteractionReferenceLink[]> {
-  const validChunks = chunks.filter((chunk) => {
-    if (!chunk || typeof chunk.uri !== "string") return false;
-    return parseSafeHttpUrl(chunk.uri) !== null;
-  });
+export async function searchTavilyDrugsCom(
+  pair: CanonicalInteractionPair,
+  options?: {
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<TavilyPass1Outcome> {
+  const apiKey = resolveTavilyApiKey(options?.env);
+  if (!apiKey) {
+    return { status: "skipped", results: [] };
+  }
 
-  if (validChunks.length === 0) return [];
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? TAVILY_TIMEOUT_MS;
 
-  const resolvedList = await Promise.all(
-    validChunks.map(async (chunk) => {
-      const originalUrl = parseSafeHttpUrl(chunk.uri)!;
-      const isVertexRedirect = isGroundingRedirectHost(originalUrl.hostname);
-
-      let resolvedUrl: string | undefined;
-      if (isVertexRedirect) {
-        try {
-          const candidate = await resolveRedirect(chunk.uri);
-          const parsedCandidate = candidate ? parseSafeHttpUrl(candidate) : null;
-          if (
-            parsedCandidate &&
-            !isGroundingRedirectHost(parsedCandidate.hostname)
-          ) {
-            resolvedUrl = parsedCandidate.toString();
-          }
-        } catch {
-          resolvedUrl = undefined;
-        }
-      } else {
-        resolvedUrl = originalUrl.toString();
-      }
-
-      const effectiveUrl = resolvedUrl
-        ? parseSafeHttpUrl(resolvedUrl)
-        : isVertexRedirect
-          ? null
-          : originalUrl;
-
-      let rule: ClinicalDomainRule | null = null;
-      let isSpecific = false;
-
-      if (effectiveUrl) {
-        rule = matchClinicalDomainRule(effectiveUrl.hostname);
-        isSpecific = isSpecificDrugsComInteractionUrl(effectiveUrl);
-      } else if (isVertexRedirect) {
-        rule = inferClinicalRuleFromVertexTitle(chunk.title);
-      }
-
-      // Buang seluruh domain non-medis / forum / blog acak
-      if (!rule) {
-        return null;
-      }
-
-      const priority =
-        rule.canonicalDomain === "drugs.com" && isSpecific ? 0 : rule.priority;
-
-      const cleanTitle =
-        typeof chunk.title === "string" && normalizeWhitespace(chunk.title)
-          ? normalizeWhitespace(chunk.title)
-          : rule.primarySourceLabel;
-
-      const link: InteractionReferenceLink = {
-        title: cleanTitle,
-        url: resolvedUrl ?? originalUrl.toString(),
-        ...(resolvedUrl ? { resolvedUrl } : {}),
-        domain: rule.canonicalDomain,
-        isSpecificInteractionPage: isSpecific,
-        verifiedFromGrounding: true,
-      };
-
-      return { link, priority };
-    }),
-  );
-
-  const ranked = resolvedList
-    .filter(
-      (
-        item,
-      ): item is { link: InteractionReferenceLink; priority: number } =>
-        item !== null,
-    )
-    .sort((a, b) => {
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      if (
-        a.link.isSpecificInteractionPage !== b.link.isSpecificInteractionPage
-      ) {
-        return a.link.isSpecificInteractionPage ? -1 : 1;
-      }
-      return a.link.url.localeCompare(b.link.url);
+  try {
+    const response = await fetchImpl(TAVILY_SEARCH_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        query: buildTavilyDrugsComQuery(pair),
+        search_depth: "basic",
+        include_domains: ["drugs.com"],
+        include_answer: false,
+        max_results: 5,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
-  // Deduplikasi berdasarkan URL kanonik (mempertahankan entri prioritas tertinggi)
+    if (!response.ok) {
+      console.warn(
+        `[interaction-lazy-cache] Pass 1 Tavily gagal (HTTP ${response.status}) untuk ${pair.pairKey}; lanjut ke Pass 2 fallback.`,
+      );
+      return { status: "failed", results: [] };
+    }
+
+    const payload = (await response.json()) as {
+      results?: Array<{
+        title?: unknown;
+        url?: unknown;
+        content?: unknown;
+        score?: unknown;
+      }>;
+    };
+
+    const rawResults = Array.isArray(payload.results) ? payload.results : [];
+    const results: TavilySearchResultItem[] = [];
+
+    for (const item of rawResults) {
+      if (!item || typeof item !== "object") continue;
+      if (typeof item.url !== "string" || !item.url.trim()) continue;
+      const content =
+        typeof item.content === "string" ? normalizeWhitespace(item.content) : "";
+      const title =
+        typeof item.title === "string" && normalizeWhitespace(item.title)
+          ? normalizeWhitespace(item.title)
+          : "Drugs.com";
+      results.push({
+        title,
+        url: item.url.trim(),
+        content,
+        score: typeof item.score === "number" ? item.score : undefined,
+      });
+    }
+
+    if (results.length === 0) {
+      return { status: "empty", results: [] };
+    }
+
+    return { status: "ok", results };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[interaction-lazy-cache] Pass 1 Tavily tidak dapat dihubungi untuk ${pair.pairKey}: ${message}; lanjut ke Pass 2 fallback.`,
+    );
+    return { status: "failed", results: [] };
+  }
+}
+
+const INTERACTION_CONTEXT_REGEX =
+  /\b(?:interact\w*|contraindicat\w*|concomitant\w*|coadministrat\w*|concurrent\w*|major|moderate|minor|no interactions?|avoid|monitor\w*)\b/i;
+
+/**
+ * Menyaring dan mengurutkan hasil Tavily khusus domain `drugs.com`:
+ * - Membuang URL non-`drugs.com`, halaman indeks generik (`-index.html`), serta halaman tanpa konteks interaksi relevan.
+ * - Menempatkan halaman spesifik `drugs.com/drug-interactions/...` (`isSpecificInteractionPage: true`) di indeks 0.
+ */
+export function filterAndRankTavilyDrugsComEvidence(
+  results: readonly TavilySearchResultItem[],
+  pair: CanonicalInteractionPair,
+): ClinicalEvidenceItem[] {
+  const termsA = collectDrugMatchTerms(
+    pair.drugAUsan,
+    pair.drugADisplay,
+    pair.drugANorm,
+    pair.drugASearchTerms,
+  );
+  const termsB = collectDrugMatchTerms(
+    pair.drugBUsan,
+    pair.drugBDisplay,
+    pair.drugBNorm,
+    pair.drugBSearchTerms,
+  );
+
+  const scored: Array<{ item: ClinicalEvidenceItem; priority: number; score: number }> = [];
+
+  for (const raw of results) {
+    const parsedUrl = parseSafeHttpUrl(raw.url);
+    if (!parsedUrl || !isDrugsComHost(parsedUrl.hostname)) {
+      continue;
+    }
+
+    if (/-index\.html?$/i.test(parsedUrl.pathname)) {
+      continue;
+    }
+
+    const excerpt = truncateExcerpt(raw.content, MAX_TAVILY_SNIPPET_CHARS);
+    if (!excerpt) {
+      continue;
+    }
+
+    const isSpecific = isSpecificDrugsComInteractionUrl(parsedUrl);
+    const haystackLower = `${parsedUrl.pathname} ${raw.title} ${excerpt}`.toLowerCase();
+    const mentionsA = textMentionsAnyTerm(haystackLower, termsA);
+    const mentionsB = textMentionsAnyTerm(haystackLower, termsB);
+    const hasInteractionContext = INTERACTION_CONTEXT_REGEX.test(haystackLower);
+
+    // Terima halaman spesifik interaksi bila menyebut minimal 1 obat pasangan (atau keduanya),
+    // atau halaman drugs.com lain yang menyebut konteks interaksi + relevan terhadap pasangan obat.
+    const isRelevant = isSpecific
+      ? mentionsA || mentionsB
+      : hasInteractionContext && mentionsA && mentionsB;
+
+    if (!isRelevant) {
+      continue;
+    }
+
+    const priority = isSpecific
+      ? mentionsA && mentionsB
+        ? 0
+        : 1
+      : 2;
+
+    scored.push({
+      item: {
+        sourceKind: "drugs_com",
+        title: raw.title || "Drugs.com Drug Interactions",
+        url: parsedUrl.toString(),
+        domain: "drugs.com",
+        isSpecificInteractionPage: isSpecific,
+        excerpt,
+      },
+      priority,
+      score: typeof raw.score === "number" ? raw.score : 0,
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    if (b.score !== a.score) return b.score - a.score;
+    return a.item.url.localeCompare(b.item.url);
+  });
+
   const seenUrls = new Set<string>();
-  const deduped: InteractionReferenceLink[] = [];
-  for (const item of ranked) {
-    const key = (item.link.resolvedUrl ?? item.link.url)
-      .replace(/\/+$/, "")
-      .toLowerCase();
+  const deduped: ClinicalEvidenceItem[] = [];
+  for (const entry of scored) {
+    const key = entry.item.url.replace(/\/+$/, "").toLowerCase();
     if (seenUrls.has(key)) continue;
     seenUrls.add(key);
-    deduped.push(item.link);
+    deduped.push(entry.item);
+    if (deduped.length >= MAX_TAVILY_EVIDENCE_ITEMS) break;
   }
 
   return deduped;
 }
 
+// ============================================================================
+// PASS 2 — Fallback Gratis & Resmi: openFDA Rx Label + NCBI PubMed E-utilities
+// ============================================================================
+
+interface OpenFdaLabelRow {
+  set_id?: string;
+  openfda?: {
+    generic_name?: string[];
+    brand_name?: string[];
+    product_type?: string[];
+  };
+  drug_interactions?: string[];
+  contraindications?: string[];
+  boxed_warning?: string[];
+  warnings_and_cautions?: string[];
+  precautions?: string[];
+}
+
+function escapeOpenFdaPhrase(value: string): string {
+  return value.replace(/["\\]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function buildDailyMedUrl(setId: string): string {
+  return `https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=${encodeURIComponent(setId.trim())}`;
+}
+
+export function extractRelevantOpenFdaExcerpt(
+  sections: readonly string[],
+  partnerTerms: readonly string[],
+  maxChars: number = MAX_OPENFDA_EXCERPT_CHARS,
+): { excerpt: string; mentionsPartnerDirectly: boolean } {
+  const combined = sections
+    .map((s) => normalizeWhitespace(s))
+    .filter((s) => s.length > 0)
+    .join("\n\n");
+
+  if (!combined) {
+    return { excerpt: "", mentionsPartnerDirectly: false };
+  }
+
+  const sentences = combined
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  const matchedIndices = new Set<number>();
+  for (let i = 0; i < sentences.length; i++) {
+    const lower = sentences[i].toLowerCase();
+    if (textMentionsAnyTerm(lower, partnerTerms)) {
+      if (i > 0) matchedIndices.add(i - 1);
+      matchedIndices.add(i);
+      if (i + 1 < sentences.length) matchedIndices.add(i + 1);
+    }
+  }
+
+  if (matchedIndices.size > 0) {
+    const ordered = Array.from(matchedIndices)
+      .sort((a, b) => a - b)
+      .map((idx) => sentences[idx]);
+    return {
+      excerpt: truncateExcerpt(ordered.join(" "), maxChars),
+      mentionsPartnerDirectly: true,
+    };
+  }
+
+  return {
+    excerpt: truncateExcerpt(combined, Math.min(maxChars, 1_800)),
+    mentionsPartnerDirectly: false,
+  };
+}
+
+async function queryOpenFdaSingleDrugInteraction(
+  drugUsan: string,
+  partnerTerms: readonly string[],
+  options?: {
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<ClinicalEvidenceItem | null> {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? OPENFDA_TIMEOUT_MS;
+  const apiKey = options?.env?.OPENFDA_API_KEY?.trim() ?? process.env.OPENFDA_API_KEY?.trim();
+
+  const safeDrug = escapeOpenFdaPhrase(drugUsan);
+  if (!safeDrug) return null;
+
+  const primaryPartner = escapeOpenFdaPhrase(partnerTerms[0] ?? "");
+  const queries: string[] = [];
+
+  if (primaryPartner) {
+    queries.push(
+      `(openfda.generic_name:"${safeDrug}" OR openfda.substance_name:"${safeDrug}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG" AND drug_interactions:"${primaryPartner}"`,
+    );
+  }
+  queries.push(
+    `(openfda.generic_name:"${safeDrug}" OR openfda.substance_name:"${safeDrug}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG" AND _exists_:drug_interactions`,
+  );
+  queries.push(
+    `(openfda.generic_name:"${safeDrug}" OR openfda.substance_name:"${safeDrug}") AND _exists_:drug_interactions`,
+  );
+
+  for (const searchClause of queries) {
+    const params = new URLSearchParams({
+      search: searchClause,
+      limit: "3",
+      ...(apiKey ? { api_key: apiKey } : {}),
+    });
+
+    try {
+      const response = await fetchImpl(
+        `https://api.fda.gov/drug/label.json?${params.toString()}`,
+        { signal: AbortSignal.timeout(timeoutMs) },
+      );
+
+      if (!response.ok) {
+        continue;
+      }
+
+      const json = (await response.json()) as { results?: OpenFdaLabelRow[] };
+      const rows = Array.isArray(json.results) ? json.results : [];
+      if (rows.length === 0) continue;
+
+      // Pilih label dengan set_id valid dan bagian drug_interactions paling informatif
+      const best = rows
+        .filter(
+          (row) =>
+            typeof row.set_id === "string" &&
+            row.set_id.trim().length > 0 &&
+            Array.isArray(row.drug_interactions) &&
+            row.drug_interactions.length > 0,
+        )
+        .sort((a, b) => {
+          const aRx = a.openfda?.product_type?.some((t) =>
+            /PRESCRIPTION/i.test(t),
+          )
+            ? 1
+            : 0;
+          const bRx = b.openfda?.product_type?.some((t) =>
+            /PRESCRIPTION/i.test(t),
+          )
+            ? 1
+            : 0;
+          if (bRx !== aRx) return bRx - aRx;
+          return (
+            (b.drug_interactions?.join(" ").length ?? 0) -
+            (a.drug_interactions?.join(" ").length ?? 0)
+          );
+        })[0];
+
+      if (!best || !best.set_id) continue;
+
+      const primarySections = [
+        ...(best.drug_interactions ?? []),
+        ...(best.contraindications ?? []),
+        ...(best.boxed_warning ?? []),
+      ];
+
+      let { excerpt, mentionsPartnerDirectly } = extractRelevantOpenFdaExcerpt(
+        primarySections,
+        partnerTerms,
+        MAX_OPENFDA_EXCERPT_CHARS,
+      );
+
+      // Bila nama obat pasangan belum muncul di drug_interactions, cek apakah disebut langsung pada warnings/precautions
+      if (!mentionsPartnerDirectly) {
+        const extraSections = [
+          ...(best.warnings_and_cautions ?? []),
+          ...(best.precautions ?? []),
+        ];
+        if (extraSections.length > 0) {
+          const extraCheck = extractRelevantOpenFdaExcerpt(
+            extraSections,
+            partnerTerms,
+            1_200,
+          );
+          if (extraCheck.mentionsPartnerDirectly && extraCheck.excerpt) {
+            excerpt = truncateExcerpt(
+              `${extraCheck.excerpt}\n\n${excerpt}`,
+              MAX_OPENFDA_EXCERPT_CHARS,
+            );
+            mentionsPartnerDirectly = true;
+          }
+        }
+      }
+
+      if (!excerpt) continue;
+
+      const genericTitle =
+        best.openfda?.generic_name?.[0]?.trim() || drugUsan;
+
+      return {
+        sourceKind: "openfda",
+        title: `US FDA / DailyMed — ${genericTitle} (Drug Interactions)`,
+        url: buildDailyMedUrl(best.set_id),
+        domain: "dailymed.nlm.nih.gov",
+        isSpecificInteractionPage: false,
+        excerpt,
+      };
+    } catch {
+      // Coba query fallback berikutnya atau kembalikan null secara aman
+    }
+  }
+
+  return null;
+}
+
+export async function fetchOpenFdaInteractionEvidence(
+  pair: CanonicalInteractionPair,
+  options?: {
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<ClinicalEvidenceItem[]> {
+  const termsA = collectDrugMatchTerms(
+    pair.drugAUsan,
+    pair.drugADisplay,
+    pair.drugANorm,
+    pair.drugASearchTerms,
+  );
+  const termsB = collectDrugMatchTerms(
+    pair.drugBUsan,
+    pair.drugBDisplay,
+    pair.drugBNorm,
+    pair.drugBSearchTerms,
+  );
+
+  const [resA, resB] = await Promise.allSettled([
+    queryOpenFdaSingleDrugInteraction(pair.drugAUsan, termsB, options),
+    queryOpenFdaSingleDrugInteraction(pair.drugBUsan, termsA, options),
+  ]);
+
+  const items: ClinicalEvidenceItem[] = [];
+  if (resA.status === "fulfilled" && resA.value) {
+    items.push(resA.value);
+  }
+  if (resB.status === "fulfilled" && resB.value) {
+    items.push(resB.value);
+  }
+
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = item.url.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
+}
+
+function stripXmlTags(raw: string): string {
+  return normalizeWhitespace(decodeXmlEntities(raw.replace(/<[^>]+>/g, " ")));
+}
+
+export function buildPubMedUrl(pmid: string): string {
+  return `https://pubmed.ncbi.nlm.nih.gov/${pmid.trim()}/`;
+}
+
+export function parsePubMedEfetchXml(xml: string): ClinicalEvidenceItem[] {
+  const articles: ClinicalEvidenceItem[] = [];
+  const articleBlocks = xml.match(/<PubmedArticle\b[\s\S]*?<\/PubmedArticle>/gi) ?? [];
+
+  for (const block of articleBlocks) {
+    const pmidMatch = block.match(/<PMID[^>]*>\s*(\d+)\s*<\/PMID>/i);
+    if (!pmidMatch) continue;
+    const pmid = pmidMatch[1];
+
+    const titleMatch = block.match(/<ArticleTitle[^>]*>([\s\S]*?)<\/ArticleTitle>/i);
+    const articleTitle = titleMatch ? stripXmlTags(titleMatch[1]) : `PubMed PMID ${pmid}`;
+
+    const yearMatch =
+      block.match(/<PubDate[^>]*>[\s\S]*?<Year>\s*(\d{4})\s*<\/Year>/i) ??
+      block.match(/<MedlineDate[^>]*>[\s\S]*?(\d{4})/i);
+    const year = yearMatch ? yearMatch[1] : null;
+
+    const journalMatch = block.match(
+      /<Journal[^>]*>[\s\S]*?<Title[^>]*>([\s\S]*?)<\/Title>/i,
+    );
+    const journal = journalMatch ? stripXmlTags(journalMatch[1]) : null;
+
+    const abstractMatches = Array.from(
+      block.matchAll(/<AbstractText(?:\s+[^>]*Label="([^"]+)")?[^>]*>([\s\S]*?)<\/AbstractText>/gi),
+    );
+    const abstractText = abstractMatches
+      .map((match) => {
+        const label = match[1] ? `${match[1]}: ` : "";
+        return `${label}${stripXmlTags(match[2])}`;
+      })
+      .filter((part) => part.trim().length > 0)
+      .join(" ");
+
+    const metaParts = [journal, year].filter(Boolean).join(", ");
+    const fullTitle = metaParts ? `${articleTitle} (${metaParts})` : articleTitle;
+    const excerpt = truncateExcerpt(
+      abstractText || articleTitle,
+      MAX_PUBMED_ABSTRACT_CHARS,
+    );
+
+    articles.push({
+      sourceKind: "pubmed",
+      title: fullTitle,
+      url: buildPubMedUrl(pmid),
+      domain: "ncbi.nlm.nih.gov",
+      isSpecificInteractionPage: false,
+      excerpt,
+    });
+  }
+
+  return articles;
+}
+
+function buildPubMedTermClause(terms: readonly string[]): string {
+  const cleaned = Array.from(
+    new Set(
+      terms
+        .map((t) => t.replace(/["()]/g, " ").replace(/\s+/g, " ").trim())
+        .filter((t) => t.length >= 2),
+    ),
+  ).slice(0, 3);
+
+  if (cleaned.length === 1) {
+    return `"${cleaned[0]}"[Title/Abstract]`;
+  }
+  return `(${cleaned.map((t) => `"${t}"[Title/Abstract]`).join(" OR ")})`;
+}
+
+export async function fetchPubMedInteractionEvidence(
+  pair: CanonicalInteractionPair,
+  options?: {
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<ClinicalEvidenceItem[]> {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? PUBMED_TIMEOUT_MS;
+  const apiKey = options?.env?.NCBI_API_KEY?.trim() ?? process.env.NCBI_API_KEY?.trim();
+
+  const clauseA = buildPubMedTermClause([
+    pair.drugAUsan,
+    pair.drugADisplay,
+    ...pair.drugASearchTerms,
+  ]);
+  const clauseB = buildPubMedTermClause([
+    pair.drugBUsan,
+    pair.drugBDisplay,
+    ...pair.drugBSearchTerms,
+  ]);
+
+  const term = `${clauseA} AND ${clauseB} AND ("drug interactions"[MeSH Terms] OR interaction[Title/Abstract] OR interactions[Title/Abstract])`;
+
+  try {
+    const searchParams = new URLSearchParams({
+      db: "pubmed",
+      term,
+      retmax: String(MAX_PUBMED_ARTICLES),
+      retmode: "json",
+      sort: "relevance",
+      ...(apiKey ? { api_key: apiKey } : {}),
+    });
+
+    const esearchRes = await fetchImpl(
+      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?${searchParams.toString()}`,
+      { signal: AbortSignal.timeout(timeoutMs) },
+    );
+
+    if (!esearchRes.ok) {
+      return [];
+    }
+
+    const esearchJson = (await esearchRes.json()) as {
+      esearchresult?: { idlist?: unknown[] };
+    };
+    const pmids = (esearchJson.esearchresult?.idlist ?? [])
+      .filter((id): id is string => typeof id === "string" && /^\d+$/.test(id.trim()))
+      .map((id) => id.trim())
+      .slice(0, MAX_PUBMED_ARTICLES);
+
+    if (pmids.length === 0) {
+      return [];
+    }
+
+    // Ambil abstrak lengkap lewat efetch XML terlebih dahulu
+    try {
+      const efetchParams = new URLSearchParams({
+        db: "pubmed",
+        id: pmids.join(","),
+        retmode: "xml",
+        ...(apiKey ? { api_key: apiKey } : {}),
+      });
+      const efetchRes = await fetchImpl(
+        `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?${efetchParams.toString()}`,
+        { signal: AbortSignal.timeout(timeoutMs) },
+      );
+
+      if (efetchRes.ok) {
+        const xml = await efetchRes.text();
+        const parsed = parsePubMedEfetchXml(xml);
+        if (parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Fallback ke esummary JSON bila efetch gagal
+    }
+
+    // Fallback metadata via esummary JSON
+    const esummaryParams = new URLSearchParams({
+      db: "pubmed",
+      id: pmids.join(","),
+      retmode: "json",
+      ...(apiKey ? { api_key: apiKey } : {}),
+    });
+    const esummaryRes = await fetchImpl(
+      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?${esummaryParams.toString()}`,
+      { signal: AbortSignal.timeout(timeoutMs) },
+    );
+    if (!esummaryRes.ok) {
+      return [];
+    }
+
+    const summaryJson = (await esummaryRes.json()) as {
+      result?: Record<
+        string,
+        {
+          title?: string;
+          pubdate?: string;
+          fulljournalname?: string;
+          source?: string;
+        }
+      >;
+    };
+
+    const items: ClinicalEvidenceItem[] = [];
+    for (const pmid of pmids) {
+      const entry = summaryJson.result?.[pmid];
+      if (!entry) continue;
+      const title = normalizeWhitespace(entry.title ?? "") || `PubMed PMID ${pmid}`;
+      const journal = normalizeWhitespace(
+        entry.fulljournalname ?? entry.source ?? "",
+      );
+      const year = entry.pubdate?.match(/\b(19|20)\d{2}\b/)?.[0] ?? null;
+      const meta = [journal, year].filter(Boolean).join(", ");
+      const fullTitle = meta ? `${title} (${meta})` : title;
+      items.push({
+        sourceKind: "pubmed",
+        title: fullTitle,
+        url: buildPubMedUrl(pmid),
+        domain: "ncbi.nlm.nih.gov",
+        isSpecificInteractionPage: false,
+        excerpt: fullTitle,
+      });
+    }
+
+    return items;
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[interaction-lazy-cache] Pass 2 PubMed gagal untuk ${pair.pairKey}: ${message}`,
+    );
+    return [];
+  }
+}
+
+export function deriveSecondaryPrimarySourceLabel(
+  evidence: readonly ClinicalEvidenceItem[],
+): string {
+  const hasOpenFda = evidence.some((item) => item.sourceKind === "openfda");
+  const hasPubMed = evidence.some((item) => item.sourceKind === "pubmed");
+
+  if (hasOpenFda && hasPubMed) return "US FDA & PubMed";
+  if (hasOpenFda) return "US FDA / DailyMed";
+  if (hasPubMed) return "NCBI PubMed";
+  return "Referensi Klinis";
+}
+
+export function evidenceItemsToReferenceLinks(
+  evidence: readonly ClinicalEvidenceItem[],
+): InteractionReferenceLink[] {
+  const seen = new Set<string>();
+  const links: InteractionReferenceLink[] = [];
+
+  for (const item of evidence) {
+    const parsed = parseSafeHttpUrl(item.url);
+    if (!parsed) continue;
+    const canonical = parsed.toString();
+    const key = canonical.replace(/\/+$/, "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    links.push({
+      title: item.title,
+      url: canonical,
+      resolvedUrl: canonical,
+      domain: item.domain,
+      isSpecificInteractionPage: item.isSpecificInteractionPage,
+      verifiedFromGrounding: true,
+    });
+  }
+
+  return links;
+}
+
+// ============================================================================
+// Prompts & Sintesis Teks Biasa Gemini (Tanpa Tool googleSearch — Free Tier OK)
+// ============================================================================
+
 function buildSystemPrompt(): string {
   return [
     "Anda adalah apoteker klinis senior yang menyusun analisis interaksi obat untuk sistem pendukung keputusan klinis (CDSS) profesional berbahasa Indonesia.",
     "ATURAN KETAT KESELAMATAN KLINIS & ANTI-HALUSINASI:",
-    "1. Gunakan HANYA bukti yang ditemukan melalui pencarian Google Search (grounding). Dilarang mengarang keparahan atau mekanisme di luar hasil pencarian.",
-    "2. Klasifikasi `severity` WAJIB mengikuti persis skala Drugs.com: `major`, `moderate`, `minor`, `none` (jika secara eksplisit dinyatakan tidak ada interaksi bermakna), atau `unknown` (jika bukti tidak cukup).",
+    "1. Gunakan HANYA bukti klinis yang disertakan pada konteks prompt. Dilarang mengarang keparahan, angka dosis, atau mekanisme di luar bukti yang diberikan.",
+    "2. Klasifikasi `severity` WAJIB memakai skala standar: `major`, `moderate`, `minor`, `none` (jika bukti menyatakan tidak ada interaksi bermakna atau tidak ada interaksi pada label resmi), atau `unknown` (jika bukti tidak cukup untuk menentukan keparahan).",
     "3. Tulis `summary_id`, `mechanism_id`, `clinical_effect_id`, dan `management_id` dalam Bahasa Indonesia klinis baku untuk apoteker — berupa sintesis orisinal yang padat, objektif, dan dapat langsung dipakai dalam praktik klinis (BUKAN salin-tempel bahasa Inggris dan BUKAN imbauan awam seperti 'konsultasikan ke dokter').",
     "4. Sertakan `monitoring_parameters` sebagai array string parameter lab/klinis konkret yang relevan (atau [] jika severity `none`).",
     "5. DILARANG menyertakan URL apa pun di dalam JSON output. Kembalikan HANYA objek JSON murni yang valid tanpa penjelasan pembuka/penutup di luar JSON.",
@@ -654,15 +1080,27 @@ function formatDrugQueryName(usan: string, searchTerms: string[]): string {
   return `${usan} (sinonim: ${extras.join(", ")})`;
 }
 
-export function buildDrugsComFirstPrompt(
+function formatEvidenceContext(evidence: readonly ClinicalEvidenceItem[]): string {
+  return evidence
+    .map(
+      (item, index) =>
+        `[BUKTI ${index + 1} — ${item.sourceKind === "drugs_com" ? "Drugs.com" : item.sourceKind === "openfda" ? "US FDA / DailyMed" : "NCBI PubMed"}]\nJudul: ${item.title}\nCuplikan Bukti: ${item.excerpt}`,
+    )
+    .join("\n\n");
+}
+
+export function buildDrugsComSynthesisPrompt(
   pair: CanonicalInteractionPair,
+  evidence: readonly ClinicalEvidenceItem[],
 ): string {
   const drugALabel = formatDrugQueryName(pair.drugAUsan, pair.drugASearchTerms);
   const drugBLabel = formatDrugQueryName(pair.drugBUsan, pair.drugBSearchTerms);
 
   return [
-    `Lakukan pencarian Google Search dengan PRIORITAS MUTLAK pada halaman interaksi spesifik Drugs.com: site:drugs.com/drug-interactions untuk pasangan obat "${pair.drugAUsan}" dan "${pair.drugBUsan}" (kueri rujukan: site:drugs.com/drug-interactions "${pair.drugAUsan}" "${pair.drugBUsan}", dan monografi interaksi profesional drugs.com).`,
-    `Konteks nama obat: Obat A = ${drugALabel}; Obat B = ${drugBLabel}.`,
+    `Analisis interaksi obat antara "${drugALabel}" dan "${drugBLabel}" berdasarkan potongan bukti resmi Drugs.com berikut:`,
+    "",
+    formatEvidenceContext(evidence),
+    "",
     "Gunakan klasifikasi keparahan yang persis sesuai Drugs.com (Major -> 'major', Moderate -> 'moderate', Minor -> 'minor', No interactions found -> 'none').",
     "Kembalikan HANYA JSON valid dengan struktur persis berikut:",
     "{",
@@ -676,15 +1114,19 @@ export function buildDrugsComFirstPrompt(
   ].join("\n");
 }
 
-export function buildSecondaryClinicalPrompt(
+export function buildSecondaryClinicalSynthesisPrompt(
   pair: CanonicalInteractionPair,
+  evidence: readonly ClinicalEvidenceItem[],
 ): string {
   const drugALabel = formatDrugQueryName(pair.drugAUsan, pair.drugASearchTerms);
   const drugBLabel = formatDrugQueryName(pair.drugBUsan, pair.drugBSearchTerms);
 
   return [
-    `Cari interaksi obat antara "${drugALabel}" dan "${drugBLabel}" pada referensi klinis internasional kredibel berikut: US FDA (fda.gov / dailymed.nlm.nih.gov), BNF NICE (bnf.nice.org.uk), NHS (nhs.uk), NCBI/PubMed (ncbi.nlm.nih.gov), atau Medscape (medscape.com).`,
-    "Hindari blog, forum, atau sumber non-medis. Petakan tingkat keparahan klinis secara konservatif ke skala standar: 'major', 'moderate', 'minor', 'none', atau 'unknown'.",
+    `Analisis interaksi obat antara "${drugALabel}" dan "${drugBLabel}" berdasarkan potongan bukti klinis resmi US FDA (DailyMed) dan/atau NCBI PubMed berikut:`,
+    "",
+    formatEvidenceContext(evidence),
+    "",
+    "Evaluasi baik interaksi langsung nama zat aktif maupun interaksi tingkat kelas farmakologi yang tercantum dalam bukti. Petakan tingkat keparahan secara konservatif ke skala standar: 'major', 'moderate', 'minor', 'none', atau 'unknown'.",
     "Kembalikan HANYA JSON valid dengan struktur persis berikut:",
     "{",
     '  "severity": "major" | "moderate" | "minor" | "none" | "unknown",',
@@ -695,6 +1137,36 @@ export function buildSecondaryClinicalPrompt(
     '  "monitoring_parameters": ["Parameter lab atau tanda klinis yang dipantau"]',
     "}",
   ].join("\n");
+}
+
+/**
+ * Menjalankan generasi teks/JSON biasa pada Gemini (TANPA tool `googleSearch`)
+ * agar 100% kompatibel dengan Gemini Free Tier & BYOK Akun Free.
+ */
+export async function synthesizeInteractionWithGemini(
+  input: InteractionSynthesisInput,
+): Promise<string> {
+  const googleProvider = createGeminiGoogleProvider(input.apiKey);
+
+  return runGeminiProfileWithFallback(
+    "reasoning",
+    async ({ modelId, thinkingConfig }) => {
+      const result = await generateText({
+        model: googleProvider(modelId),
+        temperature: 0,
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(SYNTHESIS_ATTEMPT_TIMEOUT_MS),
+        providerOptions: thinkingConfig
+          ? { google: { thinkingConfig } }
+          : undefined,
+        system: input.system,
+        prompt: input.prompt,
+      });
+
+      return result.text;
+    },
+    { logTag: `interaction-synthesis-pass-${input.pass}` },
+  );
 }
 
 function buildUnverifiedResult(
@@ -753,15 +1225,21 @@ export function mapCachedRowToResult(
   };
 }
 
+// ============================================================================
+// Orkestrator 2-Tahap: Pass 1 Tavily (Drugs.com) -> Pass 2 openFDA + PubMed
+// ============================================================================
+
 /**
- * Menjalankan Strategi 2-Tahap (*Drugs.com-First*) untuk 1 pasangan cache miss:
- * - Pass 1 (Wajib Drugs.com): berhenti segera jika minimal 1 groundingChunk dari `drugs.com`
- *   ditemukan dan output JSON valid -> simpan ke cache (`source_tier = 'drugs_com'`).
- * - Pass 2 (Fallback Sekunder Bersyarat): dijalankan HANYA bila Pass 1 tidak mengembalikan
- *   satupun groundingChunk dari `drugs.com` -> cari referensi klinis kredibel lain dan
- *   simpan ke cache (`source_tier = 'secondary_clinical'`).
- * - Anti-Cache saat gagal: jika grounding gagal (`429`/`503`/timeout/parse gagal) atau
- *   tidak ada bukti sumber klinis terverifikasi -> DILARANG menyimpan ke cache, kembalikan `unverified`.
+ * Menjalankan arsitektur 2-Tahap untuk 1 pasangan cache miss (kompatibel Free Tier BYOK):
+ * - Pass 1 (Tavily `Drugs.com-First`, ketat 1 kredit): bila ditemukan bukti `drugs.com`
+ *   yang relevan -> sintesis via Gemini teks biasa (tanpa `googleSearch`), simpan ke cache
+ *   (`source_tier = 'drugs_com'`), lalu SELESAI (0 panggilan ke openFDA/PubMed).
+ * - Pass 2 (Fallback Gratis `openFDA` + `NCBI PubMed` paralel): dijalankan otomatis bila
+ *   `TAVILY_API_KEY` kosong, Tavily error/kuota habis, atau 0 hasil relevan `drugs.com`.
+ *   Bila minimal 1 bukti valid terkumpul -> sintesis via Gemini teks biasa, simpan ke cache
+ *   (`source_tier = 'secondary_clinical'`).
+ * - Anti-Cache saat gagal: bila kedua pass gagal/0 bukti atau sintesis Gemini gagal ->
+ *   DILARANG menyimpan ke cache, kembalikan `unverified`.
  */
 export async function resolveInteractionPairWithGrounding(
   pair: CanonicalInteractionPair,
@@ -770,75 +1248,126 @@ export async function resolveInteractionPairWithGrounding(
 ): Promise<GroundedInteractionResult> {
   const system = buildSystemPrompt();
 
-  // --- PASS 1: WAJIB DRUGS.COM ---
-  let pass1Output: GroundingExecutionOutput;
+  // --- PASS 1: TAVILY SEARCH (DRUGS.COM-FIRST, MAKS 1 KREDIT) ---
+  let pass1Evidence: ClinicalEvidenceItem[] = [];
   try {
-    pass1Output = await deps.executeGroundedSearch({
-      pass: 1,
-      pair,
-      apiKey,
-      system,
-      prompt: buildDrugsComFirstPrompt(pair),
-    });
-  } catch (error: unknown) {
-    if (isGeminiProviderAuthError(error)) {
-      throw error;
+    const tavilyOutcome = await deps.searchTavilyDrugsCom(pair);
+    if (tavilyOutcome.status === "ok" && tavilyOutcome.results.length > 0) {
+      pass1Evidence = filterAndRankTavilyDrugsComEvidence(
+        tavilyOutcome.results,
+        pair,
+      );
     }
+  } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[interaction-lazy-cache] Pass 1 grounding gagal untuk ${pair.pairKey}: ${message}`,
+      `[interaction-lazy-cache] Pass 1 Tavily gagal tak terduga untuk ${pair.pairKey}: ${message}; lanjut ke Pass 2 fallback.`,
     );
-    return buildUnverifiedResult(pair, "GROUNDING_PROVIDER_UNAVAILABLE");
+    pass1Evidence = [];
   }
 
-  const pass1Links = await rankAndFilterReferenceLinks(
-    pass1Output.groundingChunks,
-    deps.resolveRedirectUrl,
-  );
-  const pass1HasDrugsCom = pass1Links.some(
-    (link) => link.domain === "drugs.com",
-  );
-  const pass1Parsed = parseInteractionGroundingJson(pass1Output.text);
+  if (pass1Evidence.length > 0) {
+    const pass1Links = evidenceItemsToReferenceLinks(pass1Evidence);
+    if (pass1Links.length > 0) {
+      let rawText: string;
+      try {
+        rawText = await deps.synthesizeInteractionJson({
+          pass: 1,
+          pair,
+          apiKey,
+          system,
+          prompt: buildDrugsComSynthesisPrompt(pair, pass1Evidence),
+        });
+      } catch (error: unknown) {
+        if (isGeminiProviderAuthError(error)) {
+          throw error;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `[interaction-lazy-cache] Sintesis Gemini Pass 1 gagal untuk ${pair.pairKey}: ${message}`,
+        );
+        return buildUnverifiedResult(pair, "SYNTHESIS_PROVIDER_UNAVAILABLE");
+      }
 
-  if (pass1HasDrugsCom) {
-    if (!pass1Parsed) {
-      return buildUnverifiedResult(pair, "INVALID_GROUNDING_JSON");
+      const parsed = parseInteractionGroundingJson(rawText);
+      if (!parsed) {
+        return buildUnverifiedResult(pair, "INVALID_SYNTHESIS_JSON");
+      }
+
+      const verifiedAt = new Date(deps.now()).toISOString();
+      const payload: UpsertDrugInteractionPayload = {
+        drug_a_norm: pair.drugANorm,
+        drug_b_norm: pair.drugBNorm,
+        drug_a_display: pair.drugADisplay,
+        drug_b_display: pair.drugBDisplay,
+        severity: parsed.severity,
+        summary_id: parsed.summary_id,
+        mechanism_id: parsed.mechanism_id,
+        clinical_effect_id: parsed.clinical_effect_id,
+        management_id: parsed.management_id,
+        monitoring_parameters: parsed.monitoring_parameters,
+        reference_links: pass1Links,
+        primary_source: "Drugs.com",
+        source_tier: "drugs_com",
+        verified_at: verifiedAt,
+      };
+
+      const saved = await deps.upsertCachedInteraction(payload);
+      return {
+        ...mapCachedRowToResult(saved),
+        fromCache: false,
+      };
     }
-
-    const verifiedAt = new Date(deps.now()).toISOString();
-    const payload: UpsertDrugInteractionPayload = {
-      drug_a_norm: pair.drugANorm,
-      drug_b_norm: pair.drugBNorm,
-      drug_a_display: pair.drugADisplay,
-      drug_b_display: pair.drugBDisplay,
-      severity: pass1Parsed.severity,
-      summary_id: pass1Parsed.summary_id,
-      mechanism_id: pass1Parsed.mechanism_id,
-      clinical_effect_id: pass1Parsed.clinical_effect_id,
-      management_id: pass1Parsed.management_id,
-      monitoring_parameters: pass1Parsed.monitoring_parameters,
-      reference_links: pass1Links,
-      primary_source: "Drugs.com",
-      source_tier: "drugs_com",
-      verified_at: verifiedAt,
-    };
-
-    const saved = await deps.upsertCachedInteraction(payload);
-    return {
-      ...mapCachedRowToResult(saved),
-      fromCache: false,
-    };
   }
 
-  // --- PASS 2: FALLBACK SEKUNDER BERSYARAT (hanya bila Pass 1 tidak mengembalikan chunk drugs.com) ---
-  let pass2Output: GroundingExecutionOutput | null = null;
+  // --- PASS 2: FALLBACK OTOMATIS PARALEL OPENFDA + NCBI PUBMED (0 KREDIT) ---
+  const [openFdaSettled, pubMedSettled] = await Promise.allSettled([
+    deps.fetchOpenFdaEvidence(pair),
+    deps.fetchPubMedEvidence(pair),
+  ]);
+
+  const openFdaEvidence =
+    openFdaSettled.status === "fulfilled" ? openFdaSettled.value : [];
+  const pubMedEvidence =
+    pubMedSettled.status === "fulfilled" ? pubMedSettled.value : [];
+
+  if (openFdaSettled.status === "rejected") {
+    const msg =
+      openFdaSettled.reason instanceof Error
+        ? openFdaSettled.reason.message
+        : String(openFdaSettled.reason);
+    console.warn(
+      `[interaction-lazy-cache] Pass 2 openFDA gagal untuk ${pair.pairKey}: ${msg}`,
+    );
+  }
+  if (pubMedSettled.status === "rejected") {
+    const msg =
+      pubMedSettled.reason instanceof Error
+        ? pubMedSettled.reason.message
+        : String(pubMedSettled.reason);
+    console.warn(
+      `[interaction-lazy-cache] Pass 2 PubMed gagal untuk ${pair.pairKey}: ${msg}`,
+    );
+  }
+
+  const pass2Evidence: ClinicalEvidenceItem[] = [
+    ...openFdaEvidence,
+    ...pubMedEvidence,
+  ];
+  const pass2Links = evidenceItemsToReferenceLinks(pass2Evidence);
+
+  if (pass2Evidence.length === 0 || pass2Links.length === 0) {
+    return buildUnverifiedResult(pair, "NO_VERIFIED_CLINICAL_SOURCE");
+  }
+
+  let pass2RawText: string;
   try {
-    pass2Output = await deps.executeGroundedSearch({
+    pass2RawText = await deps.synthesizeInteractionJson({
       pass: 2,
       pair,
       apiKey,
       system,
-      prompt: buildSecondaryClinicalPrompt(pair),
+      prompt: buildSecondaryClinicalSynthesisPrompt(pair, pass2Evidence),
     });
   } catch (error: unknown) {
     if (isGeminiProviderAuthError(error)) {
@@ -846,38 +1375,14 @@ export async function resolveInteractionPairWithGrounding(
     }
     const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[interaction-lazy-cache] Pass 2 grounding gagal untuk ${pair.pairKey}: ${message}`,
+      `[interaction-lazy-cache] Sintesis Gemini Pass 2 gagal untuk ${pair.pairKey}: ${message}`,
     );
-    pass2Output = null;
+    return buildUnverifiedResult(pair, "SYNTHESIS_PROVIDER_UNAVAILABLE");
   }
 
-  const pass2Links = pass2Output
-    ? await rankAndFilterReferenceLinks(
-        pass2Output.groundingChunks,
-        deps.resolveRedirectUrl,
-      )
-    : [];
-  const pass2Parsed = pass2Output
-    ? parseInteractionGroundingJson(pass2Output.text)
-    : null;
-
-  // Pilih hasil Pass 2 bila valid + memiliki bukti sumber klinis; jika Pass 2 kosong tetapi Pass 1
-  // sudah memiliki bukti sumber klinis sekunder valid, gunakan hasil Pass 1 sebagai fallback sekunder.
-  const finalLinks =
-    pass2Parsed && pass2Links.length > 0
-      ? pass2Links
-      : pass1Parsed && pass1Links.length > 0
-        ? pass1Links
-        : [];
-  const finalParsed =
-    pass2Parsed && pass2Links.length > 0
-      ? pass2Parsed
-      : pass1Parsed && pass1Links.length > 0
-        ? pass1Parsed
-        : null;
-
-  if (!finalParsed || finalLinks.length === 0) {
-    return buildUnverifiedResult(pair, "NO_VERIFIED_CLINICAL_SOURCE");
+  const pass2Parsed = parseInteractionGroundingJson(pass2RawText);
+  if (!pass2Parsed) {
+    return buildUnverifiedResult(pair, "INVALID_SYNTHESIS_JSON");
   }
 
   const verifiedAt = new Date(deps.now()).toISOString();
@@ -886,14 +1391,14 @@ export async function resolveInteractionPairWithGrounding(
     drug_b_norm: pair.drugBNorm,
     drug_a_display: pair.drugADisplay,
     drug_b_display: pair.drugBDisplay,
-    severity: finalParsed.severity,
-    summary_id: finalParsed.summary_id,
-    mechanism_id: finalParsed.mechanism_id,
-    clinical_effect_id: finalParsed.clinical_effect_id,
-    management_id: finalParsed.management_id,
-    monitoring_parameters: finalParsed.monitoring_parameters,
-    reference_links: finalLinks,
-    primary_source: derivePrimarySourceLabel(finalLinks[0]),
+    severity: pass2Parsed.severity,
+    summary_id: pass2Parsed.summary_id,
+    mechanism_id: pass2Parsed.mechanism_id,
+    clinical_effect_id: pass2Parsed.clinical_effect_id,
+    management_id: pass2Parsed.management_id,
+    monitoring_parameters: pass2Parsed.monitoring_parameters,
+    reference_links: pass2Links,
+    primary_source: deriveSecondaryPrimarySourceLabel(pass2Evidence),
     source_tier: "secondary_clinical",
     verified_at: verifiedAt,
   };
@@ -906,7 +1411,7 @@ export async function resolveInteractionPairWithGrounding(
 }
 
 /**
- * Menjalankan resolusi grounding untuk daftar pasangan cache miss dengan batas
+ * Menjalankan resolusi untuk daftar pasangan cache miss dengan batas
  * konkurensi aman (default maksimal 2 pasangan paralel untuk melindungi RPM BYOK).
  */
 export async function resolveMissingPairsWithConcurrency(
@@ -940,6 +1445,10 @@ export async function resolveMissingPairsWithConcurrency(
           fatalAuthError = error;
           return;
         }
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `[interaction-lazy-cache] Kesalahan tak terduga untuk ${pairs[current].pairKey}: ${message}`,
+        );
         results[current] = buildUnverifiedResult(
           pairs[current],
           "GROUNDING_UNEXPECTED_ERROR",
@@ -955,119 +1464,6 @@ export async function resolveMissingPairsWithConcurrency(
   }
 
   return results;
-}
-
-// ============================================================================
-// Live Gemini Google Search Grounding & Supabase Default Dependencies
-// ============================================================================
-
-function collectChunksFromGroundingMetadata(
-  metadata: unknown,
-  bucket: RawGroundingChunk[],
-): void {
-  if (!metadata || typeof metadata !== "object") return;
-  const record = metadata as Record<string, unknown>;
-  const chunks = record.groundingChunks;
-  if (!Array.isArray(chunks)) return;
-
-  for (const chunk of chunks) {
-    if (!chunk || typeof chunk !== "object") continue;
-    const web = (chunk as { web?: { uri?: unknown; title?: unknown } | null })
-      .web;
-    if (!web || typeof web.uri !== "string" || !web.uri.trim()) continue;
-    bucket.push({
-      uri: web.uri.trim(),
-      title: typeof web.title === "string" ? web.title.trim() : null,
-    });
-  }
-}
-
-export function extractGroundingChunksFromGenerateTextResult(result: {
-  providerMetadata?: Record<string, unknown>;
-  sources?: ReadonlyArray<{
-    sourceType?: string;
-    url?: string;
-    title?: string;
-  }>;
-}): RawGroundingChunk[] {
-  const chunks: RawGroundingChunk[] = [];
-  const googleMeta = result.providerMetadata?.google as
-    | {
-        groundingMetadata?: unknown;
-        groundingMetadataPerRequest?: unknown[];
-      }
-    | undefined;
-
-  if (googleMeta) {
-    collectChunksFromGroundingMetadata(googleMeta.groundingMetadata, chunks);
-    if (Array.isArray(googleMeta.groundingMetadataPerRequest)) {
-      for (const reqMeta of googleMeta.groundingMetadataPerRequest) {
-        collectChunksFromGroundingMetadata(reqMeta, chunks);
-      }
-    }
-  }
-
-  // Fallback ke `result.sources` (yang di AI SDK Google juga hanya berasal dari groundingChunks)
-  if (chunks.length === 0 && Array.isArray(result.sources)) {
-    for (const source of result.sources) {
-      if (source.sourceType === "url" && typeof source.url === "string") {
-        chunks.push({
-          uri: source.url.trim(),
-          title: typeof source.title === "string" ? source.title.trim() : null,
-        });
-      }
-    }
-  }
-
-  const seen = new Set<string>();
-  return chunks.filter((chunk) => {
-    if (seen.has(chunk.uri)) return false;
-    seen.add(chunk.uri);
-    return true;
-  });
-}
-
-export async function executeGeminiGroundedInteractionSearch(
-  input: GroundingExecutionInput,
-): Promise<GroundingExecutionOutput> {
-  const googleProvider = createGeminiGoogleProvider(input.apiKey);
-
-  return runGeminiProfileWithFallback(
-    "reasoning",
-    async ({ modelId, thinkingConfig }) => {
-      const result = await generateText({
-        model: googleProvider(modelId),
-        temperature: 0,
-        maxRetries: 0,
-        abortSignal: AbortSignal.timeout(GROUNDING_ATTEMPT_TIMEOUT_MS),
-        tools: {
-          google_search: googleProvider.tools.googleSearch({}),
-        },
-        providerOptions: thinkingConfig
-          ? { google: { thinkingConfig } }
-          : undefined,
-        system: input.system,
-        prompt: input.prompt,
-      });
-
-      return {
-        text: result.text,
-        groundingChunks: extractGroundingChunksFromGenerateTextResult({
-          providerMetadata: result.providerMetadata as
-            | Record<string, unknown>
-            | undefined,
-          sources: result.sources as
-            | ReadonlyArray<{
-                sourceType?: string;
-                url?: string;
-                title?: string;
-              }>
-            | undefined,
-        }),
-      };
-    },
-    { logTag: `interaction-grounding-pass-${input.pass}` },
-  );
 }
 
 const INTERACTION_SELECT_COLUMNS =
@@ -1145,8 +1541,10 @@ export function createDefaultInteractionLazyCacheDeps(
   supabaseAdmin: SupabaseClient,
 ): InteractionLazyCacheDeps {
   return {
-    executeGroundedSearch: executeGeminiGroundedInteractionSearch,
-    resolveRedirectUrl: (uri) => resolveGroundingRedirectUrl(uri),
+    searchTavilyDrugsCom: (pair) => searchTavilyDrugsCom(pair),
+    fetchOpenFdaEvidence: (pair) => fetchOpenFdaInteractionEvidence(pair),
+    fetchPubMedEvidence: (pair) => fetchPubMedInteractionEvidence(pair),
+    synthesizeInteractionJson: (input) => synthesizeInteractionWithGemini(input),
     async upsertCachedInteraction(payload: UpsertDrugInteractionPayload) {
       const { data, error } = await supabaseAdmin
         .from("drug_interactions")

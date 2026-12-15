@@ -11,7 +11,6 @@ import {
 } from "@/lib/clinical/interaction-engine";
 import type {
   CachedDrugInteractionRow,
-  GroundingExecutionOutput,
   InteractionLazyCacheDeps,
 } from "@/lib/services/interaction-lazy-cache";
 
@@ -58,25 +57,29 @@ function makeGroundingDeps(
   overrides: Partial<InteractionLazyCacheDeps> = {},
 ): InteractionLazyCacheDeps {
   return {
-    executeGroundedSearch: vi.fn(
-      async (): Promise<GroundingExecutionOutput> => ({
-        text: JSON.stringify({
-          severity: "major",
-          summary_id: "Interaksi mayor yang meningkatkan risiko perdarahan.",
-          mechanism_id: "Penghambatan agregasi trombosit dan metabolisme CYP.",
-          clinical_effect_id: "Peningkatan risiko perdarahan gastrointestinal.",
-          management_id: "Hindari kombinasi atau lakukan pemantauan ketat.",
-          monitoring_parameters: ["INR", "Hemoglobin"],
-        }),
-        groundingChunks: [
-          {
-            uri: "https://www.drugs.com/drug-interactions/aspirin-with-warfarin.html",
-            title: "Aspirin and Warfarin Interactions - Drugs.com",
-          },
-        ],
+    searchTavilyDrugsCom: vi.fn(async (pair) => ({
+      status: "ok" as const,
+      results: [
+        {
+          title: `${pair.drugAUsan} and ${pair.drugBUsan} Interactions - Drugs.com`,
+          url: `https://www.drugs.com/drug-interactions/${pair.drugANorm}-with-${pair.drugBNorm}.html`,
+          content: `Major interaction between ${pair.drugAUsan} and ${pair.drugBUsan}. Avoid concomitant use or monitor closely.`,
+          score: 0.96,
+        },
+      ],
+    })),
+    fetchOpenFdaEvidence: vi.fn(async () => []),
+    fetchPubMedEvidence: vi.fn(async () => []),
+    synthesizeInteractionJson: vi.fn(async () =>
+      JSON.stringify({
+        severity: "major",
+        summary_id: "Interaksi mayor yang meningkatkan risiko perdarahan.",
+        mechanism_id: "Penghambatan agregasi trombosit dan metabolisme CYP.",
+        clinical_effect_id: "Peningkatan risiko perdarahan gastrointestinal.",
+        management_id: "Hindari kombinasi atau lakukan pemantauan ketat.",
+        monitoring_parameters: ["INR", "Hemoglobin"],
       }),
     ),
-    resolveRedirectUrl: vi.fn(async (uri: string) => uri),
     upsertCachedInteraction: vi.fn(async (payload) => ({
       id: 99,
       ...payload,
@@ -287,7 +290,8 @@ describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & 
 
     expect(deps.fetchCachedInteractionsBatch).toHaveBeenCalledTimes(1);
     expect(resolveAiAccess).not.toHaveBeenCalled();
-    expect(deps.groundingDeps.executeGroundedSearch).not.toHaveBeenCalled();
+    expect(deps.groundingDeps.searchTavilyDrugsCom).not.toHaveBeenCalled();
+    expect(deps.groundingDeps.synthesizeInteractionJson).not.toHaveBeenCalled();
     expect(result.aiAccessUsed).toBe(false);
     expect(result.quota).toBeNull();
     expect(result.stats.cacheHits).toBe(1);
