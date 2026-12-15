@@ -253,6 +253,20 @@ function expandDbIngredientRecord(
   return splitAndNormalizeDrugName(record.innName);
 }
 
+function sharesSameInputItem(
+  entryA: ResolvedActiveIngredientEntry,
+  entryB: ResolvedActiveIngredientEntry,
+): boolean {
+  for (const srcA of entryA.sourceItems) {
+    for (const srcB of entryB.sourceItems) {
+      if (srcA.inputIndex === srcB.inputIndex) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Mesin Orkestrasi Utama Cek Interaksi Obat:
  * 1. Memecah `productId` merek lokal, `ingredientId` generik, dan `name` teks bebas
@@ -434,10 +448,16 @@ export async function runInteractionCheck(
     }
   }
 
-  // Bangun seluruh pasangan unik (drug_a_norm < drug_b_norm)
+  // Bangun seluruh pasangan unik lintas-obat (drug_a_norm < drug_b_norm).
+  // JANGAN memasangkan 2 zat aktif yang berasal dari 1 produk kombinasi yang sama
+  // (mis. Al(OH)3 + Mg(OH)2 dalam Antasida DOEN, Sulfamethoxazole + Trimethoprim dalam Cotrimoxazole,
+  // atau Amoxicillin + Clavulanic Acid dalam Co-amoxiclav).
   const uniquePairsMap = new Map<string, CanonicalInteractionPair>();
   for (let i = 0; i < resolvedIngredients.length; i++) {
     for (let j = i + 1; j < resolvedIngredients.length; j++) {
+      if (sharesSameInputItem(resolvedIngredients[i], resolvedIngredients[j])) {
+        continue;
+      }
       const pair = buildCanonicalInteractionPair(
         resolvedIngredients[i],
         resolvedIngredients[j],

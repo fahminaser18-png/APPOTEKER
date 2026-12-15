@@ -257,6 +257,90 @@ describe("interaction-lazy-cache — Pass 1 Tavily (Drugs.com-First) -> Pass 2 o
         url: "https://www.drugs.com/drug-interactions/acetaminophen-with-warfarin-11-0-2311-0.html",
       });
     });
+
+    it("menolak halaman ringkasan 1 produk (tanpa -with- / drug-disease), halaman /disease-interactions/, dan halaman pasangan obat lain (-with-<obat-ketiga>), tetapi menerima URL pasangan valid", () => {
+      // Kasus 1: pasangan yang hanya dikembalikan halaman single-product & wrong-partner -> WAJIB 0 hasil
+      const comboSelfPair = buildCanonicalInteractionPair(
+        "Aluminum Hydroxide",
+        "Magnesium Hydroxide",
+      )!;
+      const pollutedResults: TavilySearchResultItem[] = [
+        {
+          title: "Aluminum hydroxide/magnesium hydroxide Interactions - Drugs.com",
+          url: "https://www.drugs.com/drug-interactions/aluminum-hydroxide-magnesium-hydroxide.html",
+          content:
+            "Major disease interaction: renal dysfunction and bowel obstruction with aluminum hydroxide/magnesium hydroxide.",
+          score: 0.99,
+        },
+        {
+          title:
+            "Aluminum hydroxide / magnesium hydroxide and Magnesium citrate Interactions",
+          url: "https://www.drugs.com/drug-interactions/aluminum-hydroxide-magnesium-hydroxide-with-magnesium-citrate-140-0-1513-0.html",
+          content:
+            "Moderate interaction between aluminum hydroxide/magnesium hydroxide and magnesium citrate.",
+          score: 0.96,
+        },
+        {
+          title: "Renal Dysfunction Disease Interaction - Drugs.com",
+          url: "https://www.drugs.com/disease-interactions/aluminum-hydroxide-magnesium-hydroxide.html",
+          content: "Major disease interaction in kidney disease.",
+          score: 0.95,
+        },
+      ];
+
+      expect(
+        filterAndRankTavilyDrugsComEvidence(pollutedResults, comboSelfPair),
+      ).toEqual([]);
+
+      // Kasus 2: pasangan valid Aluminum Hydroxide + Ciprofloxacin menerima URL pasangan 2 obat (termasuk URL kombo-dengan-ciprofloxacin) dan membuang pasangan obat lain
+      const validPair = buildCanonicalInteractionPair(
+        "Aluminum Hydroxide",
+        "Ciprofloxacin",
+      )!;
+      const mixedValidResults: TavilySearchResultItem[] = [
+        {
+          title: "Ciprofloxacin Interactions Overview - Drugs.com",
+          url: "https://www.drugs.com/drug-interactions/ciprofloxacin.html",
+          content: "There are 350 drugs known to interact with ciprofloxacin.",
+          score: 0.99,
+        },
+        {
+          title: "Ciprofloxacin and Calcium carbonate Interactions - Drugs.com",
+          url: "https://www.drugs.com/drug-interactions/ciprofloxacin-with-calcium-carbonate-672-0-464-0.html",
+          content:
+            "Major interaction between ciprofloxacin and calcium carbonate.",
+          score: 0.98,
+        },
+        {
+          title:
+            "Aluminum hydroxide / magnesium hydroxide and Ciprofloxacin Interactions - Drugs.com",
+          url: "https://www.drugs.com/drug-interactions/aluminum-hydroxide-magnesium-hydroxide-with-ciprofloxacin-140-0-672-0.html",
+          content:
+            "Major interaction: aluminum hydroxide and magnesium hydroxide markedly decrease ciprofloxacin absorption by chelation.",
+          score: 0.94,
+        },
+        {
+          title: "Ciprofloxacin and Aluminum hydroxide Interactions - Drugs.com",
+          url: "https://www.drugs.com/drug-interactions/ciprofloxacin-with-aluminum-hydroxide-672-0-137-0.html",
+          content:
+            "Major interaction: aluminum hydroxide chelates ciprofloxacin in the GI tract.",
+          score: 0.95,
+        },
+      ];
+
+      const validRanked = filterAndRankTavilyDrugsComEvidence(
+        mixedValidResults,
+        validPair,
+      );
+      expect(validRanked).toHaveLength(2);
+      expect(validRanked.map((item) => item.url)).toEqual([
+        "https://www.drugs.com/drug-interactions/ciprofloxacin-with-aluminum-hydroxide-672-0-137-0.html",
+        "https://www.drugs.com/drug-interactions/aluminum-hydroxide-magnesium-hydroxide-with-ciprofloxacin-140-0-672-0.html",
+      ]);
+      expect(validRanked.every((item) => item.isSpecificInteractionPage)).toBe(
+        true,
+      );
+    });
   });
 
   describe("3. Pass 2 Parsers — URL Kanonik Resmi DailyMed (setid) & PubMed (PMID)", () => {

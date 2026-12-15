@@ -141,6 +141,14 @@ describe("drug-name-aliases — Normalizer INN <-> USAN, Salt Stripping & Pemeca
         "amlodipine",
         "valsartan",
       ]);
+
+      for (const antasidaVariant of ["Antasida", "Antasida DOEN", "antasida"]) {
+        const antasidaParts = splitAndNormalizeDrugName(antasidaVariant);
+        expect(antasidaParts.map((p) => p.norm)).toEqual([
+          "aluminum hydroxide",
+          "magnesium hydroxide",
+        ]);
+      }
     });
   });
 

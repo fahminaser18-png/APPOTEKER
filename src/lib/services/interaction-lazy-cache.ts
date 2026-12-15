@@ -305,14 +305,81 @@ function isDrugsComHost(hostname: string): boolean {
   return host === "drugs.com" || host.endsWith(".drugs.com");
 }
 
-function isSpecificDrugsComInteractionUrl(url: URL): boolean {
+const DRUGS_COM_INTERACTION_PATH_REGEX =
+  /^\/(?:drug-interactions|interactions)\/([^/]+?)(?:\.html?)?$/i;
+
+type DrugsComInteractionPathKind =
+  | "matching_pair"
+  | "wrong_pair"
+  | "single_product_overview"
+  | "not_interaction_path";
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function textMentionsTermBoundary(haystackLower: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  const pattern = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
+  return pattern.test(haystackLower);
+}
+
+function slugSegmentMatchesTerms(
+  slugSegment: string,
+  terms: readonly string[],
+): boolean {
+  const spaced = normalizeWhitespace(slugSegment.replace(/-/g, " ")).toLowerCase();
+  return terms.some((term) => textMentionsTermBoundary(spaced, term));
+}
+
+function isDrugsComDiseaseInteractionPath(pathname: string): boolean {
+  return /^\/disease-interactions\//i.test(pathname);
+}
+
+/**
+ * Mengklasifikasikan halaman `/drug-interactions/<slug>` atau `/interactions/<slug>`:
+ * - `"matching_pair"`: URL pasangan 2 obat valid yang mengandung `-with-`, dimana satu sisi
+ *   menyebut obat A (`termsA`) dan sisi lainnya menyebut obat B (`termsB`).
+ * - `"wrong_pair"`: URL `-with-` untuk pasangan obat lain (mis. `...-with-magnesium-citrate-...`).
+ * - `"single_product_overview"`: halaman indeks atau ringkasan 1 produk (tanpa `-with-`, sering
+ *   memuat interaksi obat-penyakit seperti gagal ginjal/obstruksi usus, bukan interaksi 2 obat).
+ * - `"not_interaction_path"`: halaman Drugs.com lain (mis. `/monograph/...`).
+ */
+function classifyDrugsComInteractionUrl(
+  url: URL,
+  termsA: readonly string[],
+  termsB: readonly string[],
+): DrugsComInteractionPathKind {
   if (!isDrugsComHost(url.hostname)) {
-    return false;
+    return "not_interaction_path";
   }
-  return (
-    /^\/(?:drug-interactions|interactions)\/[^/]+/i.test(url.pathname) &&
-    !/-index\.html?$/i.test(url.pathname)
-  );
+
+  const match = DRUGS_COM_INTERACTION_PATH_REGEX.exec(url.pathname);
+  if (!match) {
+    return "not_interaction_path";
+  }
+
+  const slug = match[1].toLowerCase();
+  if (slug.endsWith("-index")) {
+    return "single_product_overview";
+  }
+
+  const withParts = slug.split("-with-");
+  if (withParts.length !== 2) {
+    return "single_product_overview";
+  }
+
+  const [leftPart, rightPart] = withParts;
+  const leftMatchesA = slugSegmentMatchesTerms(leftPart, termsA);
+  const rightMatchesB = slugSegmentMatchesTerms(rightPart, termsB);
+  const leftMatchesB = slugSegmentMatchesTerms(leftPart, termsB);
+  const rightMatchesA = slugSegmentMatchesTerms(rightPart, termsA);
+
+  if ((leftMatchesA && rightMatchesB) || (leftMatchesB && rightMatchesA)) {
+    return "matching_pair";
+  }
+
+  return "wrong_pair";
 }
 
 function collectDrugMatchTerms(
@@ -332,7 +399,7 @@ function collectDrugMatchTerms(
 }
 
 function textMentionsAnyTerm(haystackLower: string, terms: readonly string[]): boolean {
-  return terms.some((term) => haystackLower.includes(term));
+  return terms.some((term) => textMentionsTermBoundary(haystackLower, term));
 }
 
 function truncateExcerpt(text: string, maxChars: number): string {
@@ -478,7 +545,10 @@ export function filterAndRankTavilyDrugsComEvidence(
       continue;
     }
 
-    if (/-index\.html?$/i.test(parsedUrl.pathname)) {
+    if (
+      /-index\.html?$/i.test(parsedUrl.pathname) ||
+      isDrugsComDiseaseInteractionPath(parsedUrl.pathname)
+    ) {
       continue;
     }
 
@@ -487,27 +557,30 @@ export function filterAndRankTavilyDrugsComEvidence(
       continue;
     }
 
-    const isSpecific = isSpecificDrugsComInteractionUrl(parsedUrl);
+    const pathKind = classifyDrugsComInteractionUrl(parsedUrl, termsA, termsB);
+    // Tolak keras halaman ringkasan 1 produk (tanpa `-with-`, sering berisi drug-disease)
+    // maupun halaman pasangan obat lain (`-with-<obat-ketiga>`) agar tidak memicu sitasi/keparahan palsu.
+    if (pathKind === "single_product_overview" || pathKind === "wrong_pair") {
+      continue;
+    }
+
+    const isSpecific = pathKind === "matching_pair";
     const haystackLower = `${parsedUrl.pathname} ${raw.title} ${excerpt}`.toLowerCase();
     const mentionsA = textMentionsAnyTerm(haystackLower, termsA);
     const mentionsB = textMentionsAnyTerm(haystackLower, termsB);
     const hasInteractionContext = INTERACTION_CONTEXT_REGEX.test(haystackLower);
 
-    // Terima halaman spesifik interaksi bila menyebut minimal 1 obat pasangan (atau keduanya),
-    // atau halaman drugs.com lain yang menyebut konteks interaksi + relevan terhadap pasangan obat.
+    // Terima halaman pasangan spesifik `-with-` yang cocok kedua obatnya,
+    // atau halaman drugs.com lain (mis. monografi) yang memuat konteks interaksi dan menyebut kedua obat.
     const isRelevant = isSpecific
-      ? mentionsA || mentionsB
+      ? true
       : hasInteractionContext && mentionsA && mentionsB;
 
     if (!isRelevant) {
       continue;
     }
 
-    const priority = isSpecific
-      ? mentionsA && mentionsB
-        ? 0
-        : 1
-      : 2;
+    const priority = isSpecific ? 0 : 2;
 
     scored.push({
       item: {
@@ -1077,10 +1150,11 @@ function buildSystemPrompt(): string {
     "Anda adalah apoteker klinis senior yang menyusun analisis interaksi obat untuk sistem pendukung keputusan klinis (CDSS) profesional berbahasa Indonesia.",
     "ATURAN KETAT KESELAMATAN KLINIS & ANTI-HALUSINASI:",
     "1. Gunakan HANYA bukti klinis yang disertakan pada konteks prompt. Dilarang mengarang keparahan, angka dosis, atau mekanisme di luar bukti yang diberikan.",
-    "2. Klasifikasi `severity` WAJIB memakai skala standar: `major`, `moderate`, `minor`, `none` (jika bukti menyatakan tidak ada interaksi bermakna atau tidak ada interaksi pada label resmi), atau `unknown` (jika bukti tidak cukup untuk menentukan keparahan).",
-    "3. Tulis `summary_id`, `mechanism_id`, `clinical_effect_id`, dan `management_id` dalam Bahasa Indonesia klinis baku untuk apoteker — berupa sintesis orisinal yang padat, objektif, dan dapat langsung dipakai dalam praktik klinis (BUKAN salin-tempel bahasa Inggris dan BUKAN imbauan awam seperti 'konsultasikan ke dokter').",
-    "4. Sertakan `monitoring_parameters` sebagai array string parameter lab/klinis konkret yang relevan (atau [] jika severity `none`).",
-    "5. DILARANG menyertakan URL apa pun di dalam JSON output. Kembalikan HANYA objek JSON murni yang valid tanpa penjelasan pembuka/penutup di luar JSON.",
+    "2. Evaluasi HANYA interaksi OBAT-OBAT (drug-drug interaction) antara DUA zat aktif yang diminta. ABAIKAN sepenuhnya peringatan interaksi obat-penyakit (drug-disease interactions, seperti kontraindikasi gagal ginjal, obstruksi gastrointestinal, atau kehamilan) maupun interaksi dengan obat ketiga di luar pasangan yang diminta. Jika bukti tidak memuat interaksi langsung antar kedua zat aktif tersebut, WAJIB kembalikan `severity: 'unknown'`.",
+    "3. Klasifikasi `severity` WAJIB memakai skala standar: `major`, `moderate`, `minor`, `none` (jika bukti menyatakan tidak ada interaksi bermakna atau tidak ada interaksi pada label resmi), atau `unknown` (jika bukti tidak cukup untuk menentukan keparahan interaksi obat-obat).",
+    "4. Tulis `summary_id`, `mechanism_id`, `clinical_effect_id`, dan `management_id` dalam Bahasa Indonesia klinis baku untuk apoteker — berupa sintesis orisinal yang padat, objektif, dan dapat langsung dipakai dalam praktik klinis (BUKAN salin-tempel bahasa Inggris dan BUKAN imbauan awam seperti 'konsultasikan ke dokter').",
+    "5. Sertakan `monitoring_parameters` sebagai array string parameter lab/klinis konkret yang relevan (atau [] jika severity `none`).",
+    "6. DILARANG menyertakan URL apa pun di dalam JSON output. Kembalikan HANYA objek JSON murni yang valid tanpa penjelasan pembuka/penutup di luar JSON.",
   ].join("\n");
 }
 
@@ -1114,6 +1188,7 @@ export function buildDrugsComSynthesisPrompt(
     formatEvidenceContext(evidence),
     "",
     "Gunakan klasifikasi keparahan yang persis sesuai Drugs.com (Major -> 'major', Moderate -> 'moderate', Minor -> 'minor', No interactions found -> 'none').",
+    "Fokus HANYA pada interaksi obat-obat antara kedua zat aktif di atas; ABAIKAN interaksi obat-penyakit (drug-disease) atau interaksi dengan obat ketiga. Jika bukti tidak secara jelas membahas interaksi antara kedua zat aktif tersebut, kembalikan severity 'unknown'.",
     "Kembalikan HANYA JSON valid dengan struktur persis berikut:",
     "{",
     '  "severity": "major" | "moderate" | "minor" | "none" | "unknown",',
@@ -1138,7 +1213,7 @@ export function buildSecondaryClinicalSynthesisPrompt(
     "",
     formatEvidenceContext(evidence),
     "",
-    "Evaluasi baik interaksi langsung nama zat aktif maupun interaksi tingkat kelas farmakologi yang tercantum dalam bukti. Petakan tingkat keparahan secara konservatif ke skala standar: 'major', 'moderate', 'minor', 'none', atau 'unknown'.",
+    "Evaluasi baik interaksi langsung nama zat aktif maupun interaksi tingkat kelas farmakologi antar kedua obat tersebut yang tercantum dalam bukti. ABAIKAN interaksi obat-penyakit (drug-disease) atau interaksi dengan obat ketiga di luar pasangan ini. Petakan tingkat keparahan secara konservatif ke skala standar: 'major', 'moderate', 'minor', 'none', atau 'unknown'.",
     "Kembalikan HANYA JSON valid dengan struktur persis berikut:",
     "{",
     '  "severity": "major" | "moderate" | "minor" | "none" | "unknown",',

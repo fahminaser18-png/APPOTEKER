@@ -208,6 +208,7 @@ const DRUG_ALIAS_CATALOG: readonly AliasEntry[] = [
       "asam klavulanat",
       "klavulanat",
     ],
+    extraSearchTerms: ["Clavulanate"],
   },
   {
     norm: "sulfamethoxazole",
@@ -857,6 +858,9 @@ const NAMED_COMBINATION_MAP: Readonly<Record<string, readonly string[]>> = {
   hrze: ["ethambutol", "isoniazid", "pyrazinamide", "rifampin"],
   "2fdc": ["isoniazid", "rifampin"],
   "oat 2fdc": ["isoniazid", "rifampin"],
+  // Antasida standar Formularium Nasional / DOEN Indonesia
+  antasida: ["aluminum hydroxide", "magnesium hydroxide"],
+  "antasida doen": ["aluminum hydroxide", "magnesium hydroxide"],
 };
 
 // ============================================================================

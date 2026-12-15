@@ -423,12 +423,99 @@ describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & 
       deps,
     );
 
-    // 3 zat aktif: amoxicillin, clavulanic acid, warfarin -> 3 pasangan unik
+    // 3 zat aktif: amoxicillin, clavulanic acid (1 produk Claneksi Forte), warfarin (Simarc-2)
+    // -> hanya 2 pasangan lintas-obat (amoxicillin::clavulanic acid intra-produk WAJIB dilewati)
     expect(result.stats.totalActiveIngredients).toBe(3);
-    expect(result.stats.totalPairsChecked).toBe(3);
+    expect(result.stats.totalPairsChecked).toBe(2);
+    expect(result.interactions.map((i) => i.pairKey).sort()).toEqual([
+      "amoxicillin::warfarin",
+      "clavulanic acid::warfarin",
+    ]);
+    expect(
+      result.interactions.some((i) => i.pairKey === "amoxicillin::clavulanic acid"),
+    ).toBe(false);
     expect(deps.fetchCachedInteractionsBatch).toHaveBeenCalledTimes(1);
     expect(deps.resolveAiAccess).not.toHaveBeenCalled();
     expect(result.interactions[0].severity).toBe("moderate");
+  });
+
+  it("TIDAK pernah memasangkan zat aktif intra-produk kombinasi (Antasida DOEN: Al(OH)3+Mg(OH)2, Cotrimoxazole: SMX+TMP) sambil tetap mendeteksi duplikasi antar produk", async () => {
+    const requestedPairs: string[] = [];
+    const deps = makeEngineDeps({
+      fetchCachedInteractionsBatch: vi.fn(
+        async (pairs: CanonicalInteractionPair[]) => {
+          requestedPairs.push(...pairs.map((p) => p.pairKey));
+          return pairs.map((p, idx) =>
+            makeCachedRow({
+              id: idx + 1,
+              drug_a_norm: p.drugANorm,
+              drug_b_norm: p.drugBNorm,
+              drug_a_display: p.drugADisplay,
+              drug_b_display: p.drugBDisplay,
+              severity: "major",
+            }),
+          );
+        },
+      ),
+    });
+
+    // Skenario 1: Antasida + Ciprofloxacin -> hanya Al(OH)3+Cipro & Mg(OH)2+Cipro (bukan Al(OH)3+Mg(OH)2!)
+    const antasidaRes = await runInteractionCheck(
+      {
+        items: [{ name: "antasida" }, { name: "Ciprofloxacin" }],
+      },
+      deps,
+    );
+
+    expect(antasidaRes.stats.totalActiveIngredients).toBe(3);
+    expect(antasidaRes.stats.totalPairsChecked).toBe(2);
+    expect(requestedPairs.sort()).toEqual([
+      "aluminum hydroxide::ciprofloxacin",
+      "ciprofloxacin::magnesium hydroxide",
+    ]);
+    expect(
+      antasidaRes.interactions.some(
+        (i) => i.pairKey === "aluminum hydroxide::magnesium hydroxide",
+      ),
+    ).toBe(false);
+
+    // Skenario 2: Cotrimoxazole + Captopril -> hanya Captopril+SMX & Captopril+TMP (bukan SMX+TMP!)
+    requestedPairs.length = 0;
+    const cotriRes = await runInteractionCheck(
+      {
+        items: [{ name: "cotrimoksazol" }, { name: "Captopril" }],
+      },
+      deps,
+    );
+
+    expect(cotriRes.stats.totalActiveIngredients).toBe(3);
+    expect(cotriRes.stats.totalPairsChecked).toBe(2);
+    expect(requestedPairs.sort()).toEqual([
+      "captopril::sulfamethoxazole",
+      "captopril::trimethoprim",
+    ]);
+    expect(
+      cotriRes.interactions.some(
+        (i) => i.pairKey === "sulfamethoxazole::trimethoprim",
+      ),
+    ).toBe(false);
+
+    // Skenario 3: 2 obat antasida kombinasi identik -> tetap mendeteksi Duplikasi Zat Aktif tanpa self-pair
+    requestedPairs.length = 0;
+    const dupRes = await runInteractionCheck(
+      {
+        items: [{ name: "Antasida DOEN" }, { name: "Antasida" }],
+      },
+      deps,
+    );
+
+    expect(dupRes.stats.totalPairsChecked).toBe(0);
+    expect(dupRes.interactions).toEqual([]);
+    expect(dupRes.aiAccessUsed).toBe(false);
+    expect(dupRes.duplications.map((d) => d.ingredientNorm).sort()).toEqual([
+      "aluminum hydroxide",
+      "magnesium hydroxide",
+    ]);
   });
 
   it("memetakan input manual merek lokal kombinasi lewat resolveManualName dan fallback RxNav", async () => {
@@ -490,6 +577,12 @@ describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & 
       "sulfamethoxazole",
       "trimethoprim",
     ]);
+    expect(result.stats.totalPairsChecked).toBe(2);
+    expect(
+      result.interactions.some(
+        (i) => i.pairKey === "sulfamethoxazole::trimethoprim",
+      ),
+    ).toBe(false);
     expect(result.interactions[0].severity).toBe("major");
     expect(result.interactions[0].drugBSourceBrands).toEqual(["Merek Kombo Lokal"]);
 
