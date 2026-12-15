@@ -210,4 +210,176 @@ describe("POST /api/interactions/check/batch", () => {
     expect(json.interactions).toHaveLength(1);
     expect(json.interactions[0].pairKey).toBe("acetaminophen::warfarin");
   });
+
+  it("mengembalikan 400 VALIDATION_ERROR bila pairKey tidak cocok dengan drugANorm/drugBNorm sebelum verifikasi token/AI", async () => {
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
+    const validToken = createInteractionBatchToken({
+      userId: "user-1",
+      pairKeys: ["acetaminophen::warfarin", "aspirin::warfarin"],
+      secret: SECRET,
+    });
+
+    const mismatchedPairKeyRes = await POST(
+      makeBatchRequest({
+        continuationToken: validToken,
+        pairs: [
+          {
+            ...samplePendingPair,
+            pairKey: "aspirin::warfarin",
+          },
+        ],
+      }),
+    );
+    expect(mismatchedPairKeyRes.status).toBe(400);
+    expect(
+      ((await mismatchedPairKeyRes.json()) as Record<string, unknown>).code,
+    ).toBe("VALIDATION_ERROR");
+
+    const reversedOrderRes = await POST(
+      makeBatchRequest({
+        continuationToken: validToken,
+        pairs: [
+          {
+            ...samplePendingPair,
+            drugANorm: "warfarin",
+            drugBNorm: "acetaminophen",
+            pairKey: "warfarin::acetaminophen",
+          },
+        ],
+      }),
+    );
+    expect(reversedOrderRes.status).toBe(400);
+    expect(
+      ((await reversedOrderRes.json()) as Record<string, unknown>).code,
+    ).toBe("VALIDATION_ERROR");
+    expect(mockResolveAiAccess).not.toHaveBeenCalled();
+  });
+
+  it("mengembalikan 400 VALIDATION_ERROR bila terdapat pairKey duplikat dalam satu batch", async () => {
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
+    const validToken = createInteractionBatchToken({
+      userId: "user-1",
+      pairKeys: [samplePendingPair.pairKey],
+      secret: SECRET,
+    });
+
+    const res = await POST(
+      makeBatchRequest({
+        continuationToken: validToken,
+        pairs: [samplePendingPair, samplePendingPair],
+      }),
+    );
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as Record<string, unknown>).code).toBe(
+      "VALIDATION_ERROR",
+    );
+    expect(mockResolveAiAccess).not.toHaveBeenCalled();
+  });
+
+  it("meneruskan field kanonik hasil rekonstruksi server ke resolvePendingInteractionBatch meski klien memanipulasi USAN/searchTerms", async () => {
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
+    const validToken = createInteractionBatchToken({
+      userId: "user-1",
+      pairKeys: [samplePendingPair.pairKey],
+      secret: SECRET,
+    });
+
+    mockResolveAiAccess.mockResolvedValue({
+      ok: true,
+      source: "byok",
+      apiKey: "AIzaSyFreeBatchKey_123",
+      userId: "user-1",
+      role: "user",
+      tier: "free",
+      featureKey: "interaction_check",
+      quota: null,
+    });
+    mockResolvePendingInteractionBatch.mockResolvedValue([]);
+
+    const tamperedPair: PendingInteractionPair = {
+      ...samplePendingPair,
+      drugADisplay: "Tampered Display",
+      drugBDisplay: "Tampered B",
+      drugAUsan: "Cyanide",
+      drugBUsan: "Arsenic",
+      drugASearchTerms: ["MaliciousTerm"],
+      drugBSearchTerms: ["EvilSearch"],
+    };
+
+    const res = await POST(
+      makeBatchRequest({
+        continuationToken: validToken,
+        pairs: [tamperedPair],
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockResolvePendingInteractionBatch).toHaveBeenCalledTimes(1);
+    const passedPairs = mockResolvePendingInteractionBatch.mock
+      .calls[0]?.[0] as PendingInteractionPair[];
+    expect(passedPairs).toEqual([
+      {
+        drugANorm: "acetaminophen",
+        drugBNorm: "warfarin",
+        drugADisplay: "Paracetamol",
+        drugBDisplay: "Warfarin",
+        drugAUsan: "Acetaminophen",
+        drugBUsan: "Warfarin",
+        drugASearchTerms: ["Acetaminophen", "Paracetamol"],
+        drugBSearchTerms: ["Warfarin"],
+        pairKey: "acetaminophen::warfarin",
+        drugASourceBrands: ["Sanmol"],
+        drugBSourceBrands: ["Simarc-2"],
+      },
+    ]);
+  });
+
+  it("mengembalikan 500 INTERNAL_ERROR dengan Cache-Control: no-store bila resolveAiAccess melempar error atau secret batch hilang", async () => {
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
+    const validToken = createInteractionBatchToken({
+      userId: "user-1",
+      pairKeys: [samplePendingPair.pairKey],
+      secret: SECRET,
+    });
+
+    mockResolveAiAccess.mockRejectedValueOnce(new Error("RPC quota down"));
+    const accessErrRes = await POST(
+      makeBatchRequest({
+        continuationToken: validToken,
+        pairs: [samplePendingPair],
+      }),
+    );
+    expect(accessErrRes.status).toBe(500);
+    expect(accessErrRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(((await accessErrRes.json()) as Record<string, unknown>).code).toBe(
+      "INTERNAL_ERROR",
+    );
+
+    const prevBatchSecret = process.env.INTERACTION_BATCH_SECRET;
+    const prevServiceRole = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.INTERACTION_BATCH_SECRET;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    try {
+      const missingSecretRes = await POST(
+        makeBatchRequest({
+          continuationToken: validToken,
+          pairs: [samplePendingPair],
+        }),
+      );
+      expect(missingSecretRes.status).toBe(500);
+      expect(missingSecretRes.headers.get("Cache-Control")).toBe("no-store");
+      expect(
+        ((await missingSecretRes.json()) as Record<string, unknown>).code,
+      ).toBe("INTERNAL_ERROR");
+    } finally {
+      if (prevBatchSecret !== undefined) {
+        process.env.INTERACTION_BATCH_SECRET = prevBatchSecret;
+      }
+      if (prevServiceRole !== undefined) {
+        process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRole;
+      }
+    }
+  });
 });
