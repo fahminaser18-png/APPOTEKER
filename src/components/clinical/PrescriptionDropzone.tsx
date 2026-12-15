@@ -9,6 +9,38 @@ import {
 } from "@/lib/client/prescription-image";
 import { cn } from "@/lib/utils";
 
+export interface DropzoneLocalErrorState {
+  message: string;
+  againstServerError: string | null;
+  againstIsExtracting: boolean;
+}
+
+/**
+ * Menentukan pesan error aktif pada dropzone tanpa memicu sinkronisasi state di effect:
+ * - Selama `isExtracting` aktif (mis. pasca Ctrl+V), sembunyikan seluruh error lama.
+ * - Bila error klien lokal lebih baru dari `serverError` saat error itu muncul, utamakan error lokal.
+ * - Bila `serverError` berubah setelahnya, tampilkan `serverError` terbaru.
+ */
+export function resolveDropzoneDisplayedError(params: {
+  isExtracting: boolean;
+  serverError: string | null;
+  localError: DropzoneLocalErrorState | null;
+}): string | null {
+  if (params.isExtracting) {
+    return null;
+  }
+
+  if (
+    params.localError &&
+    params.serverError === params.localError.againstServerError &&
+    params.isExtracting === params.localError.againstIsExtracting
+  ) {
+    return params.localError.message;
+  }
+
+  return params.serverError;
+}
+
 export interface PrescriptionDropzoneProps {
   disabled?: boolean;
   isExtracting?: boolean;
@@ -24,18 +56,31 @@ export function PrescriptionDropzone({
 }: PrescriptionDropzoneProps) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [isDragActive, setIsDragActive] = React.useState(false);
-  const [localError, setLocalError] = React.useState<string | null>(null);
+  const [localErrorState, setLocalErrorState] =
+    React.useState<DropzoneLocalErrorState | null>(null);
+
+  if (isExtracting && localErrorState !== null) {
+    setLocalErrorState(null);
+  }
 
   const isBusy = disabled || isExtracting;
+
+  function raiseLocalError(message: string) {
+    setLocalErrorState({
+      message,
+      againstServerError: errorMessage,
+      againstIsExtracting: isExtracting,
+    });
+  }
 
   function handleCandidateFile(file: File | null) {
     if (!file || isBusy) return;
     const validation = validateClientPrescriptionFile(file);
     if (!validation.ok) {
-      setLocalError(validation.error);
+      raiseLocalError(validation.error);
       return;
     }
-    setLocalError(null);
+    setLocalErrorState(null);
     onFileSelected(file);
   }
 
@@ -65,13 +110,17 @@ export function PrescriptionDropzone({
     if (isBusy) return;
     const file = extractImageFileFromDataTransfer(event.dataTransfer);
     if (!file) {
-      setLocalError("Seret file gambar screenshot resep (PNG, JPG, atau WebP).");
+      raiseLocalError("Seret file gambar screenshot resep (PNG, JPG, atau WebP).");
       return;
     }
     handleCandidateFile(file);
   }
 
-  const displayedError = errorMessage ?? localError;
+  const displayedError = resolveDropzoneDisplayedError({
+    isExtracting,
+    serverError: errorMessage,
+    localError: localErrorState,
+  });
 
   return (
     <div className="flex flex-col gap-2">

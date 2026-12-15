@@ -7,6 +7,76 @@ import { Input } from "@/components/ui/input";
 import type { ExtractedPrescriptionDrug } from "@/lib/services/prescription-ocr";
 import { cn } from "@/lib/utils";
 
+export const MAX_EXTRACTED_DRUG_NAME_LENGTH = 160;
+
+export interface ConfirmationDraftState {
+  source: readonly ExtractedPrescriptionDrug[];
+  drafts: ExtractedPrescriptionDrug[];
+}
+
+function cloneExtractedDrugs(
+  items: readonly ExtractedPrescriptionDrug[],
+): ExtractedPrescriptionDrug[] {
+  return items.map((item) => ({
+    ...item,
+    brandIngredients: [...item.brandIngredients],
+  }));
+}
+
+/**
+ * Mengembalikan draft suntingan aktif selama sumber prop `items` belum berubah,
+ * atau menyinkronkan ulang ke daftar `items` terbaru saat pemindaian baru tiba.
+ */
+export function resolveConfirmationDraftItems(
+  state: ConfirmationDraftState,
+  items: readonly ExtractedPrescriptionDrug[],
+): ExtractedPrescriptionDrug[] {
+  return state.source === items ? state.drafts : cloneExtractedDrugs(items);
+}
+
+/**
+ * Memperbarui teks nama obat pada daftar konfirmasi sambil membatasi panjang
+ * maksimal 160 karakter dan melepaskan ikatan ID katalog bila nama diubah manual.
+ */
+export function applyExtractedDrugNameEdit(
+  drafts: readonly ExtractedPrescriptionDrug[],
+  id: string,
+  nextValue: string,
+): ExtractedPrescriptionDrug[] {
+  const boundedValue = nextValue.slice(0, MAX_EXTRACTED_DRUG_NAME_LENGTH);
+
+  return drafts.map((item) => {
+    if (item.id !== id) return item;
+    // Bila teks disunting manual, lepaskan ikatan ID katalog lama agar tidak terjadi ketidakcocokan zat aktif
+    const changedFromMatched =
+      boundedValue.trim().toLowerCase() !==
+      item.suggestedName.trim().toLowerCase();
+
+    return {
+      ...item,
+      suggestedName: boundedValue,
+      ...(changedFromMatched
+        ? {
+            matchedKind: "manual" as const,
+            productId: null,
+            ingredientId: null,
+            brandManufacturer: null,
+            brandIngredients: [],
+            usanName: null,
+            drugClass: null,
+          }
+        : {}),
+    };
+  });
+}
+
+export function removeExtractedDrugRow(
+  drafts: readonly ExtractedPrescriptionDrug[],
+  id: string,
+): ExtractedPrescriptionDrug[] {
+  return drafts.filter((item) => item.id !== id);
+}
+
 export interface ConfirmationDrugListProps {
   items: readonly ExtractedPrescriptionDrug[];
   existingDrugCount: number;
@@ -22,48 +92,39 @@ export function ConfirmationDrugList({
   onConfirmReplace,
   onCancel,
 }: ConfirmationDrugListProps) {
-  const [draftItems, setDraftItems] = React.useState<ExtractedPrescriptionDrug[]>(
-    () =>
-      items.map((item) => ({
-        ...item,
-        brandIngredients: [...item.brandIngredients],
-      })),
+  const [draftState, setDraftState] = React.useState<ConfirmationDraftState>(
+    () => ({
+      source: items,
+      drafts: cloneExtractedDrugs(items),
+    }),
   );
 
+  const draftItems = resolveConfirmationDraftItems(draftState, items);
+
   function handleNameChange(id: string, nextValue: string) {
-    setDraftItems((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        // Bila teks disunting manual, lepaskan ikatan ID katalog lama agar tidak terjadi ketidakcocokan zat aktif
-        const changedFromMatched =
-          nextValue.trim().toLowerCase() !==
-          item.suggestedName.trim().toLowerCase();
-        return {
-          ...item,
-          suggestedName: nextValue,
-          ...(changedFromMatched
-            ? {
-                matchedKind: "manual" as const,
-                productId: null,
-                ingredientId: null,
-                brandManufacturer: null,
-                brandIngredients: [],
-                usanName: null,
-                drugClass: null,
-              }
-            : {}),
-        };
-      }),
-    );
+    setDraftState((prev) => {
+      const base = resolveConfirmationDraftItems(prev, items);
+      return {
+        source: items,
+        drafts: applyExtractedDrugNameEdit(base, id, nextValue),
+      };
+    });
   }
 
   function handleRemoveRow(id: string) {
-    setDraftItems((prev) => prev.filter((item) => item.id !== id));
+    setDraftState((prev) => {
+      const base = resolveConfirmationDraftItems(prev, items);
+      return {
+        source: items,
+        drafts: removeExtractedDrugRow(base, id),
+      };
+    });
   }
 
-  const validDraftItems = draftItems.filter(
-    (item) => item.suggestedName.trim().length >= 2,
-  );
+  const validDraftItems = draftItems.filter((item) => {
+    const trimmedLength = item.suggestedName.trim().length;
+    return trimmedLength >= 2 && trimmedLength <= MAX_EXTRACTED_DRUG_NAME_LENGTH;
+  });
 
   return (
     <section
@@ -121,9 +182,10 @@ export function ConfirmationDrugList({
                   <Input
                     type="text"
                     value={item.suggestedName}
+                    maxLength={MAX_EXTRACTED_DRUG_NAME_LENGTH}
                     onChange={(e) => handleNameChange(item.id, e.target.value)}
                     aria-label={`Nama obat ke-${idx + 1}`}
-                    className="min-h-11 flex-1 text-xs font-medium md:h-9 md:min-h-9"
+                    className="min-h-11 flex-1 text-base font-medium md:h-9 md:min-h-9 md:text-xs"
                   />
 
                   <Button

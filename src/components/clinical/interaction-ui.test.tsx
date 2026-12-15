@@ -1,7 +1,12 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ConfirmationDrugList } from "@/components/clinical/ConfirmationDrugList";
+import {
+  ConfirmationDrugList,
+  applyExtractedDrugNameEdit,
+  removeExtractedDrugRow,
+  resolveConfirmationDraftItems,
+} from "@/components/clinical/ConfirmationDrugList";
 import { DuplicationAlertCard } from "@/components/clinical/DuplicationAlertCard";
 import {
   MAX_INTERACTION_DRUGS,
@@ -21,7 +26,10 @@ import {
   toInteractionCheckPayload,
   type InteractionBuilderItem,
 } from "@/components/clinical/interaction-helpers";
-import { PrescriptionDropzone } from "@/components/clinical/PrescriptionDropzone";
+import {
+  PrescriptionDropzone,
+  resolveDropzoneDisplayedError,
+} from "@/components/clinical/PrescriptionDropzone";
 import { InteractionCard } from "@/components/clinical/InteractionCard";
 import {
   InteractionByokGateNotice,
@@ -1046,12 +1054,20 @@ describe("PrescriptionDropzone & ConfirmationDrugList (HITL)", () => {
       <PrescriptionDropzone
         isExtracting
         onFileSelected={vi.fn()}
-        errorMessage="Ukuran gambar melebihi batas 5 MB."
+        errorMessage="Error lama sebelum Ctrl+V."
       />,
     );
     expect(loadingHtml).toContain("Membaca daftar obat dari screenshot resep...");
-    expect(loadingHtml).toContain("role=\"alert\"");
-    expect(loadingHtml).toContain("Ukuran gambar melebihi batas 5 MB.");
+    expect(loadingHtml).not.toContain('role="alert"');
+
+    const errorHtml = renderToStaticMarkup(
+      <PrescriptionDropzone
+        onFileSelected={vi.fn()}
+        errorMessage="Ukuran gambar melebihi batas 5 MB."
+      />,
+    );
+    expect(errorHtml).toContain('role="alert"');
+    expect(errorHtml).toContain("Ukuran gambar melebihi batas 5 MB.");
   });
 
   it("merender ConfirmationDrugList HITL dengan lencana Merek/Generik/Manual, Perlu cek, font-mono tabular-nums, dan tombol aksi", () => {
@@ -1153,5 +1169,146 @@ describe("PrescriptionDropzone & ConfirmationDrugList (HITL)", () => {
     );
     expect(zeroItemsHtml).toContain("Seluruh baris hasil bacaan dihapus.");
     expect(zeroItemsHtml).toContain("0 obat");
+    expect(withExistingHtml).toContain('maxLength="160"');
+    expect(withExistingHtml).toContain("text-base");
+    expect(withExistingHtml).toContain("md:text-xs");
+  });
+
+  it("resolveDropzoneDisplayedError menyembunyikan error saat isExtracting, mengutamakan localError baru di atas serverError lama, dan menampilkan serverError baru saat berubah", () => {
+    // 1. Saat sedang mengekstrak (mis. setelah Ctrl+V), error lama langsung disembunyikan
+    expect(
+      resolveDropzoneDisplayedError({
+        isExtracting: true,
+        serverError: "Error server lama",
+        localError: {
+          message: "Format gambar harus berupa PNG, JPG, atau WebP.",
+          againstServerError: "Error server lama",
+          againstIsExtracting: false,
+        },
+      }),
+    ).toBeNull();
+
+    // 2. Saat serverError belum berubah sejak localError dibuat, localError baru menang di atas serverError lama
+    expect(
+      resolveDropzoneDisplayedError({
+        isExtracting: false,
+        serverError: "Error server lama",
+        localError: {
+          message: "Format gambar harus berupa PNG, JPG, atau WebP.",
+          againstServerError: "Error server lama",
+          againstIsExtracting: false,
+        },
+      }),
+    ).toBe("Format gambar harus berupa PNG, JPG, atau WebP.");
+
+    // 3. Saat parent memperbarui serverError ke nilai berbeda setelah ekstraksi baru, tampilkan serverError terbaru
+    expect(
+      resolveDropzoneDisplayedError({
+        isExtracting: false,
+        serverError: "Ukuran gambar melebihi batas 5 MB.",
+        localError: {
+          message: "Format gambar harus berupa PNG, JPG, atau WebP.",
+          againstServerError: "Error server lama",
+          againstIsExtracting: false,
+        },
+      }),
+    ).toBe("Ukuran gambar melebihi batas 5 MB.");
+
+    // 4. Tanpa localError, kembalikan serverError apa adanya
+    expect(
+      resolveDropzoneDisplayedError({
+        isExtracting: false,
+        serverError: null,
+        localError: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("ConfirmationDrugList melepaskan ID katalog saat teks disunting manual, membatasi 160 karakter, menghapus baris, dan melakukan resync saat prop items berubah", () => {
+    const brandItem: ExtractedPrescriptionDrug = {
+      id: "ocr-0",
+      rawName: "Sanmol 500 mg",
+      suggestedName: "Sanmol",
+      strength: "500 mg",
+      dosageForm: "Tablet",
+      confidence: "high",
+      matchedKind: "brand",
+      productId: "11111111-1111-4111-8111-111111111111",
+      ingredientId: null,
+      brandManufacturer: "Sanbe Farma",
+      brandIngredients: [
+        { id: "pct", innName: "Paracetamol", strengthText: "500 mg" },
+      ],
+      usanName: null,
+      drugClass: null,
+    };
+    const genericItem: ExtractedPrescriptionDrug = {
+      id: "ocr-1",
+      rawName: "Captopril 25 mg",
+      suggestedName: "Captopril",
+      strength: "25 mg",
+      dosageForm: "Tablet",
+      confidence: "medium",
+      matchedKind: "generic",
+      productId: null,
+      ingredientId: "33333333-3333-4333-8333-333333333333",
+      brandManufacturer: null,
+      brandIngredients: [],
+      usanName: "Captopril",
+      drugClass: "ACE Inhibitor",
+    };
+
+    const initialItems = [brandItem, genericItem];
+
+    // Edit case/spasi saja -> tetap brand dengan productId utuh
+    const preserved = applyExtractedDrugNameEdit(
+      initialItems,
+      "ocr-0",
+      " sanmol ",
+    );
+    expect(preserved[0].matchedKind).toBe("brand");
+    expect(preserved[0].productId).toBe("11111111-1111-4111-8111-111111111111");
+
+    // Edit manual ke nama lain -> lepaskan ikatan katalog lama & batasi 160 karakter
+    const detached = applyExtractedDrugNameEdit(
+      initialItems,
+      "ocr-0",
+      "Sanmol Forte",
+    );
+    expect(detached[0].matchedKind).toBe("manual");
+    expect(detached[0].productId).toBeNull();
+    expect(detached[0].ingredientId).toBeNull();
+    expect(detached[0].brandManufacturer).toBeNull();
+    expect(detached[0].brandIngredients).toEqual([]);
+    expect(detached[0].usanName).toBeNull();
+    expect(detached[0].drugClass).toBeNull();
+
+    const longName = "X".repeat(200);
+    const clamped = applyExtractedDrugNameEdit(initialItems, "ocr-1", longName);
+    expect(clamped[1].suggestedName).toHaveLength(160);
+
+    // Hapus satu baris
+    const afterRemove = removeExtractedDrugRow(detached, "ocr-1");
+    expect(afterRemove).toHaveLength(1);
+    expect(afterRemove[0].id).toBe("ocr-0");
+
+    // Prop-resync: saat source sama -> pertahankan draft edit; saat prop items baru masuk -> resync ke items baru
+    const state = { source: initialItems, drafts: afterRemove };
+    expect(resolveConfirmationDraftItems(state, initialItems)).toEqual(
+      afterRemove,
+    );
+
+    const nextScanItems: ExtractedPrescriptionDrug[] = [
+      {
+        ...genericItem,
+        id: "ocr-new-0",
+        rawName: "Metformin 500 mg",
+        suggestedName: "Metformin",
+      },
+    ];
+    const resynced = resolveConfirmationDraftItems(state, nextScanItems);
+    expect(resynced).toHaveLength(1);
+    expect(resynced[0].id).toBe("ocr-new-0");
+    expect(resynced[0].suggestedName).toBe("Metformin");
   });
 });
