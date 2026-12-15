@@ -849,6 +849,11 @@ export function formatInteractionSummaryForClipboard(
 
   lines.push("RINGKASAN SKRINING INTERAKSI OBAT — APPOTEKER");
   lines.push("============================================");
+  if ((result.pendingPairs?.length ?? 0) > 0) {
+    lines.push(
+      `PERHATIAN: Pemeriksaan belum selesai (${result.pendingPairs!.length} pasangan obat belum diverifikasi).`,
+    );
+  }
   lines.push("");
 
   lines.push("DAFTAR OBAT DIPERIKSA:");

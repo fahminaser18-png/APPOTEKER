@@ -218,12 +218,20 @@ export async function runProgressiveInteractionBatchLoop(params: {
       const batchData = (await batchRes.json().catch(() => ({}))) as {
         interactions?: InteractionPairOutcome[];
       };
+      if (params.signal.aborted) {
+        return { status: "aborted" };
+      }
+
       const outcomes = Array.isArray(batchData.interactions)
         ? batchData.interactions
         : [];
 
       completedCount = Math.min(completedCount + chunk.length, total);
       params.onChunkSuccess(outcomes, completedCount, total);
+    }
+
+    if (params.signal.aborted) {
+      return { status: "aborted" };
     }
 
     return { status: "completed" };
@@ -311,6 +319,7 @@ export interface InteractionByokGateNoticeProps {
   message: string;
   isInvalidKey?: boolean;
   actionHint?: string;
+  ctaVariant?: "default" | "outline";
   onOpenByokModal: () => void;
 }
 
@@ -318,6 +327,7 @@ export function InteractionByokGateNotice({
   message,
   isInvalidKey = false,
   actionHint = "Daftar obat yang sudah Anda susun tetap tersimpan. Setelah kunci aktif, tekan kembali tombol Periksa Interaksi.",
+  ctaVariant = "default",
   onOpenByokModal,
 }: InteractionByokGateNoticeProps) {
   return (
@@ -346,6 +356,7 @@ export function InteractionByokGateNotice({
 
       <Button
         type="button"
+        variant={ctaVariant}
         onClick={onOpenByokModal}
         className="h-11 shrink-0 gap-2 px-4 sm:h-10"
       >
@@ -413,6 +424,9 @@ export function InteractionMetricBar({
   onCopySummary,
 }: InteractionMetricBarProps) {
   const { stats } = result;
+  const pendingCount = result.pendingPairs?.length ?? 0;
+  const analyzedPairs = Math.max(0, stats.totalPairsChecked - pendingCount);
+  const verifiedNewPairs = Math.max(0, stats.cacheMisses - pendingCount);
 
   const metricTiles = [
     {
@@ -471,7 +485,9 @@ export function InteractionMetricBar({
             </span>{" "}
             zat aktif dianalisis dalam{" "}
             <span className="font-mono font-semibold tabular-nums text-foreground">
-              {stats.totalPairsChecked}
+              {pendingCount > 0
+                ? `${analyzedPairs}/${stats.totalPairsChecked}`
+                : stats.totalPairsChecked}
             </span>{" "}
             pasangan unik
           </p>
@@ -553,7 +569,9 @@ export function InteractionMetricBar({
           />
           <span>
             <span className="font-mono font-semibold tabular-nums text-foreground">
-              {stats.cacheMisses}
+              {pendingCount > 0
+                ? `${verifiedNewPairs}/${stats.cacheMisses}`
+                : stats.cacheMisses}
             </span>{" "}
             pasangan baru diverifikasi
           </span>
@@ -818,6 +836,7 @@ export interface InteractionCheckerWorkspaceProps {
   initialStagedOcrItems?: ExtractedPrescriptionDrug[] | null;
   initialBatchProgress?: { completed: number; total: number } | null;
   initialBatchWasStopped?: boolean;
+  initialAccessNotice?: MappedInteractionApiError | null;
 }
 
 export function InteractionCheckerWorkspace({
@@ -826,6 +845,7 @@ export function InteractionCheckerWorkspace({
   initialStagedOcrItems = null,
   initialBatchProgress = null,
   initialBatchWasStopped = false,
+  initialAccessNotice = null,
 }: InteractionCheckerWorkspaceProps = {}) {
   const router = useRouter();
   const {
@@ -853,7 +873,7 @@ export function InteractionCheckerWorkspace({
   const [hasUnsyncedListChange, setHasUnsyncedListChange] =
     React.useState(false);
   const [accessNotice, setAccessNotice] =
-    React.useState<MappedInteractionApiError | null>(null);
+    React.useState<MappedInteractionApiError | null>(initialAccessNotice);
   const [byokMaskedAtError, setByokMaskedAtError] = React.useState<
     string | null
   >(null);
@@ -868,6 +888,7 @@ export function InteractionCheckerWorkspace({
 
   // State OCR Screenshot Resep (WAJIB HITL via ConfirmationDrugList)
   const [isExtractingOcr, setIsExtractingOcr] = React.useState(false);
+  const isExtractingOcrRef = React.useRef(false);
   const [ocrError, setOcrError] = React.useState<string | null>(null);
   const [stagedOcrItems, setStagedOcrItems] = React.useState<
     ExtractedPrescriptionDrug[] | null
@@ -1027,7 +1048,12 @@ export function InteractionCheckerWorkspace({
 
   const handlePrescriptionImageFile = React.useCallback(
     async (rawFile: File) => {
-      if (isExtractingOcr || isChecking || isBatching) {
+      if (
+        isExtractingOcrRef.current ||
+        isExtractingOcr ||
+        isChecking ||
+        isBatching
+      ) {
         return;
       }
 
@@ -1037,6 +1063,7 @@ export function InteractionCheckerWorkspace({
         return;
       }
 
+      isExtractingOcrRef.current = true;
       setIsExtractingOcr(true);
       setOcrError(null);
       setBuilderFeedback(null);
@@ -1133,6 +1160,7 @@ export function InteractionCheckerWorkspace({
           "Koneksi terputus saat membaca screenshot resep. Periksa jaringan internet Anda lalu coba kembali.",
         );
       } finally {
+        isExtractingOcrRef.current = false;
         setIsExtractingOcr(false);
       }
     },
@@ -1151,7 +1179,13 @@ export function InteractionCheckerWorkspace({
   // Listener Ctrl+V Global untuk menempel screenshot resep langsung dari clipboard
   React.useEffect(() => {
     function onWindowPaste(event: ClipboardEvent) {
-      if (byokModalOpen || isExtractingOcr || isChecking || isBatching) {
+      if (
+        byokModalOpen ||
+        isExtractingOcrRef.current ||
+        isExtractingOcr ||
+        isChecking ||
+        isBatching
+      ) {
         return;
       }
 
@@ -1373,7 +1407,9 @@ export function InteractionCheckerWorkspace({
         setIsBatching(false);
         setBatchProgress(null);
 
-        if (loopOutcome.status === "aborted") {
+        if (loopOutcome.status === "completed") {
+          setBatchWasStopped(false);
+        } else if (loopOutcome.status === "aborted") {
           setBatchWasStopped(true);
         } else if (loopOutcome.status === "auth_required") {
           handleUnauthorized();
@@ -1667,6 +1703,13 @@ export function InteractionCheckerWorkspace({
               isBatching ||
               isExtractingOcr
             }
+            disabledPlaceholder={
+              items.length >= MAX_INTERACTION_DRUGS
+                ? `Batas maksimal ${MAX_INTERACTION_DRUGS} obat tercapai`
+                : isExtractingOcr
+                  ? "Membaca daftar obat dari screenshot..."
+                  : "Menunggu pemeriksaan interaksi selesai..."
+            }
             existingKeys={existingKeys}
             onSelectItem={handleAddItem}
             onUnauthorized={handleUnauthorized}
@@ -1848,6 +1891,7 @@ export function InteractionCheckerWorkspace({
                   ? "Daftar obat yang sudah Anda susun tetap tersimpan. Setelah kunci aktif, tempel atau unggah ulang screenshot resep Anda."
                   : undefined
               }
+              ctaVariant={stagedOcrItems !== null ? "outline" : "default"}
               onOpenByokModal={() => openByokModal(accessNotice.message)}
             />
           ) : null}
@@ -1992,7 +2036,9 @@ export function InteractionCheckerWorkspace({
               ) : null}
 
               {/* Catatan Netral Bila Batch Dihentikan Sebelum Selesai */}
-              {!isBatching && batchWasStopped ? (
+              {!isBatching &&
+              batchWasStopped &&
+              (result.pendingPairs?.length ?? 0) > 0 ? (
                 <section
                   role="status"
                   aria-live="polite"
@@ -2004,19 +2050,12 @@ export function InteractionCheckerWorkspace({
                     aria-hidden="true"
                   />
                   <span>
-                    Pemeriksaan bertahap dihentikan sebelum selesai.{" "}
-                    {(result.pendingPairs?.length ?? 0) > 0 ? (
-                      <>
-                        Sisa{" "}
-                        <span className="font-mono font-semibold tabular-nums text-foreground">
-                          {result.pendingPairs?.length}
-                        </span>{" "}
-                        pasangan yang belum dicek tidak ditampilkan.{" "}
-                      </>
-                    ) : (
-                      "Sisa pasangan yang belum dicek tidak ditampilkan. "
-                    )}
-                    Pasangan yang sudah selesai telah tersimpan di cache — tekan{" "}
+                    Pemeriksaan bertahap dihentikan sebelum selesai. Sisa{" "}
+                    <span className="font-mono font-semibold tabular-nums text-foreground">
+                      {result.pendingPairs?.length}
+                    </span>{" "}
+                    pasangan yang belum dicek tidak ditampilkan. Pasangan yang
+                    sudah selesai telah tersimpan di cache — tekan{" "}
                     <strong className="font-medium text-foreground">
                       Periksa Interaksi
                     </strong>{" "}

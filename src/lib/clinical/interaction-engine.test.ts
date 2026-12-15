@@ -877,4 +877,53 @@ describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & 
       secondaryGroundedCount: 0,
     });
   });
+
+  it("pendingInteractionPairSchema mengizinkan hingga 30 sourceBrands dan fetchCachedInteractionsBatch memecah query menjadi chunk maksimal 30", async () => {
+    const pair = buildCanonicalInteractionPair("Aspirin", "Warfarin")!;
+    const thirtyBrands = Array.from({ length: 30 }, (_, idx) => `Merek ${idx + 1}`);
+    const parsedMax30 = pendingInteractionPairSchema.parse({
+      ...pair,
+      drugASourceBrands: thirtyBrands,
+      drugBSourceBrands: thirtyBrands,
+    });
+    expect(parsedMax30.drugASourceBrands).toHaveLength(30);
+    expect(parsedMax30.drugBSourceBrands).toHaveLength(30);
+
+    expect(() =>
+      pendingInteractionPairSchema.parse({
+        ...pair,
+        drugASourceBrands: [...thirtyBrands, "Merek 31"],
+      }),
+    ).toThrow();
+
+    const sliceALengths: number[] = [];
+    const fakeSupabase = {
+      from: () => ({
+        select: () => ({
+          in: (_col: string, valsA: string[]) => {
+            sliceALengths.push(valsA.length);
+            return {
+              in: () => Promise.resolve({ data: [], error: null }),
+            };
+          },
+        }),
+      }),
+    };
+
+    const defaultDeps = createDefaultInteractionEngineDeps(
+      fakeSupabase as unknown as Parameters<typeof createDefaultInteractionEngineDeps>[0],
+      {
+        resolveAiAccess: async () => ({ apiKey: "AIzaSyTest", quota: null }),
+      },
+    );
+
+    const thirtyOnePairs = Array.from({ length: 31 }, (_, idx) =>
+      buildCanonicalInteractionPair(
+        `aa${String(idx).padStart(2, "0")}drug`,
+        "warfarin",
+      )!,
+    );
+    await defaultDeps.fetchCachedInteractionsBatch(thirtyOnePairs);
+    expect(sliceALengths).toEqual([30, 1]);
+  });
 });

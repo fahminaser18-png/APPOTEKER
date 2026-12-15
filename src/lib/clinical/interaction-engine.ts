@@ -65,8 +65,14 @@ export const pendingInteractionPairSchema = z.object({
   drugASearchTerms: z.array(z.string().min(1).max(160)).min(1).max(12),
   drugBSearchTerms: z.array(z.string().min(1).max(160)).min(1).max(12),
   pairKey: z.string().min(5).max(325),
-  drugASourceBrands: z.array(z.string().max(160)).max(20).default([]),
-  drugBSourceBrands: z.array(z.string().max(160)).max(20).default([]),
+  drugASourceBrands: z
+    .array(z.string().max(160))
+    .max(MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP)
+    .default([]),
+  drugBSourceBrands: z
+    .array(z.string().max(160))
+    .max(MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP)
+    .default([]),
 });
 
 export type PendingInteractionPair = z.infer<typeof pendingInteractionPairSchema>;
@@ -1002,7 +1008,7 @@ export function createDefaultInteractionEngineDeps(
       const requestedPairKeys = new Set(pairs.map((p) => p.pairKey));
       const uniqueA = Array.from(new Set(pairs.map((p) => p.drugANorm)));
       const uniqueB = Array.from(new Set(pairs.map((p) => p.drugBNorm)));
-      const CHUNK_SIZE = 40;
+      const CHUNK_SIZE = 30;
       const rows: CachedDrugInteractionRow[] = [];
 
       for (let aIdx = 0; aIdx < uniqueA.length; aIdx += CHUNK_SIZE) {

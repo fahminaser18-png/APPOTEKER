@@ -5,6 +5,7 @@ import {
 } from "@/lib/auth/ai-access";
 import { isGeminiProviderAuthError } from "@/lib/services/interaction-lazy-cache";
 import {
+  MAX_PRESCRIPTION_IMAGE_BYTES,
   extractPrescriptionDrugsFromImage,
   validatePrescriptionImageBuffer,
 } from "@/lib/services/prescription-ocr";
@@ -49,6 +50,21 @@ export async function POST(request: Request) {
         error: "Tidak ada gambar resep yang diterima.",
       },
       { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  // Tolak payload > 5 MB sebelum membaca seluruh buffer ke memori (hindari spike memori)
+  if (entry.size > MAX_PRESCRIPTION_IMAGE_BYTES) {
+    return NextResponse.json(
+      {
+        code: "IMAGE_TOO_LARGE",
+        error:
+          "Ukuran gambar melebihi batas 5 MB. Perkecil atau potong area daftar obat pada screenshot lalu coba kembali.",
+      },
+      {
+        status: 413,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 

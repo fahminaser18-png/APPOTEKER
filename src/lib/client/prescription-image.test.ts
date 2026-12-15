@@ -200,4 +200,57 @@ describe("prescription-image client helpers", () => {
     expect(compressed.name).toBe("foto-resep.jpg");
     expect(compressed.size).toBe(300_000);
   });
+
+  it("preparePrescriptionImageForUpload mengisi latar putih (#ffffff) sebelum drawImage bila fillRect tersedia agar PNG transparan tidak menghitam saat menjadi JPEG", async () => {
+    const largeTransparentPng = new File(
+      [new Uint8Array(2 * 1024 * 1024)],
+      "resep-transparan.png",
+      { type: "image/png" },
+    );
+
+    const callOrder: string[] = [];
+    const ctx = {
+      fillStyle: "",
+      fillRect: vi.fn(() => {
+        callOrder.push(`fillRect:${ctx.fillStyle}`);
+      }),
+      drawImage: vi.fn(() => {
+        callOrder.push("drawImage");
+      }),
+    };
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ctx),
+      toBlob: vi.fn((cb: (b: Blob | null) => void) => {
+        cb(new Blob([new Uint8Array(250_000)], { type: "image/jpeg" }));
+      }),
+    };
+
+    class MockImage {
+      naturalWidth = 1000;
+      naturalHeight = 800;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    }
+
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", {
+      createElement: vi.fn(() => fakeCanvas),
+    });
+    vi.stubGlobal("Image", MockImage);
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:transparent-png"),
+      revokeObjectURL: vi.fn(),
+    });
+
+    await preparePrescriptionImageForUpload(largeTransparentPng);
+
+    expect(ctx.fillStyle).toBe("#ffffff");
+    expect(ctx.fillRect).toHaveBeenCalledWith(0, 0, 1000, 800);
+    expect(callOrder).toEqual(["fillRect:#ffffff", "drawImage"]);
+  });
 });

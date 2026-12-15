@@ -122,7 +122,33 @@ describe("POST /api/ai/prescription-ocr", () => {
     expect(mockExtractPrescriptionDrugsFromImage).not.toHaveBeenCalled();
   });
 
-  it("menolak file > 5 MB (413 IMAGE_TOO_LARGE) SEBELUM memanggil resolveAiAccess", async () => {
+  it("menolak file > 5 MB (413 IMAGE_TOO_LARGE) SEBELUM memanggil arrayBuffer() maupun resolveAiAccess", async () => {
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
+    const oversizedFile = new File([VALID_PNG], "resep-besar.png", {
+      type: "image/png",
+    });
+    Object.defineProperty(oversizedFile, "size", {
+      value: MAX_PRESCRIPTION_IMAGE_BYTES + 1,
+    });
+    const arrayBufferSpy = vi.spyOn(oversizedFile, "arrayBuffer");
+    const fakeFormData = {
+      get: (key: string) => (key === "image" ? oversizedFile : null),
+    } as unknown as FormData;
+    const req = {
+      formData: async () => fakeFormData,
+    } as unknown as Request;
+
+    const res = await POST(req);
+    expect(res.status).toBe(413);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.code).toBe("IMAGE_TOO_LARGE");
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+    expect(mockResolveAiAccess).not.toHaveBeenCalled();
+    expect(mockExtractPrescriptionDrugsFromImage).not.toHaveBeenCalled();
+  });
+
+  it("menolak file > 5 MB melalui multipart Request penuh (413 IMAGE_TOO_LARGE) SEBELUM memanggil resolveAiAccess", async () => {
     mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
     const oversized = new Uint8Array(MAX_PRESCRIPTION_IMAGE_BYTES + 1);
     oversized.set(VALID_PNG, 0);
