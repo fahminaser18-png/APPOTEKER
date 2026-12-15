@@ -84,6 +84,11 @@ export interface ResolveAiAccessParams {
   featureKey: AiFeatureKey;
   request: Request;
   dailyLimit?: number;
+  /**
+   * Hanya boleh dipakai oleh endpoint batch lanjutan yang telah lolos verifikasi
+   * HMAC continuation token agar 1 sesi pemeriksaan tidak memotong kuota berkali-kali.
+   */
+  skipQuotaConsumption?: boolean;
 }
 
 export interface ResolveAiAccessDeps {
@@ -333,6 +338,19 @@ export async function resolveAiAccess(
       featureKey,
       error:
         "Akun Free memerlukan Gemini API Key pribadi (BYOK) untuk menjalankan fitur AI. Atur kunci gratis dari Google AI Studio di browser perangkat ini.",
+      quota: null,
+    };
+  }
+
+  if (params.skipQuotaConsumption) {
+    return {
+      ok: true,
+      source: "byok",
+      apiKey: byokKey,
+      userId: user.id,
+      role: profile.role,
+      tier: "free",
+      featureKey,
       quota: null,
     };
   }

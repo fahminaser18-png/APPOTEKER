@@ -419,6 +419,71 @@ describe("resolveAiAccess() — Wajib Login, Wajib BYOK (Free), Kuota 3x/Fitur/H
     }
     expect(consumeDailyFeatureQuota).not.toHaveBeenCalled();
   });
+
+  it("skipQuotaConsumption: true untuk akun Free dengan BYOK valid TIDAK memotong kuota ulang tetapi tetap menolak jika BYOK kosong", async () => {
+    const consumeDailyFeatureQuota = vi.fn();
+
+    // 1. Tanpa header BYOK -> tetap ditolak 403 BYOK_REQUIRED (dilarang fallback server key)
+    const denied = await resolveAiAccess(
+      {
+        featureKey: "interaction_check",
+        request: makeRequest(),
+        skipQuotaConsumption: true,
+      },
+      {
+        getAuthenticatedUser: vi.fn(async () => ({
+          id: "free-batch-1",
+          email: "freebatch@apotek.id",
+        })),
+        getUserProfile: vi.fn(async () =>
+          makeProfile({ id: "free-batch-1", tier: "free" }),
+        ),
+        consumeDailyFeatureQuota,
+        getServerGeminiApiKey: () => "server-key-forbidden",
+      },
+    );
+
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) {
+      expect(denied.status).toBe(403);
+      expect(denied.code).toBe("BYOK_REQUIRED");
+    }
+    expect(consumeDailyFeatureQuota).not.toHaveBeenCalled();
+
+    // 2. Dengan header BYOK valid -> diizinkan tanpa memotong kuota harian lagi
+    const allowed = await resolveAiAccess(
+      {
+        featureKey: "interaction_check",
+        request: makeRequest({
+          [BYOK_GEMINI_HEADER]: "AIzaSyFreeBatchValidKey_123",
+        }),
+        skipQuotaConsumption: true,
+      },
+      {
+        getAuthenticatedUser: vi.fn(async () => ({
+          id: "free-batch-1",
+          email: "freebatch@apotek.id",
+        })),
+        getUserProfile: vi.fn(async () =>
+          makeProfile({ id: "free-batch-1", tier: "free" }),
+        ),
+        consumeDailyFeatureQuota,
+        getServerGeminiApiKey: () => "server-key-forbidden",
+      },
+    );
+
+    expect(allowed).toEqual({
+      ok: true,
+      source: "byok",
+      apiKey: "AIzaSyFreeBatchValidKey_123",
+      userId: "free-batch-1",
+      role: "user",
+      tier: "free",
+      featureKey: "interaction_check",
+      quota: null,
+    });
+    expect(consumeDailyFeatureQuota).not.toHaveBeenCalled();
+  });
 });
 
 describe("drug-lazy-cache cache-hit vs cache-miss resolveAiApiKey gating", () => {
