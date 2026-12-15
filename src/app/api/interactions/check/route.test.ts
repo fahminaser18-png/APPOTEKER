@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiAccessDeniedError } from "@/lib/auth/ai-access";
-import type { InteractionCheckResponse } from "@/lib/clinical/interaction-engine";
+import { verifyInteractionBatchToken } from "@/lib/clinical/interaction-batch-token";
+import {
+  MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP,
+  type InteractionCheckResponse,
+} from "@/lib/clinical/interaction-engine";
 
 const mockGetAuthenticatedUser = vi.fn();
 const mockResolveAiAccess = vi.fn();
@@ -77,7 +81,7 @@ describe("POST /api/interactions/check", () => {
     expect(mockResolveAiAccess).not.toHaveBeenCalled();
   });
 
-  it("mengembalikan HTTP 400 bila jumlah obat kurang dari 2 atau lebih dari 6", async () => {
+  it(`mengembalikan HTTP 400 bila jumlah obat < 2 atau > ${MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP}, dan meloloskan validasi untuk 13 obat`, async () => {
     mockGetAuthenticatedUser.mockResolvedValue({ id: "user-1" });
 
     const resTooFew = await POST(
@@ -87,19 +91,50 @@ describe("POST /api/interactions/check", () => {
 
     const resTooMany = await POST(
       makePostRequest({
-        items: [
-          { name: "Obat A" },
-          { name: "Obat B" },
-          { name: "Obat C" },
-          { name: "Obat D" },
-          { name: "Obat E" },
-          { name: "Obat F" },
-          { name: "Obat G" },
-        ],
+        items: Array.from(
+          { length: MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP + 1 },
+          (_, index) => ({ name: `Obat ${index + 1}` }),
+        ),
       }),
     );
     expect(resTooMany.status).toBe(400);
     expect(mockRunInteractionCheck).not.toHaveBeenCalled();
+
+    mockRunInteractionCheck.mockResolvedValue({
+      resolvedIngredients: [],
+      unresolvedItems: [],
+      duplications: [],
+      interactions: [],
+      stats: {
+        totalInputItems: 13,
+        totalActiveIngredients: 13,
+        totalPairsChecked: 78,
+        duplicationCount: 0,
+        majorCount: 0,
+        moderateCount: 0,
+        minorCount: 0,
+        noneCount: 0,
+        unknownCount: 0,
+        unverifiedCount: 0,
+        cacheHits: 78,
+        cacheMisses: 0,
+        drugsComGroundedCount: 0,
+        secondaryGroundedCount: 0,
+      },
+      aiAccessUsed: false,
+      quota: null,
+      disclaimer: "Disclaimer klinis",
+    } satisfies InteractionCheckResponse);
+
+    const resThirteen = await POST(
+      makePostRequest({
+        items: Array.from({ length: 13 }, (_, index) => ({
+          name: `Obat ${index + 1}`,
+        })),
+      }),
+    );
+    expect(resThirteen.status).toBe(200);
+    expect(mockRunInteractionCheck).toHaveBeenCalledTimes(1);
   });
 
   it("mengembalikan HTTP 200 dengan payload lengkap dan meneruskan featureKey 'interaction_check' pada cache miss", async () => {
@@ -206,5 +241,74 @@ describe("POST /api/interactions/check", () => {
     const json = (await res.json()) as Record<string, unknown>;
     expect(json.code).toBe("BYOK_REQUIRED");
     expect(json.featureKey).toBe("interaction_check");
+  });
+
+  it("menerbitkan continuationToken HMAC valid saat batchMode='progressive' mengembalikan pendingPairs", async () => {
+    process.env.INTERACTION_BATCH_SECRET = "route-test-secret-key-32-chars";
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-progressive-1" });
+
+    const pendingPair = {
+      drugANorm: "acetaminophen",
+      drugBNorm: "warfarin",
+      drugADisplay: "Paracetamol",
+      drugBDisplay: "Warfarin",
+      drugAUsan: "Acetaminophen",
+      drugBUsan: "Warfarin",
+      drugASearchTerms: ["Acetaminophen", "Paracetamol"],
+      drugBSearchTerms: ["Warfarin"],
+      pairKey: "acetaminophen::warfarin",
+      drugASourceBrands: [],
+      drugBSourceBrands: [],
+    };
+
+    mockRunInteractionCheck.mockResolvedValue({
+      resolvedIngredients: [],
+      unresolvedItems: [],
+      duplications: [],
+      interactions: [],
+      pendingPairs: [pendingPair],
+      continuationToken: null,
+      batchSize: 4,
+      stats: {
+        totalInputItems: 2,
+        totalActiveIngredients: 2,
+        totalPairsChecked: 1,
+        duplicationCount: 0,
+        majorCount: 0,
+        moderateCount: 0,
+        minorCount: 0,
+        noneCount: 0,
+        unknownCount: 0,
+        unverifiedCount: 0,
+        cacheHits: 0,
+        cacheMisses: 1,
+        drugsComGroundedCount: 0,
+        secondaryGroundedCount: 0,
+      },
+      aiAccessUsed: true,
+      quota: null,
+      disclaimer: "Disclaimer",
+    });
+
+    const res = await POST(
+      makePostRequest({
+        items: [{ name: "Paracetamol" }, { name: "Warfarin" }],
+        batchMode: "progressive",
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as InteractionCheckResponse;
+    expect(typeof json.continuationToken).toBe("string");
+    expect(json.pendingPairs).toHaveLength(1);
+    expect(json.batchSize).toBe(4);
+
+    const verified = verifyInteractionBatchToken({
+      token: json.continuationToken!,
+      expectedUserId: "user-progressive-1",
+      requestedPairKeys: ["acetaminophen::warfarin"],
+      secret: "route-test-secret-key-32-chars",
+    });
+    expect(verified.ok).toBe(true);
   });
 });

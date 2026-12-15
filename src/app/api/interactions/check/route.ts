@@ -6,10 +6,12 @@ import {
 } from "@/lib/auth/ai-access";
 import {
   createDefaultInteractionEngineDeps,
+  INTERACTION_PROGRESSIVE_BATCH_SIZE,
   interactionCheckRequestSchema,
   runInteractionCheck,
   type ResolvedAiAccessForInteraction,
 } from "@/lib/clinical/interaction-engine";
+import { createInteractionBatchToken } from "@/lib/clinical/interaction-batch-token";
 import { isGeminiProviderAuthError } from "@/lib/services/interaction-lazy-cache";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
@@ -99,6 +101,14 @@ export async function POST(request: Request) {
     });
 
     const result = await runInteractionCheck(parsed.data, deps);
+
+    if (result.pendingPairs && result.pendingPairs.length > 0) {
+      result.continuationToken = createInteractionBatchToken({
+        userId: authUser.id,
+        pairKeys: result.pendingPairs.map((pair) => pair.pairKey),
+      });
+      result.batchSize = INTERACTION_PROGRESSIVE_BATCH_SIZE;
+    }
 
     return NextResponse.json(result, {
       status: 200,
