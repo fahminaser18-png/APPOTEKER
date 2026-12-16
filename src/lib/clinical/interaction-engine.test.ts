@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { AiAccessDeniedError } from "@/lib/auth/ai-access";
-import type { CanonicalInteractionPair } from "@/lib/clinical/drug-name-aliases";
 import {
+  buildCanonicalInteractionPair,
+  type CanonicalInteractionPair,
+} from "@/lib/clinical/drug-name-aliases";
+import {
+  computeInteractionStats,
+  createDefaultInteractionEngineDeps,
+  INTERACTION_PROGRESSIVE_BATCH_SIZE,
   interactionCheckRequestSchema,
+  MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP,
+  pendingInteractionPairSchema,
   resolveManualNameViaRxNav,
+  resolvePendingInteractionBatch,
   runInteractionCheck,
   sortInteractionResults,
   type InteractionEngineDeps,
@@ -184,23 +193,31 @@ function makeEngineDeps(
 }
 
 describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & Pengurutan", () => {
-  it("memvalidasi daftar 2 sampai 6 item obat dengan Zod", () => {
+  it("memvalidasi daftar 2 sampai 30 item obat dengan Zod (tanpa batas 6 obat) dan default batchMode='full'", () => {
+    expect(MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP).toBe(30);
+
     expect(
       interactionCheckRequestSchema.safeParse({ items: [{ name: "Warfarin" }] })
         .success,
     ).toBe(false);
 
+    const sevenItemsParsed = interactionCheckRequestSchema.safeParse({
+      items: Array.from({ length: 7 }, (_, i) => ({ name: `Obat ${i + 1}` })),
+    });
+    expect(sevenItemsParsed.success).toBe(true);
+    if (sevenItemsParsed.success) {
+      expect(sevenItemsParsed.data.batchMode).toBe("full");
+    }
+
+    const thirtyItemsParsed = interactionCheckRequestSchema.safeParse({
+      items: Array.from({ length: 30 }, (_, i) => ({ name: `Obat ${i + 1}` })),
+      batchMode: "progressive",
+    });
+    expect(thirtyItemsParsed.success).toBe(true);
+
     expect(
       interactionCheckRequestSchema.safeParse({
-        items: [
-          { name: "Obat 1" },
-          { name: "Obat 2" },
-          { name: "Obat 3" },
-          { name: "Obat 4" },
-          { name: "Obat 5" },
-          { name: "Obat 6" },
-          { name: "Obat 7" },
-        ],
+        items: Array.from({ length: 31 }, (_, i) => ({ name: `Obat ${i + 1}` })),
       }).success,
     ).toBe(false);
 
@@ -624,5 +641,289 @@ describe("interaction-engine — Validasi Input, Duplikasi Merek, Hemat Kuota & 
       "sulfamethoxazole",
       "trimethoprim",
     ]);
+  });
+
+  it("mendukung polifarmasi 13 obat sekaligus dan batchMode='progressive' mengembalikan cache hits + duplikasi instan + pendingPairs dengan 1x resolveAiAccess", async () => {
+    const thirteenDrugs = [
+      { name: "Captopril" },
+      { name: "Spironolactone" },
+      { name: "Furosemide" },
+      { name: "Amlodipine" },
+      { name: "Metformin" },
+      { name: "Glimepiride" },
+      { name: "Simvastatin" },
+      { name: "Aspirin" },
+      { name: "Clopidogrel" },
+      { name: "Omeprazole" },
+      { name: "Paracetamol" },
+      { name: "Ciprofloxacin" },
+      { name: "Digoxin" },
+    ];
+
+    const parsed = interactionCheckRequestSchema.safeParse({
+      items: thirteenDrugs,
+      batchMode: "progressive",
+    });
+    expect(parsed.success).toBe(true);
+
+    const resolveAiAccess = vi.fn(async () => ({
+      apiKey: "AIzaSyProgressiveKey_123",
+      quota: {
+        featureKey: "interaction_check" as const,
+        used: 1,
+        remaining: 2,
+        limit: 3,
+        resetAt: "00:00 WIB",
+        resetDate: "2026-12-15",
+      },
+    }));
+
+    const searchTavilyDrugsCom = vi.fn(async () => ({
+      status: "skipped" as const,
+      results: [],
+    }));
+
+    const deps = makeEngineDeps({
+      resolveAiAccess,
+      fetchCachedInteractionsBatch: vi.fn(
+        async (pairs: CanonicalInteractionPair[]) =>
+          pairs
+            .filter((p) => p.pairKey === "captopril::spironolactone")
+            .map((p) =>
+              makeCachedRow({
+                id: 77,
+                drug_a_norm: p.drugANorm,
+                drug_b_norm: p.drugBNorm,
+                drug_a_display: p.drugADisplay,
+                drug_b_display: p.drugBDisplay,
+                severity: "major",
+              }),
+            ),
+      ),
+      groundingDeps: {
+        ...makeEngineDeps().groundingDeps,
+        searchTavilyDrugsCom,
+      },
+    });
+
+    const result = await runInteractionCheck(
+      { items: thirteenDrugs, batchMode: "progressive" },
+      deps,
+    );
+
+    // C(13, 2) = 78 pasangan unik: 1 cache hit, 77 pendingPairs
+    expect(result.stats.totalInputItems).toBe(13);
+    expect(result.stats.totalActiveIngredients).toBe(13);
+    expect(result.stats.totalPairsChecked).toBe(78);
+    expect(result.stats.cacheHits).toBe(1);
+    expect(result.stats.cacheMisses).toBe(77);
+    expect(result.interactions).toHaveLength(1);
+    expect(result.interactions[0].pairKey).toBe("captopril::spironolactone");
+    expect(result.pendingPairs).toHaveLength(77);
+    expect(result.batchSize).toBe(INTERACTION_PROGRESSIVE_BATCH_SIZE);
+    expect(result.aiAccessUsed).toBe(true);
+    // Hanya 1x resolveAiAccess untuk seluruh 77 pasangan dan TIDAK mengeksekusi grounding di Fase 1
+    expect(resolveAiAccess).toHaveBeenCalledTimes(1);
+    expect(searchTavilyDrugsCom).not.toHaveBeenCalled();
+  });
+
+  it("batchMode='progressive' saat 100% cache hit TIDAK memanggil resolveAiAccess dan mengembalikan pendingPairs kosong", async () => {
+    const cachedRow = makeCachedRow({
+      drug_a_norm: "acetaminophen",
+      drug_b_norm: "warfarin",
+      drug_a_display: "Paracetamol",
+      drug_b_display: "Warfarin",
+      severity: "moderate",
+    });
+
+    const resolveAiAccess = vi.fn(async () => ({
+      apiKey: "AIzaSyShouldNotBeUsed",
+      quota: null,
+    }));
+
+    const deps = makeEngineDeps({
+      fetchCachedInteractionsBatch: vi.fn(async () => [cachedRow]),
+      resolveAiAccess,
+    });
+
+    const result = await runInteractionCheck(
+      {
+        items: [{ name: "Paracetamol" }, { name: "Warfarin" }],
+        batchMode: "progressive",
+      },
+      deps,
+    );
+
+    expect(resolveAiAccess).not.toHaveBeenCalled();
+    expect(result.aiAccessUsed).toBe(false);
+    expect(result.pendingPairs).toEqual([]);
+    expect(result.continuationToken).toBeNull();
+    expect(result.batchSize).toBe(INTERACTION_PROGRESSIVE_BATCH_SIZE);
+    expect(result.interactions).toHaveLength(1);
+  });
+
+  it("fetchCachedInteractionsBatch default memakai filter .in() (bukan .or() panjang) agar polifarmasi 13+ obat tidak terkena 414 URI Too Long", async () => {
+    const inCalls: Array<[string, string[]]> = [];
+    const orMock = vi.fn();
+    const fakeSupabase = {
+      from: () => ({
+        select: () => ({
+          in: (col: string, vals: string[]) => {
+            inCalls.push([col, vals]);
+            return {
+              in: (col2: string, vals2: string[]) => {
+                inCalls.push([col2, vals2]);
+                return Promise.resolve({ data: [], error: null });
+              },
+            };
+          },
+          or: orMock,
+        }),
+      }),
+    };
+
+    const defaultDeps = createDefaultInteractionEngineDeps(
+      fakeSupabase as unknown as Parameters<typeof createDefaultInteractionEngineDeps>[0],
+      {
+        resolveAiAccess: async () => ({ apiKey: "AIzaSyTest", quota: null }),
+      },
+    );
+
+    const pairs = [
+      buildCanonicalInteractionPair("Captopril", "Spironolactone")!,
+      buildCanonicalInteractionPair("Aspirin", "Warfarin")!,
+    ];
+    await defaultDeps.fetchCachedInteractionsBatch(pairs);
+
+    expect(orMock).not.toHaveBeenCalled();
+    expect(inCalls[0][0]).toBe("drug_a_norm");
+    expect(inCalls[1][0]).toBe("drug_b_norm");
+  });
+
+  it("resolvePendingInteractionBatch memproses batch pendingPairs, mempertahankan sourceBrands, mengurutkan hasil, dan computeInteractionStats akurat", async () => {
+    const emptyOut = await resolvePendingInteractionBatch(
+      [],
+      "AIzaSyMock",
+      makeGroundingDeps(),
+    );
+    expect(emptyOut).toEqual([]);
+
+    const pair1 = buildCanonicalInteractionPair("Aspirin", "Warfarin")!;
+    const pair2 = buildCanonicalInteractionPair("Captopril", "Furosemide")!;
+
+    const parsedPair1 = pendingInteractionPairSchema.parse({
+      ...pair1,
+      drugASourceBrands: ["Aspilet 80 mg"],
+      drugBSourceBrands: ["Simarc-2"],
+    });
+    const parsedPair2 = pendingInteractionPairSchema.parse({
+      ...pair2,
+    });
+
+    expect(parsedPair2.drugASourceBrands).toEqual([]);
+    expect(parsedPair2.drugBSourceBrands).toEqual([]);
+
+    const groundingDeps = makeGroundingDeps({
+      synthesizeInteractionJson: vi.fn(async ({ pair }) =>
+        JSON.stringify({
+          severity: pair.pairKey === pair1.pairKey ? "major" : "minor",
+          summary_id: "Ringkasan terverifikasi.",
+          mechanism_id: "Mekanisme terverifikasi.",
+          clinical_effect_id: "Efek klinis terverifikasi.",
+          management_id: "Pantau berkala.",
+          monitoring_parameters: ["INR"],
+        }),
+      ),
+    });
+
+    const outcomes = await resolvePendingInteractionBatch(
+      [parsedPair2, parsedPair1],
+      "AIzaSyMock",
+      groundingDeps,
+    );
+
+    expect(outcomes).toHaveLength(2);
+    expect(outcomes[0].pairKey).toBe(pair1.pairKey);
+    expect(outcomes[0].severity).toBe("major");
+    expect(outcomes[0].drugASourceBrands).toEqual(["Aspilet 80 mg"]);
+    expect(outcomes[0].drugBSourceBrands).toEqual(["Simarc-2"]);
+    expect(outcomes[1].pairKey).toBe(pair2.pairKey);
+    expect(outcomes[1].severity).toBe("minor");
+
+    const stats = computeInteractionStats({
+      totalInputItems: 4,
+      totalActiveIngredients: 4,
+      totalPairsChecked: 6,
+      duplicationCount: 1,
+      interactions: outcomes,
+      cacheHits: 4,
+      cacheMisses: 2,
+    });
+
+    expect(stats).toEqual({
+      totalInputItems: 4,
+      totalActiveIngredients: 4,
+      totalPairsChecked: 6,
+      duplicationCount: 1,
+      majorCount: 1,
+      moderateCount: 0,
+      minorCount: 1,
+      noneCount: 0,
+      unknownCount: 0,
+      unverifiedCount: 0,
+      cacheHits: 4,
+      cacheMisses: 2,
+      drugsComGroundedCount: 2,
+      secondaryGroundedCount: 0,
+    });
+  });
+
+  it("pendingInteractionPairSchema mengizinkan hingga 30 sourceBrands dan fetchCachedInteractionsBatch memecah query menjadi chunk maksimal 30", async () => {
+    const pair = buildCanonicalInteractionPair("Aspirin", "Warfarin")!;
+    const thirtyBrands = Array.from({ length: 30 }, (_, idx) => `Merek ${idx + 1}`);
+    const parsedMax30 = pendingInteractionPairSchema.parse({
+      ...pair,
+      drugASourceBrands: thirtyBrands,
+      drugBSourceBrands: thirtyBrands,
+    });
+    expect(parsedMax30.drugASourceBrands).toHaveLength(30);
+    expect(parsedMax30.drugBSourceBrands).toHaveLength(30);
+
+    expect(() =>
+      pendingInteractionPairSchema.parse({
+        ...pair,
+        drugASourceBrands: [...thirtyBrands, "Merek 31"],
+      }),
+    ).toThrow();
+
+    const sliceALengths: number[] = [];
+    const fakeSupabase = {
+      from: () => ({
+        select: () => ({
+          in: (_col: string, valsA: string[]) => {
+            sliceALengths.push(valsA.length);
+            return {
+              in: () => Promise.resolve({ data: [], error: null }),
+            };
+          },
+        }),
+      }),
+    };
+
+    const defaultDeps = createDefaultInteractionEngineDeps(
+      fakeSupabase as unknown as Parameters<typeof createDefaultInteractionEngineDeps>[0],
+      {
+        resolveAiAccess: async () => ({ apiKey: "AIzaSyTest", quota: null }),
+      },
+    );
+
+    const thirtyOnePairs = Array.from({ length: 31 }, (_, idx) =>
+      buildCanonicalInteractionPair(
+        `aa${String(idx).padStart(2, "0")}drug`,
+        "warfarin",
+      )!,
+    );
+    await defaultDeps.fetchCachedInteractionsBatch(thirtyOnePairs);
+    expect(sliceALengths).toEqual([30, 1]);
   });
 });

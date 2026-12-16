@@ -2,8 +2,13 @@ import {
   formatStrength,
   isSafeHttpUrl,
 } from "@/components/clinical/clinical-helpers";
-import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
+import type {
+  AiFeatureKey,
+  DailyFeatureQuotaSnapshot,
+} from "@/lib/auth/features";
 import {
+  MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP,
+  computeInteractionStats,
   sortInteractionResults,
   type InteractionCheckItemInput,
   type InteractionCheckRequestInput,
@@ -19,9 +24,10 @@ import type {
   InteractionReferenceLink,
   InteractionSeverity,
 } from "@/lib/services/interaction-lazy-cache";
+import type { ExtractedPrescriptionDrug } from "@/lib/services/prescription-ocr";
 
 export const MIN_INTERACTION_DRUGS = 2;
-export const MAX_INTERACTION_DRUGS = 6;
+export const MAX_INTERACTION_DRUGS = MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP;
 
 export interface InteractionBrandIngredientChip {
   id: string;
@@ -176,7 +182,7 @@ export type AddBuilderItemResult =
     };
 
 /**
- * Menambahkan obat ke daftar skrining dengan batas ketat 2-6 obat.
+ * Menambahkan obat ke daftar skrining hingga batas keamanan klinis (2-30 obat).
  * Mencegah entri identik ganda, tetapi tetap mengizinkan 2 merek lokal berbeda
  * yang memiliki zat aktif sama agar deteksi duplikasi zat aktif dapat bekerja.
  */
@@ -203,6 +209,84 @@ export function addInteractionBuilderItem(
   return {
     ok: true,
     items: [...current, candidate],
+  };
+}
+
+/**
+ * Mengonversi satu kandidat obat hasil bacaan gambar resep menjadi item builder
+ * daftar obat skrining dengan tetap mempertahankan relasi merek/generik bila cocok.
+ */
+export function toBuilderItemFromExtractedDrug(
+  drug: ExtractedPrescriptionDrug,
+): InteractionBuilderItem | null {
+  const cleanedName = normalizeWhitespace(drug.suggestedName);
+  if (cleanedName.length < 2) return null;
+
+  if (drug.matchedKind === "brand" && drug.productId) {
+    return {
+      key: `brand:${drug.productId}`,
+      kind: "brand",
+      productId: drug.productId,
+      label: cleanedName,
+      manufacturer: drug.brandManufacturer,
+      dosageForm: drug.dosageForm,
+      ingredients: drug.brandIngredients,
+    };
+  }
+
+  if (drug.matchedKind === "generic" && drug.ingredientId) {
+    return {
+      key: `generic:${drug.ingredientId}`,
+      kind: "generic",
+      ingredientId: drug.ingredientId,
+      label: cleanedName,
+      usanName: drug.usanName,
+      drugClass: drug.drugClass,
+    };
+  }
+
+  return buildManualBuilderItem(cleanedName);
+}
+
+/**
+ * Menambahkan atau mengganti daftar obat secara massal sambil mencegah entri identik
+ * ganda dan mematuhi batas keamanan maksimal 30 obat per sesi.
+ */
+export function addInteractionBuilderItemsBulk(
+  current: readonly InteractionBuilderItem[],
+  candidates: readonly InteractionBuilderItem[],
+  mode: "append" | "replace" = "append",
+): {
+  items: InteractionBuilderItem[];
+  addedCount: number;
+  skippedDuplicateCount: number;
+  truncatedByCapCount: number;
+} {
+  const next = mode === "replace" ? [] : [...current];
+  const existing = new Set(next.map((item) => item.key));
+  let addedCount = 0;
+  let skippedDuplicateCount = 0;
+  let truncatedByCapCount = 0;
+
+  for (const candidate of candidates) {
+    if (existing.has(candidate.key)) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    if (next.length >= MAX_INTERACTION_DRUGS) {
+      truncatedByCapCount += 1;
+      continue;
+    }
+    existing.add(candidate.key);
+    next.push(candidate);
+    addedCount += 1;
+  }
+
+  return {
+    items: next,
+    addedCount,
+    skippedDuplicateCount,
+    truncatedByCapCount,
   };
 }
 
@@ -545,9 +629,48 @@ export function mergeRetriedPairIntoResult(
   };
 }
 
+/**
+ * Menggabungkan satu batch hasil pemeriksaan interaksi progresif ke dalam state hasil utama,
+ * menyortir ulang tingkat keparahan (Major di atas), mengurangi daftar pending, dan menghitung ulang statistik.
+ */
+export function mergeBatchResultsIntoInteractionResponse(
+  current: InteractionCheckResponse,
+  batchOutcomes: readonly InteractionPairOutcome[],
+): InteractionCheckResponse {
+  const byKey = new Map<string, InteractionPairOutcome>();
+  for (const existing of current.interactions) {
+    byKey.set(existing.pairKey, existing);
+  }
+  for (const incoming of batchOutcomes) {
+    byKey.set(incoming.pairKey, incoming);
+  }
+
+  const mergedInteractions = sortInteractionResults(Array.from(byKey.values()));
+  const completedKeys = new Set(byKey.keys());
+  const remainingPending = (current.pendingPairs ?? []).filter(
+    (pair) => !completedKeys.has(pair.pairKey),
+  );
+
+  return {
+    ...current,
+    interactions: mergedInteractions,
+    pendingPairs: remainingPending,
+    stats: computeInteractionStats({
+      totalInputItems: current.stats.totalInputItems,
+      totalActiveIngredients: current.stats.totalActiveIngredients,
+      totalPairsChecked: current.stats.totalPairsChecked,
+      duplicationCount: current.duplications.length,
+      interactions: mergedInteractions,
+      cacheHits: current.stats.cacheHits,
+      cacheMisses: current.stats.cacheMisses,
+    }),
+  };
+}
+
 export interface InteractionApiErrorPayload {
   code?: string;
   action?: string;
+  featureKey?: AiFeatureKey | string;
   error?: string;
   limit?: number;
   resetAt?: string;
@@ -574,8 +697,8 @@ export type MappedInteractionApiError =
     };
 
 /**
- * Memetakan respons gagal dari layanan skrining ke pesan Bahasa Indonesia klinis
- * yang bersih tanpa membocorkan kode teknis maupun istilah rekayasa sistem.
+ * Memetakan respons gagal dari layanan skrining dan pembacaan screenshot resep
+ * ke pesan Bahasa Indonesia klinis yang bersih tanpa membocorkan kode teknis.
  */
 export function mapInteractionApiError(
   status: number,
@@ -585,12 +708,16 @@ export function mapInteractionApiError(
     return { type: "auth_required" };
   }
 
+  const featureKey = payload.featureKey ?? payload.quota?.featureKey;
+
   if (payload.code === "BYOK_REQUIRED") {
     return {
       type: "byok_required",
       isInvalidKey: false,
       message:
-        "Pasangan obat baru ini belum tersimpan pada data klinis cepat. Pada Akun Free, verifikasi referensi klinis memerlukan Gemini API Key pribadi (BYOK) di browser Anda.",
+        featureKey === "scan_resep"
+          ? "Pembacaan screenshot resep memerlukan Gemini API Key pribadi (BYOK) di browser Anda pada Akun Free."
+          : "Pasangan obat baru ini belum tersimpan pada data klinis cepat. Pada Akun Free, verifikasi referensi klinis memerlukan Gemini API Key pribadi (BYOK) di browser Anda.",
     };
   }
 
@@ -609,12 +736,17 @@ export function mapInteractionApiError(
   ) {
     const limit = payload.limit ?? payload.quota?.limit ?? 3;
     const resetAt = payload.resetAt ?? payload.quota?.resetAt ?? "00:00 WIB";
+    const quotaMessage =
+      featureKey === "scan_resep"
+        ? `Kuota harian pembacaan screenshot resep (${limit}/${limit}) hari ini sudah habis dan akan direset otomatis pukul ${resetAt}. Anda tetap dapat menyusun daftar obat secara manual tanpa memotong kuota.`
+        : `Kuota pencarian pasangan baru (${limit}/${limit}) fitur Cek Interaksi hari ini sudah habis dan akan direset otomatis pukul ${resetAt}. Pasangan obat yang sudah tersimpan tetap dapat diperiksa tanpa memotong kuota.`;
+
     return {
       type: "quota_exceeded",
       limit,
       resetAt,
       quota: payload.quota ?? null,
-      message: `Kuota pencarian pasangan baru (${limit}/${limit}) fitur Cek Interaksi hari ini sudah habis dan akan direset otomatis pukul ${resetAt}. Pasangan obat yang sudah tersimpan tetap dapat diperiksa tanpa memotong kuota.`,
+      message: quotaMessage,
     };
   }
 
@@ -627,11 +759,34 @@ export function mapInteractionApiError(
     };
   }
 
-  if (status === 400) {
+  if (payload.code === "INVALID_IMAGE") {
     return {
       type: "error",
       message:
-        "Daftar obat yang dipilih belum valid. Pastikan minimal 2 obat dan maksimal 6 obat telah terisi dengan benar.",
+        "Format gambar screenshot resep tidak didukung atau file rusak. Gunakan gambar berformat PNG, JPG, atau WebP.",
+    };
+  }
+
+  if (payload.code === "IMAGE_TOO_LARGE" || status === 413) {
+    return {
+      type: "error",
+      message:
+        "Ukuran gambar melebihi batas 5 MB. Perkecil atau potong area daftar obat pada screenshot lalu coba kembali.",
+    };
+  }
+
+  if (payload.code === "INVALID_BATCH_TOKEN") {
+    return {
+      type: "error",
+      message:
+        "Sesi pemeriksaan bertahap sudah berakhir atau tidak berlaku lagi. Tekan tombol Periksa Interaksi kembali untuk memulai sesi baru.",
+    };
+  }
+
+  if (status === 400) {
+    return {
+      type: "error",
+      message: `Daftar obat yang dipilih belum valid. Pastikan minimal ${MIN_INTERACTION_DRUGS} obat dan maksimal ${MAX_INTERACTION_DRUGS} obat telah terisi dengan benar.`,
     };
   }
 
@@ -694,6 +849,11 @@ export function formatInteractionSummaryForClipboard(
 
   lines.push("RINGKASAN SKRINING INTERAKSI OBAT — APPOTEKER");
   lines.push("============================================");
+  if ((result.pendingPairs?.length ?? 0) > 0) {
+    lines.push(
+      `PERHATIAN: Pemeriksaan belum selesai (${result.pendingPairs!.length} pasangan obat belum diverifikasi).`,
+    );
+  }
   lines.push("");
 
   lines.push("DAFTAR OBAT DIPERIKSA:");

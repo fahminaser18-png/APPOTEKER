@@ -26,6 +26,7 @@ import { cn } from "@/lib/utils";
 
 export interface InteractionDrugPickerProps {
   disabled?: boolean;
+  disabledPlaceholder?: string;
   existingKeys: ReadonlySet<string>;
   onSelectItem: (item: InteractionBuilderItem) => void;
   onUnauthorized?: () => void;
@@ -42,6 +43,7 @@ interface PickerOption {
 
 export function InteractionDrugPicker({
   disabled = false,
+  disabledPlaceholder,
   existingKeys,
   onSelectItem,
   onUnauthorized,
@@ -348,7 +350,7 @@ export function InteractionDrugPicker({
             onKeyDown={handleKeyDown}
             placeholder={
               disabled
-                ? "Batas maksimal 6 obat tercapai"
+                ? (disabledPlaceholder ?? "Input obat sementara dinonaktifkan")
                 : "Ketik merek lokal, zat aktif generik, atau nama manual..."
             }
             className="h-11 bg-background pr-10 pl-10 text-sm"
