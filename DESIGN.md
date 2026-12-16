@@ -65,7 +65,7 @@ Warna di Appoteker bukan hiasan, melainkan **kode keselamatan pasien**. Dilarang
 
 ### B. Desktop (Viewport 768px ke atas — Mahasiswa PKPA / Skripsi & Apoteker Klinis)
 - **Collapsible Left Sidebar** (lebar `240px`) menempel penuh di sisi kiri, memuat 6 fitur utama, indikator status akun (`Free Tester: x/3`, `BYOK Aktif`, atau `Pro`), serta tombol ganti Light/Dark Mode.
-- **Split-Pane Workspace (2 Kolom Sejajar):** Wajib diterapkan pada **Fitur 6 (Pengecek DRP/PCNE)** dan **Fitur 3 (Mini Literature Review)**—kolom kiri (`40%`) untuk form input, kolom kanan (`60%`) untuk hasil terstruktur agar pengguna dapat membandingkan data S/O dengan kode PCNE tanpa bolak-balik *scroll*.
+- **Alur Proses per Halaman (*Step-by-Step Multi-Page Workspace*):** Untuk modul kerja multi-tahap (seperti **Cek Interaksi**, **Fitur 6 Pengecek DRP/PCNE**, dan **Fitur 3 Mini Literature Review**), pisahkan setiap proses utama (Input/Susun Data → Konfirmasi HITL bila ada → Halaman Hasil Penuh) ke halaman terpisah penuh (*full-width*) disertai indikator langkah dan tombol kembali yang menjaga data input—hindari menumpuk form input dan hasil dalam satu layar *split-pane* sempit.
 
 ### C. Aturan Lebar Layar (Full-Width App Shell)
 - Pada viewport desktop (`768px` ke atas), Appoteker wajib menggunakan tata letak **Full-Width App Shell** (`w-full min-h-screen`): `DesktopSidebar` menempel di sisi kiri, *top bar* (bila ada) membentang penuh dari ujung ke ujung, dan area kerja utama mengisi penuh sisa lebar layar (`flex-1 w-full px-6 lg:px-8`).

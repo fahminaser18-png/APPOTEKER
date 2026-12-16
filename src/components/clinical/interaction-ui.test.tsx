@@ -41,7 +41,12 @@ import {
   runProgressiveInteractionBatchLoop,
   shouldShowAllClearInteractionBanner,
 } from "@/components/clinical/InteractionCheckerWorkspace";
+import { InteractionConfirmView } from "@/components/clinical/InteractionConfirmView";
 import { InteractionDrugPicker } from "@/components/clinical/InteractionDrugPicker";
+import { InteractionInputView } from "@/components/clinical/InteractionInputView";
+import { InteractionResultsView } from "@/components/clinical/InteractionResultsView";
+import { InteractionStepBar } from "@/components/clinical/InteractionStepBar";
+import { InteractionSessionProvider } from "@/components/clinical/interaction-session-context";
 import { DesktopSidebar } from "@/components/layout/DesktopSidebar";
 import { createEmptyDailyUsageMap } from "@/lib/auth/features";
 import type {
@@ -1323,24 +1328,41 @@ describe("PrescriptionDropzone & ConfirmationDrugList (HITL)", () => {
   });
 });
 
-describe("Task 9 — Workspace Integrasi Ctrl+V OCR HITL & Progressive Batch", () => {
-  it("InteractionCheckerWorkspace merender penghitung tanpa batas 6 obat dan strip impor screenshot Ctrl+V", () => {
+describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Hasil Skrining)", () => {
+  it("Halaman 1 (/interaksi — InteractionInputView) merender penghitung tanpa batas 6 obat, strip Ctrl+V, preset, dan tanpa panel split-pane hasil", () => {
+    mockPathname = "/interaksi";
     const html = renderToStaticMarkup(
-      React.createElement(InteractionCheckerWorkspace),
+      <InteractionSessionProvider>
+        <InteractionInputView />
+      </InteractionSessionProvider>,
     );
     expect(html).toContain("0 obat");
     expect(html).not.toContain("/6 obat");
     expect(html).not.toContain("2 hingga 6 obat");
     expect(html).not.toContain("Susun 2–6 Obat");
     expect(html).toContain("daftar obat pasien (termasuk resep polifarmasi)");
-    expect(html).toContain("Susun atau Tempel Screenshot Resep");
+    expect(html).toContain("Tambah Obat ke Daftar");
     expect(html).toContain("Ctrl+V");
+    expect(html).toContain("Cotrimoxazole + Captopril");
+    expect(html).not.toContain("Ringkasan Hasil Skrining");
     expect(html.toLowerCase()).not.toContain("uu pdp");
     expect((html.match(/data-variant="default"/g) ?? []).length).toBe(1);
   });
 
-  it("merender ConfirmationDrugList HITL di bawah picker saat stagedOcrItems tersedia dan menurunkan tombol Periksa Interaksi menjadi outline (maks 1 Primary CTA)", () => {
-    const stagedItems: ExtractedPrescriptionDrug[] = [
+  it("Halaman 2 (/interaksi/konfirmasi — InteractionConfirmView) menampilkan tombol fleksibel sesuai isi daftar (kosong >=2, kosong 1, terisi >0) serta guard akses langsung", () => {
+    mockPathname = "/interaksi/konfirmasi";
+
+    // Guard akses langsung tanpa hasil OCR
+    const emptyGuardHtml = renderToStaticMarkup(
+      <InteractionSessionProvider>
+        <InteractionConfirmView />
+      </InteractionSessionProvider>,
+    );
+    expect(emptyGuardHtml).toContain("Belum Ada Hasil Bacaan Screenshot Resep");
+    expect(emptyGuardHtml).toContain('href="/interaksi"');
+    expect((emptyGuardHtml.match(/data-variant="default"/g) ?? []).length).toBe(1);
+
+    const twoStagedItems: ExtractedPrescriptionDrug[] = [
       {
         id: "ocr-0",
         rawName: "Sanmol 500 mg",
@@ -1358,25 +1380,75 @@ describe("Task 9 — Workspace Integrasi Ctrl+V OCR HITL & Progressive Batch", (
         usanName: null,
         drugClass: null,
       },
+      {
+        id: "ocr-1",
+        rawName: "Captopril 25 mg",
+        suggestedName: "Captopril",
+        strength: "25 mg",
+        dosageForm: "Tablet",
+        confidence: "high",
+        matchedKind: "generic",
+        productId: null,
+        ingredientId: "33333333-3333-4333-8333-333333333333",
+        brandManufacturer: null,
+        brandIngredients: [],
+        usanName: "Captopril",
+        drugClass: "ACE Inhibitor",
+      },
     ];
 
-    const html = renderToStaticMarkup(
-      <InteractionCheckerWorkspace initialStagedOcrItems={stagedItems} />,
+    // Kondisi A1: Daftar sebelumnya kosong & >=2 obat valid -> Konfirmasi & Periksa Interaksi (Primary) + Simpan ke Daftar Dulu (Outline)
+    const emptyListTwoOcrHtml = renderToStaticMarkup(
+      <InteractionSessionProvider initialStagedOcrItems={twoStagedItems}>
+        <InteractionConfirmView />
+      </InteractionSessionProvider>,
     );
+    expect(emptyListTwoOcrHtml).toContain("Konfirmasi Daftar Obat Resep");
+    expect(emptyListTwoOcrHtml).toContain("Konfirmasi &amp; Periksa Interaksi");
+    expect(emptyListTwoOcrHtml).toContain("Simpan ke Daftar Dulu");
+    expect((emptyListTwoOcrHtml.match(/data-variant="default"/g) ?? []).length).toBe(1);
+    expect(emptyListTwoOcrHtml.toLowerCase()).not.toContain("uu pdp");
 
-    expect(html).toContain("Konfirmasi Obat Hasil Bacaan");
-    expect(html).toContain("Tambahkan ke Daftar");
-    expect(html).toContain("Periksa Interaksi");
-    // Hanya tombol konfirmasi HITL yang memakai variant default; Periksa Interaksi turun jadi outline
-    expect((html.match(/data-variant="default"/g) ?? []).length).toBe(1);
-    expect(html.toLowerCase()).not.toContain("uu pdp");
+    // Kondisi A2: Daftar sebelumnya kosong & hanya 1 obat valid -> Simpan ke Daftar (1 Obat)
+    const emptyListOneOcrHtml = renderToStaticMarkup(
+      <InteractionSessionProvider initialStagedOcrItems={[twoStagedItems[0]]}>
+        <InteractionConfirmView />
+      </InteractionSessionProvider>,
+    );
+    expect(emptyListOneOcrHtml).toContain("Simpan ke Daftar");
+    expect(emptyListOneOcrHtml).not.toContain("Konfirmasi &amp; Periksa Interaksi");
+    expect((emptyListOneOcrHtml.match(/data-variant="default"/g) ?? []).length).toBe(1);
+
+    // Kondisi B: Daftar sebelumnya sudah ada obat -> Tambahkan ke Daftar (Primary) + Ganti Daftar (Outline)
+    const existingListHtml = renderToStaticMarkup(
+      <InteractionSessionProvider
+        initialItems={[buildManualBuilderItem("Warfarin")!]}
+        initialStagedOcrItems={twoStagedItems}
+      >
+        <InteractionConfirmView />
+      </InteractionSessionProvider>,
+    );
+    expect(existingListHtml).toContain("Tambahkan ke Daftar");
+    expect(existingListHtml).toContain("Ganti Daftar");
+    expect((existingListHtml.match(/data-variant="default"/g) ?? []).length).toBe(1);
   });
 
-  it("merender daftar obat polifarmasi dengan kontainer gulir vertikal max-h-[420px] dan progres batch tanpa menyembunyikan hasil cache serta menahan banner aman hijau", () => {
+  it("Halaman 1 merender daftar 13 obat polifarmasi dengan kontainer max-h-[420px] lega, dan Halaman 3 (/interaksi/hasil) merender progres batch, duplikasi, serta menahan banner aman hijau", () => {
     const polypharmacyItems: InteractionBuilderItem[] = Array.from(
       { length: 13 },
       (_, idx) => buildManualBuilderItem(`Obat Polifarmasi ${idx + 1}`)!,
     );
+
+    mockPathname = "/interaksi";
+    const inputPolyHtml = renderToStaticMarkup(
+      <InteractionSessionProvider initialItems={polypharmacyItems}>
+        <InteractionInputView />
+      </InteractionSessionProvider>,
+    );
+    expect(inputPolyHtml).toContain("13 obat");
+    expect(inputPolyHtml).toContain("max-h-[420px]");
+    expect(inputPolyHtml).toContain("overflow-y-auto");
+    expect(inputPolyHtml).toContain("md:grid-cols-2");
 
     const partialAllSafeSoFar: InteractionCheckResponse = {
       resolvedIngredients: [],
@@ -1419,17 +1491,19 @@ describe("Task 9 — Workspace Integrasi Ctrl+V OCR HITL & Progressive Batch", (
       disclaimer: "Disclaimer klinis.",
     };
 
+    mockPathname = "/interaksi/hasil";
     const batchingHtml = renderToStaticMarkup(
-      <InteractionCheckerWorkspace
+      <InteractionSessionProvider
         initialItems={polypharmacyItems}
         initialResult={partialAllSafeSoFar}
         initialBatchProgress={{ completed: 4, total: 12 }}
-      />,
+      >
+        <InteractionResultsView />
+      </InteractionSessionProvider>,
     );
 
-    expect(batchingHtml).toContain("13 obat");
-    expect(batchingHtml).toContain("max-h-[420px]");
-    expect(batchingHtml).toContain("overflow-y-auto");
+    expect(batchingHtml).toContain("Obat Diperiksa");
+    expect(batchingHtml).toContain("Ubah Daftar Obat");
     expect(batchingHtml).toContain("4/12");
     expect(batchingHtml).toContain("pasangan baru diverifikasi");
     expect(batchingHtml).toContain("bg-brand-primary");
@@ -1455,11 +1529,13 @@ describe("Task 9 — Workspace Integrasi Ctrl+V OCR HITL & Progressive Batch", (
     };
 
     const batchingNoDupHtml = renderToStaticMarkup(
-      <InteractionCheckerWorkspace
+      <InteractionSessionProvider
         initialItems={polypharmacyItems}
         initialResult={zeroDupPartialResult}
         initialBatchProgress={{ completed: 4, total: 12 }}
-      />,
+      >
+        <InteractionResultsView />
+      </InteractionSessionProvider>,
     );
     expect(batchingNoDupHtml).toContain("4/12");
     expect(batchingNoDupHtml).toContain("pasangan baru diverifikasi");
@@ -1468,11 +1544,13 @@ describe("Task 9 — Workspace Integrasi Ctrl+V OCR HITL & Progressive Batch", (
     );
 
     const stoppedHtml = renderToStaticMarkup(
-      <InteractionCheckerWorkspace
+      <InteractionSessionProvider
         initialItems={polypharmacyItems}
         initialResult={zeroDupPartialResult}
         initialBatchWasStopped
-      />,
+      >
+        <InteractionResultsView />
+      </InteractionSessionProvider>,
     );
     expect(stoppedHtml).toContain("dihentikan sebelum selesai");
     expect(stoppedHtml).not.toContain(
@@ -1903,7 +1981,7 @@ describe("Final Whole-Branch Review Fixes", () => {
     );
   });
 
-  it("InteractionByokGateNotice memakai ctaVariant='outline' saat ConfirmationDrugList terbuka sehingga maks 1 Primary CTA di viewport", () => {
+  it("InteractionByokGateNotice menghormati ctaVariant dan halaman /interaksi/hasil menjaga maks 1 Primary CTA saat notice BYOK tampil", () => {
     const outlineHtml = renderToStaticMarkup(
       <InteractionByokGateNotice
         message="Kunci API pribadi diperlukan."
@@ -1922,46 +2000,115 @@ describe("Final Whole-Branch Review Fixes", () => {
     );
     expect(defaultHtml).toContain('data-variant="default"');
 
-    const stagedItems: ExtractedPrescriptionDrug[] = [
-      {
-        id: "ocr-0",
-        rawName: "Sanmol 500 mg",
-        suggestedName: "Sanmol",
-        strength: "500 mg",
-        dosageForm: "Tablet",
-        confidence: "high",
-        matchedKind: "brand",
-        productId: "11111111-1111-4111-8111-111111111111",
-        ingredientId: null,
-        brandManufacturer: "Sanbe Farma",
-        brandIngredients: [
-          { id: "pct", innName: "Paracetamol", strengthText: "500 mg" },
-        ],
-        usanName: null,
-        drugClass: null,
-      },
-    ];
-
+    mockPathname = "/interaksi/hasil";
     mockHasByokKey = false;
     try {
-      const combinedHtml = renderToStaticMarkup(
-        <InteractionCheckerWorkspace
-          initialStagedOcrItems={stagedItems}
+      const resultsByokHtml = renderToStaticMarkup(
+        <InteractionSessionProvider
+          initialItems={[
+            buildManualBuilderItem("Warfarin")!,
+            buildManualBuilderItem("Ibuprofen")!,
+          ]}
           initialAccessNotice={{
             type: "byok_required",
             isInvalidKey: false,
             message:
               "Pasangan obat baru memerlukan Gemini API Key pribadi (BYOK).",
           }}
-        />,
+        >
+          <InteractionResultsView />
+        </InteractionSessionProvider>,
       );
-      expect(combinedHtml).toContain("Tambahkan ke Daftar");
-      expect(combinedHtml).toContain("Atur API Key (BYOK)");
-      expect((combinedHtml.match(/data-variant="default"/g) ?? []).length).toBe(
-        1,
-      );
+      expect(resultsByokHtml).toContain("Atur API Key (BYOK)");
+      expect(resultsByokHtml).toContain("Ubah Daftar Obat");
+      expect(
+        (resultsByokHtml.match(/data-variant="default"/g) ?? []).length,
+      ).toBe(1);
     } finally {
       mockHasByokKey = true;
+      mockPathname = "/interaksi";
     }
+  });
+
+  it("Guard akses langsung pada /interaksi/konfirmasi & /interaksi/hasil dan stepper 3 tahap bekerja sesuai rute aktif", () => {
+    // 1. Guard /interaksi/konfirmasi saat belum ada hasil OCR
+    mockPathname = "/interaksi/konfirmasi";
+    const emptyConfirmHtml = renderToStaticMarkup(
+      <InteractionSessionProvider>
+        <InteractionConfirmView />
+      </InteractionSessionProvider>,
+    );
+    expect(emptyConfirmHtml).toContain("Belum Ada Hasil Bacaan Screenshot Resep");
+    expect(emptyConfirmHtml).toContain("Kembali ke Susun Obat");
+    expect(
+      (emptyConfirmHtml.match(/data-variant="default"/g) ?? []).length,
+    ).toBe(1);
+
+    // 2. Guard /interaksi/hasil saat 0 obat -> arahkan susun daftar obat
+    mockPathname = "/interaksi/hasil";
+    const emptyResultsHtml = renderToStaticMarkup(
+      <InteractionSessionProvider>
+        <InteractionResultsView />
+      </InteractionSessionProvider>,
+    );
+    expect(emptyResultsHtml).toContain("Belum Ada Hasil Skrining Interaksi");
+    expect(emptyResultsHtml).toContain("Susun Daftar Obat");
+    expect(
+      (emptyResultsHtml.match(/data-variant="default"/g) ?? []).length,
+    ).toBe(1);
+
+    // 3. Guard /interaksi/hasil saat >= 2 obat siap tapi belum diperiksa -> tombol Periksa Interaksi Sekarang
+    const readyResultsHtml = renderToStaticMarkup(
+      <InteractionSessionProvider
+        initialItems={[
+          buildManualBuilderItem("Warfarin")!,
+          buildManualBuilderItem("Ibuprofen")!,
+        ]}
+      >
+        <InteractionResultsView />
+      </InteractionSessionProvider>,
+    );
+    expect(readyResultsHtml).toContain("Daftar Obat Siap Diperiksa");
+    expect(readyResultsHtml).toContain("Periksa Interaksi Sekarang");
+    expect(readyResultsHtml).toContain("Ubah Daftar Obat");
+    expect(
+      (readyResultsHtml.match(/data-variant="default"/g) ?? []).length,
+    ).toBe(1);
+
+    // 4. InteractionStepBar menandai langkah aktif dengan aria-current="step" di tiap rute
+    mockPathname = "/interaksi";
+    const step1Html = renderToStaticMarkup(
+      <InteractionSessionProvider
+        initialItems={[
+          buildManualBuilderItem("Warfarin")!,
+          buildManualBuilderItem("Ibuprofen")!,
+        ]}
+      >
+        <InteractionStepBar />
+      </InteractionSessionProvider>,
+    );
+    expect(step1Html).toContain("Susun Obat");
+    expect(step1Html).toContain("Konfirmasi Resep");
+    expect(step1Html).toContain("Hasil Skrining");
+    expect(step1Html).toContain("2 obat");
+    expect(step1Html).toContain('aria-current="step"');
+
+    mockPathname = "/interaksi/hasil";
+    const step3Html = renderToStaticMarkup(
+      <InteractionSessionProvider
+        initialItems={[
+          buildManualBuilderItem("Warfarin")!,
+          buildManualBuilderItem("Ibuprofen")!,
+        ]}
+        initialResult={sampleFullResponse}
+      >
+        <InteractionStepBar />
+      </InteractionSessionProvider>,
+    );
+    expect(step3Html).toContain('href="/interaksi"');
+    expect(step3Html).toContain("Siap");
+    expect(step3Html).toContain('aria-current="step"');
+
+    mockPathname = "/interaksi";
   });
 });
