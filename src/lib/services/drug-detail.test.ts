@@ -253,5 +253,183 @@ describe("drug-detail service", () => {
       expect(presentationSelectArg).not.toContain("manufacturer");
       expect(presentationSelectArg).not.toContain("brand_name");
     });
+
+    it("resolves sibling routes for quick switching and falls back cleanly for legacy non-route slugs", async () => {
+      const fromMock = vi.fn().mockImplementation((table: string) => {
+        if (table === "active_ingredients") {
+          return {
+            select: vi.fn().mockImplementation((cols: string) => {
+              // Sibling query selects route_group without ingredient_synonyms
+              if (!cols.includes("ingredient_synonyms")) {
+                return {
+                  eq: vi.fn().mockResolvedValue({
+                    data: [
+                      {
+                        id: "ing-keto-oral",
+                        slug: "ketoconazole-oral",
+                        route_group: "oral",
+                        route_label_id: "Oral",
+                        clinical_synced_at: "2026-12-01T00:00:00.000Z",
+                        indications: "Infeksi jamur sistemik.",
+                      },
+                      {
+                        id: "ing-keto-topical",
+                        slug: "ketoconazole-topical",
+                        route_group: "topical",
+                        route_label_id: "Topikal",
+                        clinical_synced_at: "2026-12-01T00:00:00.000Z",
+                        indications: "Infeksi jamur kulit topikal.",
+                      },
+                    ],
+                    error: null,
+                  }),
+                };
+              }
+
+              return {
+                eq: vi.fn().mockImplementation((col: string, val: string) => {
+                  if (col === "slug" && val === "ketoconazole-topical") {
+                    return {
+                      maybeSingle: vi.fn().mockResolvedValue({
+                        data: {
+                          id: "ing-keto-topical",
+                          slug: "ketoconazole-topical",
+                          base_name_norm: "ketoconazole",
+                          route_group: "topical",
+                          route_label_id: "Topikal",
+                          inn_name: "Ketoconazole",
+                          usan_name: "Ketoconazole",
+                          rxcui: "6135",
+                          atc_code: "D01AC08",
+                          drug_class: "Antijamur Azol Topikal",
+                          indications: "Terapi topikal tinea dan dermatitis seboroik.",
+                          adult_dosing: "Oleskan krim 2% sekali sehari.",
+                          pediatric_dosing: "Informasi tidak tersedia pada referensi",
+                          renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+                          adverse_effects: null,
+                          pregnancy_profile: { source: "TGA Australia", category: "B3" },
+                          lactation_profile: { source: "lactmed", status: "safe", safety_level: "Aman" },
+                          raw_openfda_interactions: null,
+                          source_citations: [],
+                          needs_review: false,
+                          clinical_synced_at: "2026-12-01T00:00:00.000Z",
+                          ingredient_synonyms: [{ synonym_term: "Ketokonazol" }],
+                        },
+                        error: null,
+                      }),
+                    };
+                  }
+                  // Legacy slug lookup returns null -> fallback by base_name_norm
+                  if (col === "slug" && val === "ketoconazole") {
+                    return {
+                      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                    };
+                  }
+                  if (col === "base_name_norm" && val === "ketoconazole") {
+                    return {
+                      limit: vi.fn().mockResolvedValue({
+                        data: [
+                          {
+                            id: "ing-keto-topical",
+                            slug: "ketoconazole-topical",
+                            base_name_norm: "ketoconazole",
+                            route_group: "topical",
+                            route_label_id: "Topikal",
+                            inn_name: "Ketoconazole",
+                            usan_name: "Ketoconazole",
+                            rxcui: "6135",
+                            atc_code: "D01AC08",
+                            drug_class: "Antijamur Azol Topikal",
+                            indications: "Terapi topikal.",
+                            adult_dosing: "Oleskan krim 2%.",
+                            pediatric_dosing: null,
+                            renal_hepatic_adjustment: null,
+                            adverse_effects: null,
+                            pregnancy_profile: null,
+                            lactation_profile: null,
+                            raw_openfda_interactions: null,
+                            source_citations: [],
+                            needs_review: false,
+                            clinical_synced_at: "2026-12-01T00:00:00.000Z",
+                            ingredient_synonyms: [],
+                          },
+                          {
+                            id: "ing-keto-oral",
+                            slug: "ketoconazole-oral",
+                            base_name_norm: "ketoconazole",
+                            route_group: "oral",
+                            route_label_id: "Oral",
+                            inn_name: "Ketoconazole",
+                            usan_name: "Ketoconazole",
+                            rxcui: "6135",
+                            atc_code: "J02AB02",
+                            drug_class: "Antijamur Azol Sistemik",
+                            indications: "Infeksi jamur sistemik.",
+                            adult_dosing: "200 mg sekali sehari.",
+                            pediatric_dosing: null,
+                            renal_hepatic_adjustment: null,
+                            adverse_effects: null,
+                            pregnancy_profile: null,
+                            lactation_profile: null,
+                            raw_openfda_interactions: null,
+                            source_citations: [],
+                            needs_review: false,
+                            clinical_synced_at: "2026-12-01T00:00:00.000Z",
+                            ingredient_synonyms: [],
+                          },
+                        ],
+                        error: null,
+                      }),
+                    };
+                  }
+                  return {
+                    maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                  };
+                }),
+              };
+            }),
+          };
+        }
+
+        // product_ingredients presentations
+        return {
+          select: vi.fn().mockReturnValue({
+            in: vi.fn().mockResolvedValue({
+              data: [
+                { strength_value: 2, strength_unit: "%", drug_products: { dosage_form: "Krim" } },
+                { strength_value: 200, strength_unit: "mg", drug_products: { dosage_form: "Tablet" } },
+              ],
+              error: null,
+            }),
+            eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+          }),
+        };
+      });
+
+      const supabase = { from: fromMock } as unknown as SupabaseClient;
+
+      const topicalDetail = await getGenericDetailBySlug("ketoconazole-topical", supabase);
+      expect(topicalDetail).not.toBeNull();
+      expect(topicalDetail?.ingredient.route_group).toBe("topical");
+      expect(topicalDetail?.ingredient.route_label_id).toBe("Topikal");
+      expect(topicalDetail?.siblingRoutes).toEqual([
+        {
+          routeGroup: "oral",
+          routeLabelId: "Oral",
+          slug: "ketoconazole-oral",
+          isCachedInDb: true,
+          hasClinicalProfile: true,
+        },
+      ]);
+      // Topical page filters out Tablet presentation and keeps Krim
+      expect(topicalDetail?.presentations).toEqual([
+        { dosageForm: "Krim", strengths: ["2 %"], productCount: 1 },
+      ]);
+
+      // Legacy slug "ketoconazole" does NOT 404 — resolves to highest-priority existing route (oral)
+      const legacyResolved = await getGenericDetailBySlug("ketoconazole", supabase);
+      expect(legacyResolved).not.toBeNull();
+      expect(legacyResolved?.ingredient.slug).toBe("ketoconazole-oral");
+    });
   });
 });

@@ -1,10 +1,15 @@
 import { cache } from "react";
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { GenericDetailView } from "@/components/clinical/GenericDetailView";
 import { extractPregnancyCategory } from "@/components/clinical/clinical-helpers";
 import { AppShell } from "@/components/layout/AppShell";
+import {
+  discoverAvailableRoutesFromOpenFda,
+  getRouteLabelId,
+  isSpecificRouteGroup,
+} from "@/lib/clinical/route-taxonomy";
 import { getGenericDetailBySlug } from "@/lib/services/drug-detail";
 import {
   createDefaultDrugLazyCacheDeps,
@@ -12,7 +17,7 @@ import {
   refreshStaleIngredientInBackground,
 } from "@/lib/services/drug-lazy-cache";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { createPublicSupabaseClient } from "@/lib/supabase/server";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -31,8 +36,11 @@ function normalizeRouteSlug(raw: string): string {
 const loadGenericDetail = cache(async (slug: string) => {
   const cleanSlug = normalizeRouteSlug(slug);
   if (!cleanSlug) return null;
-  const supabase = createPublicSupabaseClient();
-  return getGenericDetailBySlug(cleanSlug, supabase);
+  const supabase = await createServerSupabaseClient();
+  return getGenericDetailBySlug(cleanSlug, supabase, {
+    discoverRoutes: (term) =>
+      discoverAvailableRoutesFromOpenFda(term, { timeoutMs: 2_500 }),
+  });
 });
 
 export async function generateMetadata({
@@ -57,7 +65,11 @@ export async function generateMetadata({
     .map((p) => p.dosageForm)
     .join(", ");
 
-  const pageTitle = `${ingredient.inn_name} — Monografi Dosis, Kehamilan TGA & Menyusui`;
+  const hasSpecificRoute = isSpecificRouteGroup(ingredient.route_group);
+  const routeSuffix = hasSpecificRoute
+    ? ` (${ingredient.route_label_id || getRouteLabelId(ingredient.route_group)})`
+    : "";
+  const pageTitle = `${ingredient.inn_name}${routeSuffix} — Monografi Dosis, Kehamilan TGA & Menyusui`;
 
   // Tanpa nama pabrik maupun merek pada metadata halaman Mode Generik
   const descParts = [
@@ -93,10 +105,16 @@ export async function generateMetadata({
 
 export default async function GenericDetailPage({ params }: GenericPageProps) {
   const { slug } = await params;
+  const cleanSlug = normalizeRouteSlug(slug);
   const data = await loadGenericDetail(slug);
 
   if (!data) {
     notFound();
+  }
+
+  // Arahkan rapi slug lama (non-rute) ke slug kanonik rute jika entri lama telah dipisah
+  if (data.ingredient.slug !== cleanSlug) {
+    redirect(`/obat/generik/${encodeURIComponent(data.ingredient.slug)}`);
   }
 
   // Background refresh jika data klinis > 180 hari (AGENTS.md §6.4)

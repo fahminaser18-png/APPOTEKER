@@ -6,7 +6,20 @@ import {
   type FdaPregnancyLetter,
 } from "@/components/clinical/clinical-helpers";
 import {
+  buildRouteSeparatedSlug,
+  compareRouteGroupPriority,
+  getRouteLabelId,
+  isSpecificRouteGroup,
+  mapIndonesianDosageFormToRouteGroup,
+  normalizeBaseIngredientName,
+  normalizeRouteGroup,
+  type DiscoveredOpenFdaRouteOption,
+  type RouteGroup,
+} from "@/lib/clinical/route-taxonomy";
+import {
+  canonicalizeIngredientName,
   normalizeWhitespace,
+  slugify,
   type DrugProductSourceType,
 } from "@/lib/drugs/normalize";
 
@@ -20,15 +33,29 @@ export const drugSearchParamsSchema = z.object({
         .min(2, "Kata kunci pencarian minimal 2 karakter.")
         .max(120, "Kata kunci pencarian maksimal 120 karakter."),
     ),
-  mode: z.enum(["brand", "generic"]).default("brand"),
+  mode: z.enum(["brand", "generic"]).default("generic"),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
 export type DrugSearchParams = z.infer<typeof drugSearchParamsSchema>;
 
+export interface SearchDrugsOptions {
+  /**
+   * Lookup cepat agregasi rute openFDA (opsional). Apabila diberikan pada Mode Generik,
+   * hasil dengan baris legacy (`unspecified`) atau belum ada di DB akan diperkaya dengan
+   * pilihan rute nyata yang tersedia di openFDA (mis. Oral vs Topikal).
+   */
+  discoverRoutes?: (
+    usanOrGenericName: string,
+  ) => Promise<DiscoveredOpenFdaRouteOption[]>;
+}
+
 export interface BrandSearchIngredientSummary {
   id: string;
   slug: string;
+  base_name_norm?: string;
+  route_group?: RouteGroup;
+  route_label_id?: string;
   inn_name: string;
   usan_name: string | null;
   strength_value: number | null;
@@ -57,6 +84,14 @@ export interface BrandSearchItem {
 export interface GenericSearchItem {
   id: string;
   slug: string;
+  base_name_norm?: string;
+  route_group?: RouteGroup;
+  route_label_id?: string;
+  /**
+   * Bernilai true apabila item adalah opsi rute nyata dari openFDA yang belum
+   * tersimpan sebagai baris terpisah di `active_ingredients` (akan memicu lazy-cache per rute saat diklik).
+   */
+  is_route_discovery_candidate?: boolean;
   inn_name: string;
   usan_name: string | null;
   rxcui: string | null;
@@ -67,7 +102,7 @@ export interface GenericSearchItem {
   clinical_synced_at: string | null;
   needs_review: boolean;
   matched_term: string;
-  matched_via: "inn_name" | "usan_name" | "synonym";
+  matched_via: "inn_name" | "usan_name" | "synonym" | "openfda_route";
   similarity_score: number;
   synonyms: string[];
 }
@@ -260,8 +295,18 @@ export function isEligibleClinicalMatch(
 }
 
 function compareMatchPriority(
-  a: { metrics: ClinicalMatchMetrics; sim: number; label: string },
-  b: { metrics: ClinicalMatchMetrics; sim: number; label: string },
+  a: {
+    metrics: ClinicalMatchMetrics;
+    sim: number;
+    label: string;
+    routeGroup?: RouteGroup;
+  },
+  b: {
+    metrics: ClinicalMatchMetrics;
+    sim: number;
+    label: string;
+    routeGroup?: RouteGroup;
+  },
 ): number {
   if (a.metrics.isExact !== b.metrics.isExact) return a.metrics.isExact ? -1 : 1;
   if (a.metrics.isWordExact !== b.metrics.isWordExact) {
@@ -274,7 +319,9 @@ function compareMatchPriority(
     return a.metrics.bestEditDist - b.metrics.bestEditDist;
   }
   if (b.sim !== a.sim) return b.sim - a.sim;
-  return a.label.localeCompare(b.label, "id");
+  const labelCmp = a.label.localeCompare(b.label, "id");
+  if (labelCmp !== 0) return labelCmp;
+  return compareRouteGroupPriority(a.routeGroup, b.routeGroup);
 }
 
 export function filterAndPruneBrandResults(
@@ -353,6 +400,51 @@ function getBestGenericMetrics(
   return { metrics: bestMetrics, matchedLower: bestMatchedLower };
 }
 
+function normalizeGenericSearchItem(item: GenericSearchItem): GenericSearchItem {
+  const routeGroup = normalizeRouteGroup(item.route_group);
+  const baseNameNorm =
+    typeof item.base_name_norm === "string" && item.base_name_norm.trim().length > 0
+      ? item.base_name_norm.trim().toLowerCase()
+      : normalizeBaseIngredientName(item.inn_name);
+  return {
+    ...item,
+    base_name_norm: baseNameNorm,
+    route_group: routeGroup,
+    route_label_id:
+      typeof item.route_label_id === "string" && item.route_label_id.trim().length > 0
+        ? item.route_label_id.trim()
+        : getRouteLabelId(routeGroup),
+    synonyms: Array.isArray(item.synonyms) ? item.synonyms : [],
+  };
+}
+
+/**
+ * Apabila sebuah `base_name_norm` sudah memiliki baris rute spesifik (mis. oral & topikal),
+ * sembunyikan baris legacy `unspecified` dari hasil pencarian Mode Generik agar tidak membingungkan.
+ */
+function suppressLegacyUnspecifiedWhenSpecificExists(
+  items: GenericSearchItem[],
+): GenericSearchItem[] {
+  const basesWithSpecificRoute = new Set<string>();
+  for (const item of items) {
+    const base = item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name);
+    if (isSpecificRouteGroup(item.route_group)) {
+      basesWithSpecificRoute.add(base);
+    }
+  }
+
+  return items.filter((item) => {
+    const base = item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name);
+    if (
+      !isSpecificRouteGroup(item.route_group) &&
+      basesWithSpecificRoute.has(base)
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export function filterAndPruneGenericResults(
   query: string,
   items: GenericSearchItem[],
@@ -361,7 +453,8 @@ export function filterAndPruneGenericResults(
   const qLen = qNorm.length;
 
   const evaluated = items
-    .map((item) => {
+    .map((raw) => {
+      const item = normalizeGenericSearchItem(raw);
       const { metrics, matchedLower } = getBestGenericMetrics(qNorm, item);
       return {
         item,
@@ -369,6 +462,7 @@ export function filterAndPruneGenericResults(
         matchedLower,
         sim: item.similarity_score,
         label: item.inn_name,
+        routeGroup: item.route_group,
       };
     })
     .filter((entry) => isEligibleClinicalMatch(qLen, entry.metrics, entry.sim));
@@ -407,7 +501,9 @@ export function filterAndPruneGenericResults(
   });
 
   pruned.sort(compareMatchPriority);
-  return pruned.map((entry) => entry.item);
+  return suppressLegacyUnspecifiedWhenSpecificExists(
+    pruned.map((entry) => entry.item),
+  );
 }
 
 function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
@@ -441,6 +537,9 @@ interface FallbackProductRow {
       | {
           id: string;
           slug: string;
+          base_name_norm?: string | null;
+          route_group?: RouteGroup | null;
+          route_label_id?: string | null;
           inn_name: string;
           usan_name: string | null;
           pregnancy_profile: Record<string, unknown> | null;
@@ -450,6 +549,9 @@ interface FallbackProductRow {
       | Array<{
           id: string;
           slug: string;
+          base_name_norm?: string | null;
+          route_group?: RouteGroup | null;
+          route_label_id?: string | null;
           inn_name: string;
           usan_name: string | null;
           pregnancy_profile: Record<string, unknown> | null;
@@ -486,6 +588,9 @@ async function fallbackSearchBrand(
         active_ingredients (
           id,
           slug,
+          base_name_norm,
+          route_group,
+          route_label_id,
           inn_name,
           usan_name,
           pregnancy_profile,
@@ -524,9 +629,15 @@ async function fallbackSearchBrand(
           ? ing.pregnancy_profile.category.trim()
           : null;
       const fdaDetails = parseFdaPregnancyDetails(ing.pregnancy_profile);
+      const routeGroup = normalizeRouteGroup(ing.route_group);
       ingredients.push({
         id: ing.id,
         slug: ing.slug,
+        base_name_norm:
+          ing.base_name_norm?.trim().toLowerCase() ||
+          normalizeBaseIngredientName(ing.inn_name),
+        route_group: routeGroup,
+        route_label_id: ing.route_label_id?.trim() || getRouteLabelId(routeGroup),
         inn_name: ing.inn_name,
         usan_name: ing.usan_name,
         strength_value: link.strength_value,
@@ -562,6 +673,9 @@ async function fallbackSearchBrand(
 interface FallbackIngredientRow {
   id: string;
   slug: string;
+  base_name_norm?: string | null;
+  route_group?: RouteGroup | null;
+  route_label_id?: string | null;
   inn_name: string;
   usan_name: string | null;
   rxcui: string | null;
@@ -587,12 +701,12 @@ async function fallbackSearchGeneric(
       .from("active_ingredients")
       .select(
         `
-        id, slug, inn_name, usan_name, rxcui, atc_code, drug_class,
+        id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class,
         pregnancy_profile, lactation_profile, clinical_synced_at, needs_review,
         ingredient_synonyms ( synonym_term )
       `,
       )
-      .or(`inn_name.ilike.${pattern},usan_name.ilike.${pattern}`)
+      .or(`inn_name.ilike.${pattern},usan_name.ilike.${pattern},base_name_norm.ilike.${pattern}`)
       .limit(limit),
     supabase
       .from("ingredient_synonyms")
@@ -600,7 +714,7 @@ async function fallbackSearchGeneric(
         `
         synonym_term,
         active_ingredients (
-          id, slug, inn_name, usan_name, rxcui, atc_code, drug_class,
+          id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class,
           pregnancy_profile, lactation_profile, clinical_synced_at, needs_review,
           ingredient_synonyms ( synonym_term )
         )
@@ -631,10 +745,16 @@ async function fallbackSearchGeneric(
     const matchedVia = innMatches ? "inn_name" : "usan_name";
     const matchedTerm = innMatches ? row.inn_name : row.usan_name ?? row.inn_name;
     const score = toScore(matchedTerm);
+    const routeGroup = normalizeRouteGroup(row.route_group);
 
     byId.set(row.id, {
       id: row.id,
       slug: row.slug,
+      base_name_norm:
+        row.base_name_norm?.trim().toLowerCase() ||
+        normalizeBaseIngredientName(row.inn_name),
+      route_group: routeGroup,
+      route_label_id: row.route_label_id?.trim() || getRouteLabelId(routeGroup),
       inn_name: row.inn_name,
       usan_name: row.usan_name,
       rxcui: row.rxcui,
@@ -663,9 +783,15 @@ async function fallbackSearchGeneric(
     const score = toScore(entry.synonym_term);
     const existing = byId.get(ing.id);
     if (!existing || score > existing.similarity_score) {
+      const routeGroup = normalizeRouteGroup(ing.route_group);
       byId.set(ing.id, {
         id: ing.id,
         slug: ing.slug,
+        base_name_norm:
+          ing.base_name_norm?.trim().toLowerCase() ||
+          normalizeBaseIngredientName(ing.inn_name),
+        route_group: routeGroup,
+        route_label_id: ing.route_label_id?.trim() || getRouteLabelId(routeGroup),
         inn_name: ing.inn_name,
         usan_name: ing.usan_name,
         rxcui: ing.rxcui,
@@ -684,11 +810,21 @@ async function fallbackSearchGeneric(
   }
 
   return Array.from(byId.values())
-    .sort((a, b) => b.similarity_score - a.similarity_score || a.inn_name.localeCompare(b.inn_name))
+    .sort(
+      (a, b) =>
+        b.similarity_score - a.similarity_score ||
+        a.inn_name.localeCompare(b.inn_name) ||
+        compareRouteGroupPriority(a.route_group, b.route_group),
+    )
     .slice(0, limit);
 }
 
-async function hydrateBrandFdaPregnancy(
+/**
+ * Mencocokkan zat aktif produk merek ke baris `active_ingredients` dengan `route_group`
+ * yang sesuai `drug_products.dosage_form` (tetap fallback aman ke baris yang terhubung
+ * di `product_ingredients` bila rute belum terpecah), sekaligus menghidrasi status FDA Hamil.
+ */
+async function hydrateBrandIngredientsWithRouteAndFda(
   items: BrandSearchItem[],
   supabase: SupabaseClient,
 ): Promise<BrandSearchItem[]> {
@@ -696,9 +832,116 @@ async function hydrateBrandFdaPregnancy(
     return items;
   }
 
+  // 1. Kumpulkan base_name_norm untuk produk merek yang bentuk sediaannya memetakan ke rute spesifik
+  const baseNamesNeeded = new Set<string>();
+  for (const item of items) {
+    const productRoute = mapIndonesianDosageFormToRouteGroup(item.dosage_form);
+    if (!isSpecificRouteGroup(productRoute)) continue;
+    for (const ing of item.ingredients) {
+      const ingRoute = normalizeRouteGroup(ing.route_group);
+      if (ingRoute !== productRoute) {
+        const base =
+          ing.base_name_norm?.trim().toLowerCase() ||
+          normalizeBaseIngredientName(ing.inn_name);
+        if (base) baseNamesNeeded.add(base);
+      }
+    }
+  }
+
+  const routeMatchedByKey = new Map<
+    string,
+    {
+      id: string;
+      slug: string;
+      base_name_norm: string;
+      route_group: RouteGroup;
+      route_label_id: string;
+      pregnancy_profile: Record<string, unknown> | null;
+      clinical_synced_at: string | null;
+      indications: string | null;
+    }
+  >();
+
+  if (baseNamesNeeded.size > 0) {
+    const { data: routeRows, error: routeError } = await supabase
+      .from("active_ingredients")
+      .select(
+        "id, slug, base_name_norm, route_group, route_label_id, pregnancy_profile, clinical_synced_at, indications",
+      )
+      .in("base_name_norm", Array.from(baseNamesNeeded));
+
+    if (!routeError && Array.isArray(routeRows)) {
+      for (const row of routeRows as Array<{
+        id: string;
+        slug: string;
+        base_name_norm: string;
+        route_group: RouteGroup;
+        route_label_id: string;
+        pregnancy_profile: Record<string, unknown> | null;
+        clinical_synced_at: string | null;
+        indications: string | null;
+      }>) {
+        const rg = normalizeRouteGroup(row.route_group);
+        if (row.base_name_norm && isSpecificRouteGroup(rg)) {
+          routeMatchedByKey.set(`${row.base_name_norm.toLowerCase()}::${rg}`, {
+            ...row,
+            route_group: rg,
+            route_label_id: row.route_label_id || getRouteLabelId(rg),
+          });
+        }
+      }
+    }
+  }
+
+  // Terapkan substitusi rute yang cocok bila tersedia di DB (fallback aman ke baris asli bila belum ada)
+  const routeAlignedItems = items.map((item) => {
+    const productRoute = mapIndonesianDosageFormToRouteGroup(item.dosage_form);
+    return {
+      ...item,
+      ingredients: item.ingredients.map((ing) => {
+        const base =
+          ing.base_name_norm?.trim().toLowerCase() ||
+          normalizeBaseIngredientName(ing.inn_name);
+        if (isSpecificRouteGroup(productRoute)) {
+          const matched = routeMatchedByKey.get(`${base}::${productRoute}`);
+          if (matched) {
+            const isTgaProfile =
+              matched.pregnancy_profile &&
+              typeof matched.pregnancy_profile.source === "string" &&
+              matched.pregnancy_profile.source.toLowerCase().includes("tga");
+            const tgaCategory =
+              isTgaProfile &&
+              typeof matched.pregnancy_profile?.category === "string" &&
+              matched.pregnancy_profile.category.trim().length > 0
+                ? matched.pregnancy_profile.category.trim()
+                : ing.pregnancy_category;
+            const fda = parseFdaPregnancyDetails(matched.pregnancy_profile);
+
+            return {
+              ...ing,
+              id: matched.id,
+              slug: matched.slug,
+              base_name_norm: matched.base_name_norm,
+              route_group: matched.route_group,
+              route_label_id: matched.route_label_id,
+              pregnancy_category: tgaCategory,
+              fda_pregnancy_format: fda.isSynced ? fda.format : null,
+              fda_pregnancy_category: fda.isSynced ? fda.category : null,
+              has_clinical_profile: Boolean(
+                matched.clinical_synced_at || matched.indications,
+              ),
+            };
+          }
+        }
+        return ing;
+      }),
+    };
+  });
+
+  // 2. Hidrasi profil FDA Hamil untuk sisa zat aktif yang sudah sinkron tetapi belum memiliki ringkasan FDA
   const ingredientIds = Array.from(
     new Set(
-      items.flatMap((item) =>
+      routeAlignedItems.flatMap((item) =>
         item.ingredients
           .filter(
             (ing) =>
@@ -710,7 +953,7 @@ async function hydrateBrandFdaPregnancy(
   );
 
   if (ingredientIds.length === 0) {
-    return items;
+    return routeAlignedItems;
   }
 
   const { data, error } = await supabase
@@ -719,7 +962,7 @@ async function hydrateBrandFdaPregnancy(
     .in("id", ingredientIds);
 
   if (error || !Array.isArray(data)) {
-    return items;
+    return routeAlignedItems;
   }
 
   const byId = new Map<
@@ -738,7 +981,7 @@ async function hydrateBrandFdaPregnancy(
     });
   }
 
-  return items.map((item) => ({
+  return routeAlignedItems.map((item) => ({
     ...item,
     ingredients: item.ingredients.map((ing) => {
       const hydrated = byId.get(ing.id);
@@ -752,9 +995,174 @@ async function hydrateBrandFdaPregnancy(
   }));
 }
 
+async function enrichGenericResultsWithOpenFdaRoutes(
+  query: string,
+  items: GenericSearchItem[],
+  limit: number,
+  discoverRoutes: (
+    usanOrGenericName: string,
+  ) => Promise<DiscoveredOpenFdaRouteOption[]>,
+): Promise<GenericSearchItem[]> {
+  const canonicalQuery = canonicalizeIngredientName(query);
+
+  // Kasus 1: DB kosong -> cek rute nyata di openFDA untuk nama generik kanonik
+  if (items.length === 0) {
+    const lookupTerm = canonicalQuery.usanName ?? canonicalQuery.innName;
+    let fdaRoutes: DiscoveredOpenFdaRouteOption[] = [];
+    try {
+      fdaRoutes = await discoverRoutes(lookupTerm);
+    } catch {
+      fdaRoutes = [];
+    }
+
+    if (fdaRoutes.length === 0) {
+      return [];
+    }
+
+    const baseNameNorm = normalizeBaseIngredientName(canonicalQuery.innName);
+    const baseSlug = slugify(canonicalQuery.innName) || slugify(baseNameNorm);
+
+    return fdaRoutes.slice(0, limit).map((route) => ({
+      id: `route-candidate:${baseNameNorm}:${route.routeGroup}`,
+      slug: buildRouteSeparatedSlug(baseSlug, route.routeGroup),
+      base_name_norm: baseNameNorm,
+      route_group: route.routeGroup,
+      route_label_id: route.routeLabelId,
+      is_route_discovery_candidate: true,
+      inn_name: canonicalQuery.innName,
+      usan_name: canonicalQuery.usanName,
+      rxcui: null,
+      atc_code: null,
+      drug_class: null,
+      pregnancy_profile: null,
+      lactation_profile: null,
+      clinical_synced_at: null,
+      needs_review: false,
+      matched_term: query,
+      matched_via: "openfda_route",
+      similarity_score: 0.95,
+      synonyms: canonicalQuery.synonyms,
+    }));
+  }
+
+  // Kasus 2: DB memiliki hasil -> perkaya HANYA zat aktif dominan teratas bila 1 base_name_norm
+  // atau hasil teratas adalah exact match (mencegah fan-out pada pencarian prefix pendek seperti "am")
+  const distinctBases = Array.from(
+    new Set(
+      items.map(
+        (item) => item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name),
+      ),
+    ),
+  );
+  const topItem = items[0];
+  const topBase =
+    topItem.base_name_norm ?? normalizeBaseIngredientName(topItem.inn_name);
+  const topMetrics = evaluateClinicalMatch(
+    normalizeWhitespace(query).toLowerCase(),
+    topItem.matched_term || topItem.inn_name,
+  );
+  const shouldInspectTopBase =
+    distinctBases.length === 1 || topMetrics.isExact || topMetrics.isWordExact;
+
+  if (!shouldInspectTopBase) {
+    return items;
+  }
+
+  const lookupTerm = topItem.usan_name ?? topItem.inn_name;
+  let fdaRoutes: DiscoveredOpenFdaRouteOption[] = [];
+  try {
+    fdaRoutes = await discoverRoutes(lookupTerm);
+  } catch {
+    fdaRoutes = [];
+  }
+
+  if (fdaRoutes.length === 0) {
+    return items;
+  }
+
+  const topBaseItems = items.filter(
+    (item) =>
+      (item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name)) ===
+      topBase,
+  );
+  const otherItems = items.filter(
+    (item) =>
+      (item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name)) !==
+      topBase,
+  );
+
+  const existingByRoute = new Map<RouteGroup, GenericSearchItem>();
+  for (const item of topBaseItems) {
+    const rg = normalizeRouteGroup(item.route_group);
+    if (!existingByRoute.has(rg)) {
+      existingByRoute.set(rg, item);
+    }
+  }
+
+  const legacyTemplate =
+    existingByRoute.get("unspecified") ?? topBaseItems[0];
+  const baseSlug = slugify(legacyTemplate.inn_name) || slugify(topBase);
+
+  // Salin profil TGA dari baris legacy bila tersedia (tanpa menyalin ringkasan FDA rute lain)
+  const inheritedTgaProfile = (() => {
+    const prof = legacyTemplate.pregnancy_profile;
+    if (
+      prof &&
+      typeof prof.source === "string" &&
+      prof.source.toLowerCase().includes("tga")
+    ) {
+      const cleaned: Record<string, unknown> = { ...prof };
+      delete cleaned.fda;
+      delete cleaned.openfda_summary;
+      return cleaned;
+    }
+    return null;
+  })();
+
+  const combinedRouteMap = new Map<RouteGroup, GenericSearchItem>();
+  for (const [rg, existingItem] of existingByRoute.entries()) {
+    if (isSpecificRouteGroup(rg)) {
+      combinedRouteMap.set(rg, existingItem);
+    }
+  }
+
+  for (const route of fdaRoutes) {
+    if (!combinedRouteMap.has(route.routeGroup)) {
+      combinedRouteMap.set(route.routeGroup, {
+        id: `route-candidate:${topBase}:${route.routeGroup}`,
+        slug: buildRouteSeparatedSlug(baseSlug, route.routeGroup),
+        base_name_norm: topBase,
+        route_group: route.routeGroup,
+        route_label_id: route.routeLabelId,
+        is_route_discovery_candidate: true,
+        inn_name: legacyTemplate.inn_name,
+        usan_name: legacyTemplate.usan_name,
+        rxcui: legacyTemplate.rxcui,
+        atc_code: legacyTemplate.atc_code,
+        drug_class: legacyTemplate.drug_class,
+        pregnancy_profile: inheritedTgaProfile,
+        lactation_profile: null,
+        clinical_synced_at: null,
+        needs_review: false,
+        matched_term: legacyTemplate.matched_term,
+        matched_via: legacyTemplate.matched_via,
+        similarity_score: legacyTemplate.similarity_score,
+        synonyms: legacyTemplate.synonyms,
+      });
+    }
+  }
+
+  const expandedTopItems = Array.from(combinedRouteMap.values()).sort((a, b) =>
+    compareRouteGroupPriority(a.route_group, b.route_group),
+  );
+
+  return [...expandedTopItems, ...otherItems].slice(0, limit);
+}
+
 export async function searchDrugs(
   params: DrugSearchParams,
   supabase: SupabaseClient,
+  options: SearchDrugsOptions = {},
 ): Promise<DrugSearchResult> {
   if (params.mode === "brand") {
     const { data, error } = await supabase.rpc("search_drugs_by_brand", {
@@ -768,7 +1176,11 @@ export async function searchDrugs(
           "[drug-search] RPC search_drugs_by_brand belum tersedia di database. Jalankan supabase/migrations/002_drug_search_and_moderation.sql untuk mengaktifkan fuzzy pg_trgm penuh.",
         );
         const rawItems = await fallbackSearchBrand(params.q, params.limit, supabase);
-        const items = filterAndPruneBrandResults(params.q, rawItems);
+        const prunedItems = filterAndPruneBrandResults(params.q, rawItems);
+        const items = await hydrateBrandIngredientsWithRouteAndFda(
+          prunedItems,
+          supabase,
+        );
         return {
           mode: "brand",
           query: params.q,
@@ -786,7 +1198,10 @@ export async function searchDrugs(
       ingredients: Array.isArray(item.ingredients) ? item.ingredients : [],
     }));
     const prunedItems = filterAndPruneBrandResults(params.q, rawItems);
-    const items = await hydrateBrandFdaPregnancy(prunedItems, supabase);
+    const items = await hydrateBrandIngredientsWithRouteAndFda(
+      prunedItems,
+      supabase,
+    );
 
     return {
       mode: "brand",
@@ -798,42 +1213,72 @@ export async function searchDrugs(
     };
   }
 
-  const { data, error } = await supabase.rpc("search_drugs_by_generic", {
-    p_query: params.q,
-    p_limit: params.limit,
-  });
+  const runGenericDbLookup = async (
+    term: string,
+  ): Promise<{
+    rawItems: GenericSearchItem[];
+    searchEngine: "pg_trgm_rpc" | "ilike_fallback";
+  }> => {
+    const { data, error } = await supabase.rpc("search_drugs_by_generic", {
+      p_query: term,
+      p_limit: params.limit,
+    });
 
-  if (error) {
-    if (isMissingRpcError(error)) {
-      console.warn(
-        "[drug-search] RPC search_drugs_by_generic belum tersedia di database. Jalankan supabase/migrations/002_drug_search_and_moderation.sql untuk mengaktifkan fuzzy pg_trgm penuh.",
-      );
-      const rawItems = await fallbackSearchGeneric(params.q, params.limit, supabase);
-      const items = filterAndPruneGenericResults(params.q, rawItems);
-      return {
-        mode: "generic",
-        query: params.q,
-        items,
-        total: items.length,
-        canDiscover: items.length === 0,
-        meta: { searchEngine: "ilike_fallback" },
-      };
+    if (error) {
+      if (isMissingRpcError(error)) {
+        console.warn(
+          "[drug-search] RPC search_drugs_by_generic belum tersedia di database. Jalankan supabase/migrations/008_active_ingredients_route_separation.sql untuk mengaktifkan fuzzy pg_trgm penuh.",
+        );
+        const fallbackItems = await fallbackSearchGeneric(term, params.limit, supabase);
+        return { rawItems: fallbackItems, searchEngine: "ilike_fallback" };
+      }
+      throw new Error(`Pencarian generik gagal: ${error.message}`);
     }
-    throw new Error(`Pencarian generik gagal: ${error.message}`);
+
+    return {
+      rawItems: ((data ?? []) as GenericSearchItem[]).map(normalizeGenericSearchItem),
+      searchEngine: "pg_trgm_rpc",
+    };
+  };
+
+  let lookup = await runGenericDbLookup(params.q);
+  let effectiveFilterTerm = params.q;
+  let prunedItems = filterAndPruneGenericResults(effectiveFilterTerm, lookup.rawItems);
+
+  // Apabila ejaan lokal Indonesia (mis. "ketokonazol", "kloramfenikol", "betametason") belum
+  // tercatat sebagai sinonim di DB, cocokkan otomatis dengan nama INN kanoniknya.
+  const canonical = canonicalizeIngredientName(params.q);
+  if (
+    prunedItems.length === 0 &&
+    canonical.innName.toLowerCase() !== params.q.toLowerCase()
+  ) {
+    const canonicalLookup = await runGenericDbLookup(canonical.innName);
+    const canonicalPruned = filterAndPruneGenericResults(
+      canonical.innName,
+      canonicalLookup.rawItems,
+    );
+    if (canonicalPruned.length > 0) {
+      lookup = canonicalLookup;
+      effectiveFilterTerm = canonical.innName;
+      prunedItems = canonicalPruned;
+    }
   }
 
-  const rawItems = ((data ?? []) as GenericSearchItem[]).map((item) => ({
-    ...item,
-    synonyms: Array.isArray(item.synonyms) ? item.synonyms : [],
-  }));
-  const items = filterAndPruneGenericResults(params.q, rawItems);
+  const finalItems = options.discoverRoutes
+    ? await enrichGenericResultsWithOpenFdaRoutes(
+        params.q,
+        prunedItems,
+        params.limit,
+        options.discoverRoutes,
+      )
+    : prunedItems;
 
   return {
     mode: "generic",
     query: params.q,
-    items,
-    total: items.length,
-    canDiscover: items.length === 0,
-    meta: { searchEngine: "pg_trgm_rpc" },
+    items: finalItems,
+    total: finalItems.length,
+    canDiscover: finalItems.length === 0,
+    meta: { searchEngine: lookup.searchEngine },
   };
 }

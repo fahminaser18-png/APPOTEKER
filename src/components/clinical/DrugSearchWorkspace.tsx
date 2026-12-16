@@ -40,6 +40,13 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
 import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
+import {
+  formatGenericRouteDisplayTitle,
+  getRouteLabelId,
+  isSpecificRouteGroup,
+  normalizeRouteGroup,
+  type RouteGroup,
+} from "@/lib/clinical/route-taxonomy";
 import type {
   ActiveIngredientRecord,
   BrandDiscoveryResult,
@@ -337,23 +344,62 @@ function BrandResultCard({
   );
 }
 
+function RouteBadge({
+  routeGroup,
+  routeLabelId,
+}: {
+  routeGroup?: RouteGroup | null;
+  routeLabelId?: string | null;
+}) {
+  const normalized = normalizeRouteGroup(routeGroup);
+  const label = routeLabelId?.trim() || getRouteLabelId(normalized);
+  const isSpecific = isSpecificRouteGroup(normalized);
+
+  return (
+    <span
+      data-route-group={normalized}
+      className={
+        isSpecific
+          ? "inline-flex shrink-0 items-center rounded-md border border-brand-primary/30 bg-brand-primary/10 px-2 py-0.5 text-xs font-medium text-brand-primary"
+          : "inline-flex shrink-0 items-center rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+      }
+    >
+      {label}
+    </span>
+  );
+}
+
 function GenericResultCard({
   item,
   onNavigate,
+  onSelectRouteCandidate,
 }: {
   item: GenericSearchItem;
   onNavigate: (href: string) => void;
+  onSelectRouteCandidate?: (item: GenericSearchItem) => void;
 }) {
   const detailHref = `/obat/generik/${item.slug}`;
+  const isDiscoveryCandidate = Boolean(item.is_route_discovery_candidate);
+  const routeGroup = normalizeRouteGroup(item.route_group);
+  const routeLabel = item.route_label_id?.trim() || getRouteLabelId(routeGroup);
+  const displayTitle = formatGenericRouteDisplayTitle(item.inn_name, routeGroup);
   const tgaCategory = extractPregnancyCategory(item.pregnancy_profile);
   const fdaPregnancy = parseFdaPregnancyDetails(item.pregnancy_profile);
   const lactationLevel = extractLactationLevel(item.lactation_profile);
+
+  function triggerOpen() {
+    if (isDiscoveryCandidate && onSelectRouteCandidate) {
+      onSelectRouteCandidate(item);
+      return;
+    }
+    onNavigate(detailHref);
+  }
 
   return (
     <article
       onClick={(event) => {
         if (!shouldIgnoreCardNavigation(event)) {
-          onNavigate(detailHref);
+          triggerOpen();
         }
       }}
       className="group flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
@@ -361,14 +407,27 @@ function GenericResultCard({
       <div className="flex flex-1 flex-col gap-3 p-4 md:p-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <h3 className="text-base font-semibold tracking-tight text-foreground">
-              <Link
-                href={detailHref}
-                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {item.inn_name}
-              </Link>
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-semibold tracking-tight text-foreground">
+                {isDiscoveryCandidate ? (
+                  <button
+                    type="button"
+                    onClick={triggerOpen}
+                    className="rounded-sm text-left outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {displayTitle}
+                  </button>
+                ) : (
+                  <Link
+                    href={detailHref}
+                    className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {displayTitle}
+                  </Link>
+                )}
+              </h3>
+              <RouteBadge routeGroup={routeGroup} routeLabelId={routeLabel} />
+            </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
               {item.usan_name &&
               item.usan_name.toLowerCase() !== item.inn_name.toLowerCase() ? (
@@ -391,7 +450,11 @@ function GenericResultCard({
           lactationLevel={lactationLevel}
           needsReview={item.needs_review}
           verifiedLabel={
-            item.clinical_synced_at ? "Referensi Klinis Tersimpan" : null
+            item.clinical_synced_at
+              ? "Referensi Klinis Tersimpan"
+              : isDiscoveryCandidate
+                ? `Sediaan ${routeLabel} (openFDA)`
+                : null
           }
           compact={!item.clinical_synced_at}
         />
@@ -416,7 +479,9 @@ function GenericResultCard({
                 : "size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
             }
           />
-          {item.atc_code ? (
+          {isDiscoveryCandidate ? (
+            <span>Siap dimuat khusus rute {routeLabel}</span>
+          ) : item.atc_code ? (
             <span>
               ATC{" "}
               <span className="font-mono tabular-nums text-foreground">
@@ -427,17 +492,32 @@ function GenericResultCard({
             <span>Monografi zat aktif generik</span>
           )}
         </span>
-        <Link
-          href={detailHref}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
-        >
-          <span>Buka Monografi</span>
-          <ArrowRight
-            className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-        </Link>
+        {isDiscoveryCandidate ? (
+          <button
+            type="button"
+            onClick={triggerOpen}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
+          >
+            <span>Muat Monografi {routeLabel}</span>
+            <ArrowRight
+              className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </button>
+        ) : (
+          <Link
+            href={detailHref}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
+          >
+            <span>Buka Monografi</span>
+            <ArrowRight
+              className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </Link>
+        )}
       </div>
     </article>
   );
@@ -467,14 +547,25 @@ function DiscoveredGenericCard({
       <div className="flex flex-col gap-4 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="text-lg font-semibold tracking-tight text-foreground">
-              <Link
-                href={detailHref}
-                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {ingredient.inn_name}
-              </Link>
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg font-semibold tracking-tight text-foreground">
+                <Link
+                  href={detailHref}
+                  className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {formatGenericRouteDisplayTitle(
+                    ingredient.inn_name,
+                    ingredient.route_group,
+                  )}
+                </Link>
+              </h3>
+              {isSpecificRouteGroup(ingredient.route_group) ? (
+                <RouteBadge
+                  routeGroup={ingredient.route_group}
+                  routeLabelId={ingredient.route_label_id}
+                />
+              ) : null}
+            </div>
             {ingredient.drug_class ? (
               <p className="mt-0.5 text-sm text-muted-foreground">
                 {ingredient.drug_class}
@@ -647,7 +738,7 @@ export interface DrugSearchWorkspaceProps {
 }
 
 export function DrugSearchWorkspace({
-  initialMode = "brand",
+  initialMode = "generic",
   initialQuery = "",
 }: DrugSearchWorkspaceProps = {}) {
   const router = useRouter();
@@ -750,6 +841,15 @@ export function DrugSearchWorkspace({
     setMode(nextMode);
     setValidationMessage(null);
     resetResults();
+    if (typeof window !== "undefined") {
+      const nextUrl = new URL(window.location.href);
+      if (nextMode === "brand") {
+        nextUrl.searchParams.set("mode", "brand");
+      } else {
+        nextUrl.searchParams.delete("mode");
+      }
+      window.history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}`);
+    }
   }
 
   async function executeSearch(targetMode: SearchMode, rawTerm: string) {
@@ -851,6 +951,63 @@ export function DrugSearchWorkspace({
     } catch {
       setErrorMessage(
         "Koneksi terputus saat mencari data obat. Periksa jaringan lalu coba kembali.",
+      );
+    } finally {
+      setIsSearching(false);
+    }
+  }
+
+  async function handleSelectRouteDiscoveryCandidate(item: GenericSearchItem) {
+    const routeGroup = normalizeRouteGroup(item.route_group);
+    const routeLabel = item.route_label_id?.trim() || getRouteLabelId(routeGroup);
+
+    setIsSearching(true);
+    setErrorMessage(null);
+    setAccessNotice(null);
+    setGenericNotFoundMessage(null);
+    setLoadingStageText(
+      `Menyiapkan monografi ${item.inn_name} (${routeLabel}) dari referensi openFDA & LactMed...`,
+    );
+
+    try {
+      const response = await fetch("/api/drugs/discover", {
+        method: "POST",
+        headers: buildAiRequestHeaders({
+          "Content-Type": "application/json",
+        }),
+        body: JSON.stringify({
+          mode: "generic",
+          q: item.inn_name,
+          ...(isSpecificRouteGroup(routeGroup) ? { route: routeGroup } : {}),
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as
+        | (GenericDiscoveryResult & { quota?: DailyFeatureQuotaSnapshot | null })
+        | DiscoverErrorPayload;
+
+      if (response.ok && "found" in data && data.found) {
+        if (data.quota) {
+          updateFeatureQuota(data.quota);
+        } else if (data.source === "discovered") {
+          void refreshAccount();
+        }
+        router.push(`/obat/generik/${data.ingredient.slug}`);
+        return;
+      }
+
+      if (handleDiscoverDenied(response.status, data as DiscoverErrorPayload)) {
+        return;
+      }
+
+      setErrorMessage(
+        "error" in data && data.error
+          ? data.error
+          : `Gagal menyiapkan monografi ${item.inn_name} (${routeLabel}) dari referensi internasional.`,
+      );
+    } catch {
+      setErrorMessage(
+        "Koneksi terputus saat menghubungi referensi klinis internasional.",
       );
     } finally {
       setIsSearching(false);
@@ -1130,7 +1287,7 @@ export function DrugSearchWorkspace({
 
         {/* Kartu Pencarian Full-Width */}
         <div className="w-full overflow-hidden rounded-xl border border-border bg-card">
-          {/* Bar Segmented Control Mode Merek | Mode Generik */}
+          {/* Bar Segmented Control Mode Generik | Mode Merek */}
           <div className="flex flex-col gap-2 border-b border-border bg-muted/25 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5">
             <Tabs
               value={mode}
@@ -1142,17 +1299,6 @@ export function DrugSearchWorkspace({
                 className="grid h-10 w-full grid-cols-2 rounded-lg border border-border bg-muted p-1 sm:w-[290px]"
               >
                 <TabsTrigger
-                  value="brand"
-                  className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
-                >
-                  <Pill
-                    className="size-4 shrink-0"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Mode Merek</span>
-                </TabsTrigger>
-                <TabsTrigger
                   value="generic"
                   className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
                 >
@@ -1163,6 +1309,17 @@ export function DrugSearchWorkspace({
                   />
                   <span>Mode Generik</span>
                 </TabsTrigger>
+                <TabsTrigger
+                  value="brand"
+                  className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
+                >
+                  <Pill
+                    className="size-4 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Mode Merek</span>
+                </TabsTrigger>
               </TabsList>
             </Tabs>
 
@@ -1172,9 +1329,9 @@ export function DrugSearchWorkspace({
                 className="size-1.5 shrink-0 rounded-full bg-brand-primary"
               />
               <span>
-                {mode === "brand"
-                  ? "Katalog merek dagang Indonesia dan referensi global"
-                  : "Profil zat aktif klinis, dosis, kehamilan TGA, dan LactMed"}
+                {mode === "generic"
+                  ? "Profil zat aktif per rute sediaan, dosis, kehamilan TGA, dan LactMed"
+                  : "Katalog merek dagang Indonesia dan referensi global"}
               </span>
             </p>
           </div>
@@ -1429,6 +1586,9 @@ export function DrugSearchWorkspace({
                 key={item.id}
                 item={item}
                 onNavigate={navigateToDetail}
+                onSelectRouteCandidate={(candidate) =>
+                  void handleSelectRouteDiscoveryCandidate(candidate)
+                }
               />
             ))}
           </div>
@@ -1537,6 +1697,49 @@ export function DrugSearchWorkspace({
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 text-foreground">
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                    <ShieldCheck
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <h2 className="text-sm font-semibold tracking-tight">
+                    Monografi Generik per Rute &amp; TGA/LactMed
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                  01
+                </span>
+              </div>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Bandingkan dosis, keamanan ibu hamil, laktasi, dan penyesuaian
+                ginjal atau hati secara terpisah untuk sediaan oral, topikal,
+                injeksi, maupun oftalmik.
+              </p>
+            </div>
+            <div className="border-t border-border bg-muted/20 px-4 py-2.5 md:px-5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => focusSearchInMode("generic")}
+                className="h-9 gap-1.5 bg-card px-3 text-xs"
+              >
+                <span>Mulai di Mode Generik</span>
+                <ArrowRight
+                  className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </Button>
+            </div>
+          </div>
+
+          <div className="group flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/40">
+            <div className="flex flex-1 flex-col gap-2.5 p-4 md:p-5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 text-foreground">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
                     <Pill
                       className="size-4"
                       strokeWidth={1.75}
@@ -1548,7 +1751,7 @@ export function DrugSearchWorkspace({
                   </h2>
                 </div>
                 <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
-                  01
+                  02
                 </span>
               </div>
               <p className="text-sm leading-relaxed text-muted-foreground">
@@ -1565,48 +1768,6 @@ export function DrugSearchWorkspace({
                 className="h-9 gap-1.5 bg-card px-3 text-xs"
               >
                 <span>Mulai di Mode Merek</span>
-                <ArrowRight
-                  className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-              </Button>
-            </div>
-          </div>
-
-          <div className="group flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/40">
-            <div className="flex flex-1 flex-col gap-2.5 p-4 md:p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5 text-foreground">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
-                    <ShieldCheck
-                      className="size-4"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                  </span>
-                  <h2 className="text-sm font-semibold tracking-tight">
-                    Kehamilan TGA &amp; Menyusui LactMed
-                  </h2>
-                </div>
-                <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
-                  02
-                </span>
-              </div>
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                Bandingkan profil keamanan ibu hamil, laktasi, penyesuaian
-                ginjal atau hati, serta sitasi rujukan pada setiap zat aktif.
-              </p>
-            </div>
-            <div className="border-t border-border bg-muted/20 px-4 py-2.5 md:px-5">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => focusSearchInMode("generic")}
-                className="h-9 gap-1.5 bg-card px-3 text-xs"
-              >
-                <span>Mulai di Mode Generik</span>
                 <ArrowRight
                   className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
                   strokeWidth={1.75}

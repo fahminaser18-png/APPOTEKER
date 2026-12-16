@@ -58,7 +58,7 @@ function isGeminiProviderAuthError(error: unknown): boolean {
 
 async function handleDiscover(
   request: Request,
-  rawInput: { mode?: unknown; q?: unknown },
+  rawInput: { mode?: unknown; q?: unknown; route?: unknown },
 ) {
   // 1. Wajib login pada seluruh endpoint /api/drugs/*
   const authUser = await getAuthenticatedUser(request);
@@ -152,6 +152,7 @@ async function handleDiscover(
 
     const result = await discoverGenericDrug(parsed.data.q, deps, {
       scheduleBackground,
+      routeGroup: parsed.data.route,
     });
 
     if (!result.found) {
@@ -206,6 +207,7 @@ export async function GET(request: Request) {
   return handleDiscover(request, {
     mode: searchParams.get("mode") ?? undefined,
     q: searchParams.get("q") ?? "",
+    route: searchParams.get("route") ?? undefined,
   });
 }
 
@@ -226,5 +228,6 @@ export async function POST(request: Request) {
   return handleDiscover(request, {
     mode: record.mode,
     q: record.q,
+    route: record.route,
   });
 }

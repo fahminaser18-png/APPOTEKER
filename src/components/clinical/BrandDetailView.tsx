@@ -27,6 +27,11 @@ import {
   pickStrictestTgaCategory,
 } from "@/components/clinical";
 import { IngredientMonographView } from "@/components/clinical/IngredientMonographView";
+import {
+  getRouteLabelId,
+  isSpecificRouteGroup,
+  normalizeRouteGroup,
+} from "@/lib/clinical/route-taxonomy";
 import type { BrandDetailData, BrandDetailIngredient } from "@/lib/services/drug-detail";
 import type { ActiveIngredientRecord } from "@/lib/services/drug-lazy-cache";
 
@@ -70,6 +75,10 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
 
   const isCombination = ingredients.length > 1;
   const singleItem = ingredients.length === 1 ? ingredients[0] : null;
+  const inferredRouteGroup = normalizeRouteGroup(data.inferredRouteGroup);
+  const inferredRouteLabelId =
+    data.inferredRouteLabelId?.trim() || getRouteLabelId(inferredRouteGroup);
+  const hasSpecificBrandRoute = isSpecificRouteGroup(inferredRouteGroup);
 
   const formattedStrengths = ingredients
     .map((item) => {
@@ -207,7 +216,14 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           <li aria-hidden="true">
             <ChevronRight className="size-3.5" strokeWidth={1.75} />
           </li>
-          <li>Mode Merek</li>
+          <li>
+            <Link
+              href="/?mode=brand"
+              className="rounded-sm hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              Mode Merek
+            </Link>
+          </li>
           <li aria-hidden="true">
             <ChevronRight className="size-3.5" strokeWidth={1.75} />
           </li>
@@ -237,6 +253,11 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
               {product.is_generic_branded ? (
                 <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
                   Generik Berlogo
+                </span>
+              ) : null}
+              {hasSpecificBrandRoute ? (
+                <span className="inline-flex items-center rounded-md border border-brand-primary/35 bg-brand-primary/10 px-2.5 py-0.5 text-xs font-semibold text-brand-primary">
+                  {inferredRouteLabelId}
                 </span>
               ) : null}
             </div>
@@ -369,6 +390,9 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
                   showSafetyStrip
                   showGenericMonographLink
                   dosageForm={product.dosage_form}
+                  preferredRouteGroup={
+                    hasSpecificBrandRoute ? inferredRouteGroup : undefined
+                  }
                   strengthText={formatStrength(
                     matched.strength_value,
                     matched.strength_unit,
@@ -397,6 +421,14 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
               <span className="font-semibold text-foreground">
                 {singleItem.ingredient.inn_name}
               </span>
+              {isSpecificRouteGroup(singleItem.ingredient.route_group) ? (
+                <span className="inline-flex items-center rounded-md border border-brand-primary/30 bg-brand-primary/10 px-2 py-0.5 text-[11px] font-semibold text-brand-primary">
+                  {singleItem.ingredient.route_label_id?.trim() ||
+                    getRouteLabelId(
+                      normalizeRouteGroup(singleItem.ingredient.route_group),
+                    )}
+                </span>
+              ) : null}
               {singleItem.ingredient.usan_name &&
               singleItem.ingredient.usan_name.toLowerCase() !==
                 singleItem.ingredient.inn_name.toLowerCase() ? (
@@ -432,6 +464,9 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           <IngredientMonographView
             ingredient={singleItem.ingredient}
             onIngredientSynced={handleIngredientSynced}
+            preferredRouteGroup={
+              hasSpecificBrandRoute ? inferredRouteGroup : undefined
+            }
             showSafetyStrip={false}
           />
         </section>

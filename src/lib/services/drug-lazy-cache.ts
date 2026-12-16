@@ -17,6 +17,20 @@ import {
   type ClinicalMonographSummary,
 } from "@/lib/ai/schemas";
 import {
+  ROUTE_GROUPS,
+  buildOpenFdaRouteFilterClause,
+  buildRouteSeparatedSlug,
+  getRouteLabelId,
+  isLocalOrMinimalSystemicRoute,
+  isSpecificRouteGroup,
+  mapIndonesianDosageFormToRouteGroup,
+  mapOpenFdaRoutesToGroups,
+  matchesOpenFdaLabelRouteGroup,
+  normalizeBaseIngredientName,
+  normalizeRouteGroup,
+  type RouteGroup,
+} from "@/lib/clinical/route-taxonomy";
+import {
   canonicalizeIngredientName,
   dedupeCaseInsensitive,
   generateDeterministicSourceKey,
@@ -43,6 +57,7 @@ export const drugDiscoverInputSchema = z.object({
         .min(2, "Nama obat minimal 2 karakter.")
         .max(120, "Nama obat maksimal 120 karakter."),
     ),
+  route: z.enum(ROUTE_GROUPS).optional(),
 });
 
 export type DrugDiscoverInput = z.infer<typeof drugDiscoverInputSchema>;
@@ -50,6 +65,9 @@ export type DrugDiscoverInput = z.infer<typeof drugDiscoverInputSchema>;
 export interface ActiveIngredientRecord {
   id: string;
   slug: string;
+  base_name_norm?: string | null;
+  route_group?: RouteGroup;
+  route_label_id?: string;
   inn_name: string;
   usan_name: string | null;
   rxcui: string | null;
@@ -155,6 +173,7 @@ export interface OpenFdaLabelData {
   setId: string | null;
   citationUrl: string;
   productType?: string | null;
+  routes?: string[];
   brandNames: string[];
   genericNames: string[];
   substanceNames: string[];
@@ -185,9 +204,13 @@ export interface LactMedData {
 export interface UpsertIngredientPayload {
   id?: string;
   slug: string;
+  base_name_norm?: string;
+  route_group?: RouteGroup;
+  route_label_id?: string;
   inn_name: string;
   usan_name: string | null;
   rxcui: string | null;
+  atc_code?: string | null;
   drug_class: string | null;
   indications: string;
   adult_dosing: string;
@@ -200,6 +223,12 @@ export interface UpsertIngredientPayload {
   source_citations: SourceCitation[];
   needs_review: boolean;
   clinical_synced_at: string;
+}
+
+export interface SiblingTgaProfileSnapshot {
+  pregnancy_profile: Record<string, unknown> | null;
+  source_citations: SourceCitation[];
+  atc_code?: string | null;
 }
 
 export interface UpsertBrandProductPayload {
@@ -224,8 +253,12 @@ export interface DrugLazyCacheDeps {
   findLocalIngredient: (
     query: string,
     rxcui?: string | null,
+    routeGroup?: RouteGroup,
   ) => Promise<ActiveIngredientRecord | null>;
   findLocalIngredientById: (id: string) => Promise<ActiveIngredientRecord | null>;
+  findSiblingTgaProfile?: (
+    baseNameNorm: string,
+  ) => Promise<SiblingTgaProfileSnapshot | null>;
   findLocalBrand: (
     query: string,
   ) => Promise<{ product: DrugProductRecord; ingredients: ActiveIngredientRecord[] } | null>;
@@ -241,13 +274,15 @@ export interface DrugLazyCacheDeps {
   validateWithRxNav: (term: string) => Promise<RxNavValidationResult | null>;
   fetchOpenFdaByGeneric: (
     term: string,
-    options?: { strictNameValidation?: boolean },
+    options?: { strictNameValidation?: boolean; routeGroup?: RouteGroup },
   ) => Promise<OpenFdaLabelData | null>;
   fetchOpenFdaByBrand: (brandName: string) => Promise<OpenFdaLabelData | null>;
   fetchLactMed: (drugName: string) => Promise<LactMedData | null>;
   summarizeWithGemini: (input: {
     drugName: string;
     combinedSourceText: string;
+    routeGroup?: RouteGroup;
+    routeLabelId?: string;
     apiKey?: string | null;
   }) => Promise<ClinicalMonographSummary>;
   /**
@@ -265,6 +300,7 @@ export interface DrugLazyCacheDeps {
 export interface DiscoveryOptions {
   scheduleBackground?: (task: () => Promise<void>) => void;
   preloadedOpenFdaLabel?: OpenFdaLabelData | null;
+  routeGroup?: RouteGroup;
 }
 
 export type GenericDiscoveryResult =
@@ -731,8 +767,15 @@ function buildCombinedSourceText(
   drugName: string,
   openFda: OpenFdaLabelData | null,
   lactMed: LactMedData | null,
+  routeContext?: { routeGroup: RouteGroup; routeLabelId: string },
 ): string {
   const sections: string[] = [`DRUG NAME: ${drugName}`];
+
+  if (routeContext && isSpecificRouteGroup(routeContext.routeGroup)) {
+    sections.push(
+      `ROUTE OF ADMINISTRATION / RUTE SEDIAAN: ${routeContext.routeLabelId} (${routeContext.routeGroup})`,
+    );
+  }
 
   if (openFda) {
     if (openFda.pharmClass) {
@@ -859,8 +902,15 @@ function mergePregnancyProfile(
     : null;
 }
 
-function buildLockKey(rxcui: string | null, slug: string): string {
-  if (rxcui) return `rxcui:${rxcui}`;
+function buildLockKey(
+  rxcui: string | null,
+  slug: string,
+  routeGroup?: RouteGroup,
+): string {
+  const specificRoute = isSpecificRouteGroup(routeGroup) ? routeGroup : null;
+  if (rxcui) {
+    return specificRoute ? `rxcui:${rxcui}:${specificRoute}` : `rxcui:${rxcui}`;
+  }
   return `generic:${slug}`;
 }
 
@@ -871,6 +921,7 @@ async function fetchAndPersistClinicalProfile(params: {
   usanName: string | null;
   slug: string;
   rxcui: string | null;
+  routeGroup?: RouteGroup;
   extraSynonyms: string[];
   preloadedOpenFdaLabel?: OpenFdaLabelData | null;
   deps: DrugLazyCacheDeps;
@@ -882,27 +933,71 @@ async function fetchAndPersistClinicalProfile(params: {
     usanName,
     slug,
     rxcui,
+    routeGroup,
     extraSynonyms,
     preloadedOpenFdaLabel,
     deps,
   } = params;
 
+  const effectiveRouteGroup = normalizeRouteGroup(routeGroup ?? existing?.route_group);
+  const specificRoute = isSpecificRouteGroup(effectiveRouteGroup)
+    ? effectiveRouteGroup
+    : undefined;
+  const effectiveRouteLabelId = getRouteLabelId(effectiveRouteGroup);
+  const effectiveBaseNameNorm =
+    existing?.base_name_norm?.trim().toLowerCase() ||
+    normalizeBaseIngredientName(canonicalInnName);
+  const effectiveSlug =
+    existing?.slug ?? buildRouteSeparatedSlug(slug, effectiveRouteGroup);
+
   const lookupTerm = usanName ?? canonicalInnName;
 
-  const [openFda, lactMed] = await Promise.all([
-    preloadedOpenFdaLabel !== undefined
-      ? Promise.resolve(preloadedOpenFdaLabel)
-      : deps.fetchOpenFdaByGeneric(lookupTerm, { strictNameValidation: false }).then((res) =>
-          res ?? (lookupTerm !== canonicalInnName
-            ? deps.fetchOpenFdaByGeneric(canonicalInnName, { strictNameValidation: false })
-            : null),
-        ),
+  // Pastikan preloadedOpenFdaLabel (mis. dari validasi atau brand global) cocok rute yang diminta
+  const usablePreloadedOpenFda =
+    preloadedOpenFdaLabel !== undefined &&
+    (!specificRoute ||
+      preloadedOpenFdaLabel === null ||
+      !preloadedOpenFdaLabel.routes ||
+      preloadedOpenFdaLabel.routes.length === 0 ||
+      matchesOpenFdaLabelRouteGroup(preloadedOpenFdaLabel.routes, specificRoute))
+      ? preloadedOpenFdaLabel
+      : undefined;
+
+  const [openFda, lactMed, siblingTga] = await Promise.all([
+    usablePreloadedOpenFda !== undefined
+      ? Promise.resolve(usablePreloadedOpenFda)
+      : deps
+          .fetchOpenFdaByGeneric(lookupTerm, {
+            strictNameValidation: false,
+            ...(specificRoute ? { routeGroup: specificRoute } : {}),
+          })
+          .then(
+            (res) =>
+              res ??
+              (lookupTerm !== canonicalInnName
+                ? deps.fetchOpenFdaByGeneric(canonicalInnName, {
+                    strictNameValidation: false,
+                    ...(specificRoute ? { routeGroup: specificRoute } : {}),
+                  })
+                : null),
+          ),
     deps.fetchLactMed(lookupTerm).then((res) =>
       res ?? (lookupTerm !== canonicalInnName ? deps.fetchLactMed(canonicalInnName) : null),
     ),
+    !existing && specificRoute && deps.findSiblingTgaProfile
+      ? deps.findSiblingTgaProfile(effectiveBaseNameNorm).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  const combinedSourceText = buildCombinedSourceText(canonicalInnName, openFda, lactMed);
+  const combinedSourceText = buildCombinedSourceText(
+    canonicalInnName,
+    openFda,
+    lactMed,
+    {
+      routeGroup: effectiveRouteGroup,
+      routeLabelId: effectiveRouteLabelId,
+    },
+  );
 
   let summary: ClinicalMonographSummary;
   if (openFda || lactMed) {
@@ -912,6 +1007,8 @@ async function fetchAndPersistClinicalProfile(params: {
     summary = await deps.summarizeWithGemini({
       drugName: canonicalInnName,
       combinedSourceText,
+      routeGroup: effectiveRouteGroup,
+      routeLabelId: effectiveRouteLabelId,
       apiKey: resolvedApiKey,
     });
   } else {
@@ -954,10 +1051,18 @@ async function fetchAndPersistClinicalProfile(params: {
     });
   }
 
+  const siblingTgaCitations = (siblingTga?.source_citations ?? []).filter((item) => {
+    const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
+    return src.includes("tga");
+  });
+
   const existingClinicalCitations = (existing?.source_citations ?? []).filter((item) => {
     const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
     return !src.includes("rxnav") && !src.includes("rxnorm");
   });
+
+  const basePregnancyProfile =
+    existing?.pregnancy_profile ?? siblingTga?.pregnancy_profile ?? null;
 
   const extractedFdaPregnancy = extractFdaPregnancyProfile(openFda);
   const extractedFdaLactation = openFda
@@ -974,10 +1079,16 @@ async function fetchAndPersistClinicalProfile(params: {
 
   const saved = await deps.upsertIngredient({
     id: existing?.id,
-    slug: existing?.slug ?? slug,
+    slug: effectiveSlug,
+    base_name_norm: effectiveBaseNameNorm,
+    route_group: effectiveRouteGroup,
+    route_label_id: effectiveRouteLabelId,
     inn_name: existing?.inn_name ?? canonicalInnName,
     usan_name: existing?.usan_name ?? usanName ?? openFda?.genericNames[0] ?? null,
     rxcui: existing?.rxcui ?? rxcui ?? openFda?.rxcui ?? null,
+    ...(existing?.atc_code || siblingTga?.atc_code
+      ? { atc_code: existing?.atc_code ?? siblingTga?.atc_code ?? null }
+      : {}),
     drug_class: summary.drug_class ?? existing?.drug_class ?? openFda?.pharmClass ?? null,
     indications: summary.indications,
     adult_dosing: summary.adult_dosing,
@@ -985,14 +1096,17 @@ async function fetchAndPersistClinicalProfile(params: {
     renal_hepatic_adjustment: summary.renal_hepatic_adjustment,
     adverse_effects: summary.adverse_effects,
     pregnancy_profile: mergePregnancyProfile(
-      existing?.pregnancy_profile ?? null,
+      basePregnancyProfile,
       summary.pregnancy_summary_openfda,
       extractedFdaPregnancy,
       openFda?.citationUrl ?? null,
     ),
     lactation_profile: resolvedLactationProfile,
     raw_openfda_interactions: openFda?.drugInteractions || existing?.raw_openfda_interactions || null,
-    source_citations: mergeCitations(existingClinicalCitations, citations),
+    source_citations: mergeCitations(
+      mergeCitations(existingClinicalCitations, siblingTgaCitations),
+      citations,
+    ),
     needs_review: guardrail.needsReview,
     clinical_synced_at: syncedAtIso,
   });
@@ -1034,7 +1148,8 @@ export async function refreshIngredientClinicalProfile(
   ingredient: ActiveIngredientRecord,
   deps: DrugLazyCacheDeps,
 ): Promise<RefreshClinicalProfileResult> {
-  const lockKey = buildLockKey(ingredient.rxcui, ingredient.slug);
+  const ingredientRoute = normalizeRouteGroup(ingredient.route_group);
+  const lockKey = buildLockKey(ingredient.rxcui, ingredient.slug, ingredientRoute);
   const acquired = await deps.acquireLock(lockKey, LOCK_TTL_SECONDS);
   if (!acquired) {
     return { status: "locked" };
@@ -1064,6 +1179,7 @@ export async function refreshIngredientClinicalProfile(
       usanName: ingredient.usan_name ?? canonical.usanName,
       slug: ingredient.slug,
       rxcui: resolvedRxcui,
+      routeGroup: ingredientRoute,
       extraSynonyms: dedupeCaseInsensitive([...canonical.synonyms, ...rxNavSynonyms]),
       deps,
     });
@@ -1099,11 +1215,18 @@ export async function discoverGenericDrug(
   const query = normalizeWhitespace(rawQuery);
   const canonical = canonicalizeIngredientName(query);
   const nowMs = deps.now();
+  const requestedRoute = isSpecificRouteGroup(options.routeGroup)
+    ? options.routeGroup
+    : undefined;
 
-  // 1. Check local database first
-  let existing = await deps.findLocalIngredient(query);
+  // 1. Check local database first (isolated by routeGroup when requested)
+  let existing = requestedRoute
+    ? await deps.findLocalIngredient(query, undefined, requestedRoute)
+    : await deps.findLocalIngredient(query);
   if (!existing && canonical.innName.toLowerCase() !== query.toLowerCase()) {
-    existing = await deps.findLocalIngredient(canonical.innName);
+    existing = requestedRoute
+      ? await deps.findLocalIngredient(canonical.innName, undefined, requestedRoute)
+      : await deps.findLocalIngredient(canonical.innName);
   }
 
   // 1a. Cached row with clinical data already present
@@ -1147,9 +1270,15 @@ export async function discoverGenericDrug(
     // Fallback validation via openFDA strict generic/substance match
     const fdaCheck =
       preloadedOpenFda ??
-      (await deps.fetchOpenFdaByGeneric(searchCandidate, { strictNameValidation: true })) ??
+      (await deps.fetchOpenFdaByGeneric(searchCandidate, {
+        strictNameValidation: true,
+        ...(requestedRoute ? { routeGroup: requestedRoute } : {}),
+      })) ??
       (searchCandidate.toLowerCase() !== query.toLowerCase()
-        ? await deps.fetchOpenFdaByGeneric(query, { strictNameValidation: true })
+        ? await deps.fetchOpenFdaByGeneric(query, {
+            strictNameValidation: true,
+            ...(requestedRoute ? { routeGroup: requestedRoute } : {}),
+          })
         : null);
 
     if (!fdaCheck) {
@@ -1174,7 +1303,13 @@ export async function discoverGenericDrug(
   );
 
   if (!existing) {
-    existing = await deps.findLocalIngredient(resolvedCanonical.innName, resolvedRxcui);
+    existing = requestedRoute
+      ? await deps.findLocalIngredient(
+          resolvedCanonical.innName,
+          resolvedRxcui,
+          requestedRoute,
+        )
+      : await deps.findLocalIngredient(resolvedCanonical.innName, resolvedRxcui);
     if (existing && existing.clinical_synced_at) {
       if (!isClinicalSyncStale(existing.clinical_synced_at, nowMs)) {
         return {
@@ -1201,8 +1336,12 @@ export async function discoverGenericDrug(
     }
   }
 
-  // 4. Acquire distributed lock on ingredient_fetch_locks (Anti-Thundering Herd)
-  const lockKey = buildLockKey(resolvedRxcui, existing?.slug ?? resolvedCanonical.slug);
+  // 4. Acquire distributed lock on ingredient_fetch_locks (Anti-Thundering Herd, isolated per route)
+  const effectiveRouteGroup: RouteGroup =
+    requestedRoute ?? normalizeRouteGroup(existing?.route_group);
+  const targetSlug =
+    existing?.slug ?? buildRouteSeparatedSlug(resolvedCanonical.slug, effectiveRouteGroup);
+  const lockKey = buildLockKey(resolvedRxcui, targetSlug, effectiveRouteGroup);
   const acquired = await deps.acquireLock(lockKey, LOCK_TTL_SECONDS);
 
   if (!acquired) {
@@ -1214,7 +1353,13 @@ export async function discoverGenericDrug(
       await deps.sleep(pollIntervalMs);
       const refreshed = existing
         ? await deps.findLocalIngredientById(existing.id)
-        : await deps.findLocalIngredient(resolvedCanonical.innName, resolvedRxcui);
+        : requestedRoute
+          ? await deps.findLocalIngredient(
+              resolvedCanonical.innName,
+              resolvedRxcui,
+              requestedRoute,
+            )
+          : await deps.findLocalIngredient(resolvedCanonical.innName, resolvedRxcui);
 
       if (refreshed && refreshed.clinical_synced_at) {
         return {
@@ -1247,8 +1392,9 @@ export async function discoverGenericDrug(
         rxNavResult?.canonicalName ??
         preloadedOpenFda?.genericNames[0] ??
         null,
-      slug: existing?.slug ?? resolvedCanonical.slug,
+      slug: targetSlug,
       rxcui: resolvedRxcui,
+      routeGroup: effectiveRouteGroup,
       extraSynonyms: dedupeCaseInsensitive([
         query,
         ...resolvedCanonical.synonyms,
@@ -1340,12 +1486,21 @@ export async function discoverBrandDrug(
   }
 
   const isSingleIngredient = substances.length === 1;
+  const brandRoutes = mapOpenFdaRoutesToGroups(fdaBrandLabel.routes);
+  const inferredBrandRoute =
+    brandRoutes.length === 1
+      ? brandRoutes[0]
+      : mapIndonesianDosageFormToRouteGroup(fdaBrandLabel.dosageForm);
+  const resolvedBrandRoute = isSpecificRouteGroup(inferredBrandRoute)
+    ? inferredBrandRoute
+    : undefined;
   const resolvedIngredients: ActiveIngredientRecord[] = [];
 
   for (const substance of substances) {
     const genericResult = await discoverGenericDrug(substance, deps, {
       scheduleBackground: options.scheduleBackground,
       preloadedOpenFdaLabel: isSingleIngredient ? fdaBrandLabel : undefined,
+      ...(resolvedBrandRoute ? { routeGroup: resolvedBrandRoute } : {}),
     });
     if (genericResult.found) {
       resolvedIngredients.push(genericResult.ingredient);
@@ -1574,6 +1729,7 @@ function mapRawOpenFdaLabel(raw: RawOpenFdaResult, fallbackQueryUrl: string): Op
     setId,
     citationUrl,
     productType: raw.openfda?.product_type?.[0] ?? null,
+    routes: raw.openfda?.route ?? [],
     brandNames: raw.openfda?.brand_name ?? [],
     genericNames: raw.openfda?.generic_name ?? [],
     substanceNames: raw.openfda?.substance_name ?? [],
@@ -1713,23 +1869,34 @@ function hasRichClinicalLabel(raw: RawOpenFdaResult): boolean {
 
 export async function fetchOpenFdaLabelByGeneric(
   term: string,
-  options?: { strictNameValidation?: boolean },
+  options?: { strictNameValidation?: boolean; routeGroup?: RouteGroup },
 ): Promise<OpenFdaLabelData | null> {
   const safe = sanitizeOpenFdaTerm(term);
   if (safe.length < 2) return null;
 
   const isMultiComponentQuery = /\band\b|\/|\+/i.test(safe);
   const preferSingleIngredient = !isMultiComponentQuery;
+  const requestedRoute = isSpecificRouteGroup(options?.routeGroup)
+    ? options.routeGroup
+    : undefined;
+  const routeClause = buildOpenFdaRouteFilterClause(requestedRoute);
 
-  const filterMatched = (items: RawOpenFdaResult[]): RawOpenFdaResult[] =>
-    options?.strictNameValidation
+  const filterMatched = (items: RawOpenFdaResult[]): RawOpenFdaResult[] => {
+    const routeFiltered = requestedRoute
       ? items.filter((item) =>
+          matchesOpenFdaLabelRouteGroup(item.openfda?.route, requestedRoute),
+        )
+      : items;
+
+    return options?.strictNameValidation
+      ? routeFiltered.filter((item) =>
           matchesTermStrictly(
             [...(item.openfda?.generic_name ?? []), ...(item.openfda?.substance_name ?? [])],
             safe,
           ),
         )
-      : items;
+      : routeFiltered;
+  };
 
   const dedupeBySetId = (items: RawOpenFdaResult[]): RawOpenFdaResult[] => {
     const seen = new Set<string>();
@@ -1743,8 +1910,9 @@ export async function fetchOpenFdaLabelByGeneric(
     return out;
   };
 
-  // Prioritas 1a: Label profesional (HUMAN PRESCRIPTION DRUG) kecocokan persis nama generik (menghindari produk kombinasi opioid seperti Oxycodone+Acetaminophen)
-  const exactRxClause = `openfda.generic_name.exact:"${safe.toUpperCase()}" AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+  // Prioritas 1a: Label profesional (HUMAN PRESCRIPTION DRUG) kecocokan persis nama generik + filter rute ketat
+  const exactRxBase = `openfda.generic_name.exact:"${safe.toUpperCase()}" AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+  const exactRxClause = routeClause ? `${exactRxBase} AND ${routeClause}` : exactRxBase;
   const exactRxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
     buildOpenFdaUrl(exactRxClause, 5),
   );
@@ -1759,7 +1927,8 @@ export async function fetchOpenFdaLabelByGeneric(
   // Prioritas 1b: Query Rx lebih luas (untuk bentuk garam seperti Cetirizine -> Cetirizine Hydrochloride) bila 1a kosong atau belum kaya data klinis
   const hasRichExactRx = rxCandidates.some(hasRichClinicalLabel);
   if (!hasRichExactRx) {
-    const broadRxClause = `(openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+    const broadRxBase = `(openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+    const broadRxClause = routeClause ? `${broadRxBase} AND ${routeClause}` : broadRxBase;
     const broadRxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
       buildOpenFdaUrl(broadRxClause, 5),
     );
@@ -1784,8 +1953,12 @@ export async function fetchOpenFdaLabelByGeneric(
     }
   }
 
-  // Prioritas 2: Fallback ke label non-Rx / OTC hanya jika benar-benar tidak ada label Rx zat tunggal (tetap tunduk pada filter anti-boilerplate)
-  const fallbackClause = `openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}"`;
+  // Prioritas 2: Fallback ke label non-Rx / OTC hanya jika benar-benar tidak ada label Rx zat tunggal
+  // WAJIB tetap mempertahankan filter rute agar label oral dan topikal tidak pernah saling menimpa!
+  const fallbackBase = `(openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}")`;
+  const fallbackClause = routeClause
+    ? `${fallbackBase} AND ${routeClause}`
+    : `openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}"`;
   const fallbackJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
     buildOpenFdaUrl(fallbackClause, 5),
   );
@@ -2321,20 +2494,30 @@ export function resolveGeminiFlashModelCandidates(
   return resolveGeminiModelCandidates("monograph", env);
 }
 
-export async function summarizeClinicalMonographWithGemini(input: {
+export function buildClinicalMonographPrompts(input: {
   drugName: string;
   combinedSourceText: string;
-  apiKey?: string | null;
-}): Promise<ClinicalMonographSummary> {
-  const dynamicKey = input.apiKey?.trim();
-  const apiKey = dynamicKey || resolveServerGeminiApiKey();
-  if (!apiKey) {
-    throw new Error(
-      "Kunci Gemini API belum tersedia untuk menyusun ringkasan monografi klinis.",
-    );
-  }
+  routeGroup?: RouteGroup;
+  routeLabelId?: string;
+}): { systemPrompt: string; userPrompt: string } {
+  const effectiveRouteGroup = normalizeRouteGroup(input.routeGroup);
+  const hasSpecificRoute = isSpecificRouteGroup(effectiveRouteGroup);
+  const resolvedRouteLabel =
+    input.routeLabelId?.trim() || getRouteLabelId(effectiveRouteGroup);
+  const isLocalRoute = isLocalOrMinimalSystemicRoute(effectiveRouteGroup);
 
-  const googleProvider = createGeminiGoogleProvider(apiKey);
+  const routeSafetyRules = hasSpecificRoute
+    ? [
+        `7. ISOLASI RUTE PEMBERIAN KETAT (Rute Sediaan: ${resolvedRouteLabel}):`,
+        `   - Seluruh ringkasan indikasi, dosis dewasa, dosis pediatrik, penyesuaian ginjal/hati, efek samping, kehamilan, serta menyusui WAJIB ketat mengikuti Rute Sediaan: ${resolvedRouteLabel}.`,
+        "   - DILARANG mencampurkan teks indikasi, dosis, peringatan, kehamilan, atau menyusui dari rute pemberian lain (misalnya memasukkan dosis tablet/sistemik oral ke monografi topikal/oftalmik, atau sebaliknya).",
+        ...(isLocalRoute
+          ? [
+              `   - Karena ini adalah sediaan lokal (${resolvedRouteLabel}), jelaskan secara eksplisit mengenai absorpsi sistemik minimal serta batas area/durasi aplikasi bila memang tercantum pada teks referensi openFDA atau NCBI LactMed.`,
+            ]
+          : []),
+      ]
+    : [];
 
   const systemPrompt = [
     "Anda adalah apoteker klinis senior yang menyusun ringkasan monografi obat untuk sistem pendukung keputusan klinis (CDSS) dalam Bahasa Indonesia baku kefarmasian.",
@@ -2349,9 +2532,35 @@ export async function summarizeClinicalMonographWithGemini(input: {
     "4. Jangan menambahkan angka dosis baru yang tidak ada di referensi sumber.",
     "5. DILARANG mengarang, menebak, atau mengonversi narasi PLLR menjadi huruf kategori kehamilan US FDA (A, B, C, D, X) maupun TGA Australia (A, B1, B2, B3, C, D, X). Ringkaslah isi teks kehamilan openFDA secara faktual tanpa menciptakan huruf kategori.",
     "6. Untuk profil menyusui (lactation_profile), prioritaskan teks NCBI LactMed jika tersedia; jika tidak tersedia, ringkas/terjemahkan teks menyusui klinis dari openFDA secara faktual tanpa mengubah angka klinis. DILARANG menandai 'Aman' apabila data keberadaan obat pada ASI belum tersedia atau belum diketahui, dan kembalikan 'Data tidak tersedia' beserta pesan fallback bila keduanya kosong.",
+    ...routeSafetyRules,
   ].join("\n");
 
-  const userPrompt = `Susun ringkasan monografi klinis Bahasa Indonesia untuk zat aktif "${input.drugName}" berdasarkan referensi resmi berikut:\n\n<REFERENCE_DATA>\n${input.combinedSourceText}\n</REFERENCE_DATA>`;
+  const routeHeaderLine = hasSpecificRoute
+    ? `Rute Sediaan: ${resolvedRouteLabel}\n`
+    : "";
+
+  const userPrompt = `${routeHeaderLine}Susun ringkasan monografi klinis Bahasa Indonesia untuk zat aktif "${input.drugName}"${hasSpecificRoute ? ` khusus rute sediaan ${resolvedRouteLabel}` : ""} berdasarkan referensi resmi berikut:\n\n<REFERENCE_DATA>\n${input.combinedSourceText}\n</REFERENCE_DATA>`;
+
+  return { systemPrompt, userPrompt };
+}
+
+export async function summarizeClinicalMonographWithGemini(input: {
+  drugName: string;
+  combinedSourceText: string;
+  routeGroup?: RouteGroup;
+  routeLabelId?: string;
+  apiKey?: string | null;
+}): Promise<ClinicalMonographSummary> {
+  const dynamicKey = input.apiKey?.trim();
+  const apiKey = dynamicKey || resolveServerGeminiApiKey();
+  if (!apiKey) {
+    throw new Error(
+      "Kunci Gemini API belum tersedia untuk menyusun ringkasan monografi klinis.",
+    );
+  }
+
+  const googleProvider = createGeminiGoogleProvider(apiKey);
+  const { systemPrompt, userPrompt } = buildClinicalMonographPrompts(input);
 
   return runGeminiProfileWithFallback(
     "monograph",
@@ -2391,7 +2600,7 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
 }
 
 const INGREDIENT_SELECT_COLUMNS =
-  "id, slug, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
 
 export function createDefaultDrugLazyCacheDeps(
   supabaseAdmin: SupabaseClient,
@@ -2400,21 +2609,96 @@ export function createDefaultDrugLazyCacheDeps(
   },
 ): DrugLazyCacheDeps {
   return {
-    async findLocalIngredient(query: string, rxcui?: string | null) {
+    async findLocalIngredient(
+      query: string,
+      rxcui?: string | null,
+      routeGroup?: RouteGroup,
+    ) {
+      const specificRoute = isSpecificRouteGroup(routeGroup) ? routeGroup : null;
+      const baseNameNorm = normalizeBaseIngredientName(query);
+      const baseSlug = slugify(query);
+      const candidateSlug = specificRoute
+        ? buildRouteSeparatedSlug(baseSlug, specificRoute)
+        : baseSlug;
+      const escaped = escapeIlikePattern(query);
+
+      if (specificRoute) {
+        if (baseNameNorm) {
+          const { data: byBaseRoute, error: baseRouteError } = await supabaseAdmin
+            .from("active_ingredients")
+            .select(INGREDIENT_SELECT_COLUMNS)
+            .eq("base_name_norm", baseNameNorm)
+            .eq("route_group", specificRoute)
+            .limit(1)
+            .maybeSingle();
+
+          if (baseRouteError) {
+            throw new Error(
+              `Gagal mencari active_ingredients via (base_name_norm, route_group): ${baseRouteError.message}`,
+            );
+          }
+          if (byBaseRoute) return byBaseRoute as unknown as ActiveIngredientRecord;
+        }
+
+        if (candidateSlug) {
+          const { data: bySlug, error: slugError } = await supabaseAdmin
+            .from("active_ingredients")
+            .select(INGREDIENT_SELECT_COLUMNS)
+            .eq("slug", candidateSlug)
+            .eq("route_group", specificRoute)
+            .limit(1)
+            .maybeSingle();
+
+          if (slugError) {
+            throw new Error(`Gagal mencari active_ingredients via slug rute: ${slugError.message}`);
+          }
+          if (bySlug) return bySlug as unknown as ActiveIngredientRecord;
+        }
+
+        if (rxcui) {
+          const { data: byRxcui, error: rxcuiError } = await supabaseAdmin
+            .from("active_ingredients")
+            .select(INGREDIENT_SELECT_COLUMNS)
+            .eq("rxcui", rxcui)
+            .eq("route_group", specificRoute)
+            .limit(1)
+            .maybeSingle();
+
+          if (rxcuiError) {
+            throw new Error(`Gagal mencari active_ingredients via rxcui rute: ${rxcuiError.message}`);
+          }
+          if (byRxcui) return byRxcui as unknown as ActiveIngredientRecord;
+        }
+
+        const quotedEscaped = `"${escaped.replace(/"/g, '\\"')}"`;
+        const { data: direct, error: directError } = await supabaseAdmin
+          .from("active_ingredients")
+          .select(INGREDIENT_SELECT_COLUMNS)
+          .eq("route_group", specificRoute)
+          .or(`inn_name.ilike.${quotedEscaped},usan_name.ilike.${quotedEscaped}`)
+          .limit(1)
+          .maybeSingle();
+
+        if (directError) {
+          throw new Error(`Gagal mencari active_ingredients rute lokal: ${directError.message}`);
+        }
+        if (direct) return direct as unknown as ActiveIngredientRecord;
+
+        return null;
+      }
+
       if (rxcui) {
         const { data, error } = await supabaseAdmin
           .from("active_ingredients")
           .select(INGREDIENT_SELECT_COLUMNS)
           .eq("rxcui", rxcui)
+          .limit(1)
           .maybeSingle();
         if (error) {
           throw new Error(`Gagal mencari active_ingredients via rxcui: ${error.message}`);
         }
         if (data) return data as unknown as ActiveIngredientRecord;
       }
-
-      const candidateSlug = slugify(query);
-      const escaped = escapeIlikePattern(query);
 
       if (candidateSlug) {
         const { data: bySlug, error: slugError } = await supabaseAdmin
@@ -2459,6 +2743,59 @@ export function createDefaultDrugLazyCacheDeps(
         return (linked[0] as ActiveIngredientRecord | undefined) ?? null;
       }
       return (linked as ActiveIngredientRecord | null) ?? null;
+    },
+
+    async findSiblingTgaProfile(baseNameNorm: string) {
+      const norm = normalizeWhitespace(baseNameNorm).toLowerCase();
+      if (!norm) return null;
+
+      const { data, error } = await supabaseAdmin
+        .from("active_ingredients")
+        .select("pregnancy_profile, source_citations, atc_code, route_group")
+        .eq("base_name_norm", norm)
+        .not("pregnancy_profile", "is", null)
+        .limit(10);
+
+      if (error || !Array.isArray(data)) {
+        return null;
+      }
+
+      const rows = data as Array<{
+        pregnancy_profile: Record<string, unknown> | null;
+        source_citations: SourceCitation[] | null;
+        atc_code: string | null;
+        route_group: string | null;
+      }>;
+
+      const tgaRow =
+        rows.find(
+          (row) =>
+            row.route_group === "unspecified" &&
+            typeof row.pregnancy_profile?.source === "string" &&
+            row.pregnancy_profile.source.toLowerCase().includes("tga"),
+        ) ??
+        rows.find(
+          (row) =>
+            typeof row.pregnancy_profile?.source === "string" &&
+            row.pregnancy_profile.source.toLowerCase().includes("tga"),
+        );
+
+      if (!tgaRow?.pregnancy_profile) return null;
+
+      // Salin HANYA profil TGA (buang field `fda` / `openfda_summary` dari sibling rute lain)
+      const cleanedTga: Record<string, unknown> = {
+        ...tgaRow.pregnancy_profile,
+      };
+      delete cleanedTga.fda;
+      delete cleanedTga.openfda_summary;
+
+      return {
+        pregnancy_profile: cleanedTga,
+        source_citations: Array.isArray(tgaRow.source_citations)
+          ? tgaRow.source_citations
+          : [],
+        atc_code: tgaRow.atc_code,
+      };
     },
 
     async findLocalIngredientById(id: string) {
@@ -2551,10 +2888,32 @@ export function createDefaultDrugLazyCacheDeps(
         .select(INGREDIENT_SELECT_COLUMNS)
         .single();
 
-      if (error) {
-        throw new Error(`Gagal menyimpan active_ingredients: ${error.message}`);
+      if (!error) {
+        return data as unknown as ActiveIngredientRecord;
       }
-      return data as unknown as ActiveIngredientRecord;
+
+      // Jika terjadi benturan unik (base_name_norm, route_group) dengan slug berbeda, perbarui baris tersebut secara idempotent
+      if (
+        error.code === "23505" &&
+        columns.base_name_norm &&
+        columns.route_group
+      ) {
+        const { slug: _ignoredSlug, ...updateCols } = columns;
+        void _ignoredSlug;
+        const { data: updated, error: updateError } = await supabaseAdmin
+          .from("active_ingredients")
+          .update(updateCols)
+          .eq("base_name_norm", columns.base_name_norm)
+          .eq("route_group", columns.route_group)
+          .select(INGREDIENT_SELECT_COLUMNS)
+          .single();
+
+        if (!updateError && updated) {
+          return updated as unknown as ActiveIngredientRecord;
+        }
+      }
+
+      throw new Error(`Gagal menyimpan active_ingredients: ${error.message}`);
     },
 
     async upsertSynonyms(ingredientId: string, synonyms: string[]) {

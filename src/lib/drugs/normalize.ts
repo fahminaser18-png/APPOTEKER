@@ -300,6 +300,246 @@ const CANONICAL_ALIAS_MAP: Record<string, AliasRule> = {
     usanName: "Dexamethasone",
     synonyms: ["Deksametason"],
   },
+  ketoconazole: {
+    innName: "Ketoconazole",
+    usanName: "Ketoconazole",
+    synonyms: ["Ketokonazol"],
+  },
+  ketokonazol: {
+    innName: "Ketoconazole",
+    usanName: "Ketoconazole",
+    synonyms: ["Ketokonazol"],
+  },
+  chloramphenicol: {
+    innName: "Chloramphenicol",
+    usanName: "Chloramphenicol",
+    synonyms: ["Kloramfenikol"],
+  },
+  kloramfenikol: {
+    innName: "Chloramphenicol",
+    usanName: "Chloramphenicol",
+    synonyms: ["Kloramfenikol"],
+  },
+  betamethasone: {
+    innName: "Betamethasone",
+    usanName: "Betamethasone",
+    synonyms: ["Betametason"],
+  },
+  betametason: {
+    innName: "Betamethasone",
+    usanName: "Betamethasone",
+    synonyms: ["Betametason"],
+  },
+  hydrocortisone: {
+    innName: "Hydrocortisone",
+    usanName: "Hydrocortisone",
+    synonyms: ["Hidrokortison"],
+  },
+  hidrokortison: {
+    innName: "Hydrocortisone",
+    usanName: "Hydrocortisone",
+    synonyms: ["Hidrokortison"],
+  },
+  miconazole: {
+    innName: "Miconazole",
+    usanName: "Miconazole",
+    synonyms: ["Mikonazol"],
+  },
+  mikonazol: {
+    innName: "Miconazole",
+    usanName: "Miconazole",
+    synonyms: ["Mikonazol"],
+  },
+  clotrimazole: {
+    innName: "Clotrimazole",
+    usanName: "Clotrimazole",
+    synonyms: ["Klotrimazol"],
+  },
+  klotrimazol: {
+    innName: "Clotrimazole",
+    usanName: "Clotrimazole",
+    synonyms: ["Klotrimazol"],
+  },
+  gentamicin: {
+    innName: "Gentamicin",
+    usanName: "Gentamicin",
+    synonyms: ["Gentamisin"],
+  },
+  gentamisin: {
+    innName: "Gentamicin",
+    usanName: "Gentamicin",
+    synonyms: ["Gentamisin"],
+  },
+  clindamycin: {
+    innName: "Clindamycin",
+    usanName: "Clindamycin",
+    synonyms: ["Klindamisin"],
+  },
+  klindamisin: {
+    innName: "Clindamycin",
+    usanName: "Clindamycin",
+    synonyms: ["Klindamisin"],
+  },
+  erythromycin: {
+    innName: "Erythromycin",
+    usanName: "Erythromycin",
+    synonyms: ["Eritromisin"],
+  },
+  eritromisin: {
+    innName: "Erythromycin",
+    usanName: "Erythromycin",
+    synonyms: ["Eritromisin"],
+  },
+  diclofenac: {
+    innName: "Diclofenac",
+    usanName: "Diclofenac",
+    synonyms: ["Diklofenak"],
+  },
+  diklofenak: {
+    innName: "Diclofenac",
+    usanName: "Diclofenac",
+    synonyms: ["Diklofenak"],
+  },
+  metronidazole: {
+    innName: "Metronidazole",
+    usanName: "Metronidazole",
+    synonyms: ["Metronidazol"],
+  },
+  metronidazol: {
+    innName: "Metronidazole",
+    usanName: "Metronidazole",
+    synonyms: ["Metronidazol"],
+  },
+  nystatin: {
+    innName: "Nystatin",
+    usanName: "Nystatin",
+    synonyms: ["Nistatin"],
+  },
+  nistatin: {
+    innName: "Nystatin",
+    usanName: "Nystatin",
+    synonyms: ["Nistatin"],
+  },
+  triamcinolone: {
+    innName: "Triamcinolone",
+    usanName: "Triamcinolone",
+    synonyms: ["Triamsinolon"],
+  },
+  triamsinolon: {
+    innName: "Triamcinolone",
+    usanName: "Triamcinolone",
+    synonyms: ["Triamsinolon"],
+  },
+  fluticasone: {
+    innName: "Fluticasone",
+    usanName: "Fluticasone",
+    synonyms: ["Flutikason"],
+  },
+  flutikason: {
+    innName: "Fluticasone",
+    usanName: "Fluticasone",
+    synonyms: ["Flutikason"],
+  },
+  budesonide: {
+    innName: "Budesonide",
+    usanName: "Budesonide",
+    synonyms: ["Budesonid"],
+  },
+  budesonid: {
+    innName: "Budesonide",
+    usanName: "Budesonide",
+    synonyms: ["Budesonid"],
+  },
+  mometasone: {
+    innName: "Mometasone",
+    usanName: "Mometasone",
+    synonyms: ["Mometason"],
+  },
+  mometason: {
+    innName: "Mometasone",
+    usanName: "Mometasone",
+    synonyms: ["Mometason"],
+  },
+  ofloxacin: {
+    innName: "Ofloxacin",
+    usanName: "Ofloxacin",
+    synonyms: ["Ofloksasin"],
+  },
+  ofloksasin: {
+    innName: "Ofloxacin",
+    usanName: "Ofloxacin",
+    synonyms: ["Ofloksasin"],
+  },
+  levofloxacin: {
+    innName: "Levofloxacin",
+    usanName: "Levofloxacin",
+    synonyms: ["Levofloksasin"],
+  },
+  levofloksasin: {
+    innName: "Levofloxacin",
+    usanName: "Levofloxacin",
+    synonyms: ["Levofloksasin"],
+  },
+  moxifloxacin: {
+    innName: "Moxifloxacin",
+    usanName: "Moxifloxacin",
+    synonyms: ["Moksifloksasin"],
+  },
+  moksifloksasin: {
+    innName: "Moxifloxacin",
+    usanName: "Moxifloxacin",
+    synonyms: ["Moksifloksasin"],
+  },
+  prednisolone: {
+    innName: "Prednisolone",
+    usanName: "Prednisolone",
+    synonyms: ["Prednisolon"],
+  },
+  prednisolon: {
+    innName: "Prednisolone",
+    usanName: "Prednisolone",
+    synonyms: ["Prednisolon"],
+  },
+  prednisone: {
+    innName: "Prednisone",
+    usanName: "Prednisone",
+    synonyms: ["Prednison"],
+  },
+  prednison: {
+    innName: "Prednisone",
+    usanName: "Prednisone",
+    synonyms: ["Prednison"],
+  },
+  methylprednisolone: {
+    innName: "Methylprednisolone",
+    usanName: "Methylprednisolone",
+    synonyms: ["Metilprednisolon"],
+  },
+  metilprednisolon: {
+    innName: "Methylprednisolone",
+    usanName: "Methylprednisolone",
+    synonyms: ["Metilprednisolon"],
+  },
+  fluconazole: {
+    innName: "Fluconazole",
+    usanName: "Fluconazole",
+    synonyms: ["Flukonazol"],
+  },
+  flukonazol: {
+    innName: "Fluconazole",
+    usanName: "Fluconazole",
+    synonyms: ["Flukonazol"],
+  },
+  itraconazole: {
+    innName: "Itraconazole",
+    usanName: "Itraconazole",
+    synonyms: ["Itrakonazol"],
+  },
+  itrakonazol: {
+    innName: "Itraconazole",
+    usanName: "Itraconazole",
+    synonyms: ["Itrakonazol"],
+  },
 };
 
 export function normalizeWhitespace(value: string): string {

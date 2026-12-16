@@ -1,7 +1,20 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatStrength } from "@/components/clinical/clinical-helpers";
 import {
+  buildRouteSeparatedSlug,
+  compareRouteGroupPriority,
+  getRouteLabelId,
+  isSpecificRouteGroup,
+  mapIndonesianDosageFormToRouteGroup,
+  normalizeBaseIngredientName,
+  normalizeRouteGroup,
+  parseRouteFromSlug,
+  type DiscoveredOpenFdaRouteOption,
+  type RouteGroup,
+} from "@/lib/clinical/route-taxonomy";
+import {
   normalizeWhitespace,
+  slugify,
   type DrugProductSourceType,
   type SourceCitation,
 } from "@/lib/drugs/normalize";
@@ -19,6 +32,8 @@ export interface BrandDetailIngredient {
 export interface BrandDetailData {
   product: DrugProductRecord;
   ingredients: BrandDetailIngredient[];
+  inferredRouteGroup: RouteGroup;
+  inferredRouteLabelId: string;
 }
 
 export interface AggregatedDosagePresentation {
@@ -27,10 +42,25 @@ export interface AggregatedDosagePresentation {
   productCount: number;
 }
 
+export interface SiblingRouteLink {
+  routeGroup: RouteGroup;
+  routeLabelId: string;
+  slug: string;
+  isCachedInDb: boolean;
+  hasClinicalProfile: boolean;
+}
+
 export interface GenericDetailData {
   ingredient: ActiveIngredientRecord;
   synonyms: string[];
   presentations: AggregatedDosagePresentation[];
+  siblingRoutes: SiblingRouteLink[];
+}
+
+export interface GenericDetailOptions {
+  discoverRoutes?: (
+    usanOrGenericName: string,
+  ) => Promise<DiscoveredOpenFdaRouteOption[]>;
 }
 
 export interface RawPresentationRow {
@@ -42,7 +72,7 @@ export interface RawPresentationRow {
 const DEFAULT_DOSAGE_FORM_LABEL = "Sediaan Umum";
 
 const INGREDIENT_DETAIL_COLUMNS =
-  "id, slug, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
 
 export function normalizeSourceCitations(raw: unknown): SourceCitation[] {
   if (!Array.isArray(raw)) return [];
@@ -63,10 +93,24 @@ export function normalizeSourceCitations(raw: unknown): SourceCitation[] {
 }
 
 function normalizeIngredientRow(raw: Record<string, unknown>): ActiveIngredientRecord {
+  const innName = String(raw.inn_name);
+  const routeGroup = normalizeRouteGroup(raw.route_group);
+  const baseNameNorm =
+    typeof raw.base_name_norm === "string" && raw.base_name_norm.trim().length > 0
+      ? raw.base_name_norm.trim().toLowerCase()
+      : normalizeBaseIngredientName(innName);
+  const routeLabelId =
+    typeof raw.route_label_id === "string" && raw.route_label_id.trim().length > 0
+      ? raw.route_label_id.trim()
+      : getRouteLabelId(routeGroup);
+
   return {
     id: String(raw.id),
     slug: String(raw.slug),
-    inn_name: String(raw.inn_name),
+    base_name_norm: baseNameNorm,
+    route_group: routeGroup,
+    route_label_id: routeLabelId,
+    inn_name: innName,
     usan_name: typeof raw.usan_name === "string" ? raw.usan_name : null,
     rxcui: typeof raw.rxcui === "string" ? raw.rxcui : null,
     atc_code: typeof raw.atc_code === "string" ? raw.atc_code : null,
@@ -290,9 +334,75 @@ export async function getBrandDetailBySlug(
     registration_status: row.registration_status,
   };
 
+  const inferredRouteGroup = mapIndonesianDosageFormToRouteGroup(product.dosage_form);
+  const inferredRouteLabelId = getRouteLabelId(inferredRouteGroup);
+
+  // Cocokkan zat aktif merek dengan baris active_ingredients sesuai route_group bentuk sediaan
+  // bila rute tersebut sudah terpecah di database; tetap fallback aman ke baris terhubung bila belum.
+  if (isSpecificRouteGroup(inferredRouteGroup) && ingredients.length > 0) {
+    const baseNamesToMatch = Array.from(
+      new Set(
+        ingredients
+          .filter(
+            (item) => normalizeRouteGroup(item.ingredient.route_group) !== inferredRouteGroup,
+          )
+          .map(
+            (item) =>
+              item.ingredient.base_name_norm?.trim().toLowerCase() ||
+              normalizeBaseIngredientName(item.ingredient.inn_name),
+          )
+          .filter(Boolean),
+      ),
+    );
+
+    if (baseNamesToMatch.length > 0) {
+      try {
+        const routeLookupBuilder = supabase
+          .from("active_ingredients")
+          .select(INGREDIENT_DETAIL_COLUMNS);
+        if (routeLookupBuilder && typeof routeLookupBuilder.in === "function") {
+          const inQuery = routeLookupBuilder.in("base_name_norm", baseNamesToMatch);
+          if (inQuery && typeof inQuery.eq === "function") {
+            const { data: matchedRouteRows, error: routeError } = await inQuery.eq(
+              "route_group",
+              inferredRouteGroup,
+            );
+            if (!routeError && Array.isArray(matchedRouteRows)) {
+              const byBase = new Map<string, ActiveIngredientRecord>();
+              for (const rawMatch of matchedRouteRows as Array<Record<string, unknown>>) {
+                const normalized = normalizeIngredientRow(rawMatch);
+                if (normalized.base_name_norm) {
+                  byBase.set(normalized.base_name_norm, normalized);
+                }
+              }
+
+              for (let i = 0; i < ingredients.length; i++) {
+                const current = ingredients[i];
+                const base =
+                  current.ingredient.base_name_norm?.trim().toLowerCase() ||
+                  normalizeBaseIngredientName(current.ingredient.inn_name);
+                const replacement = byBase.get(base);
+                if (replacement) {
+                  ingredients[i] = {
+                    ...current,
+                    ingredient: replacement,
+                  };
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback aman ke baris yang terhubung di product_ingredients
+      }
+    }
+  }
+
   return {
     product,
     ingredients,
+    inferredRouteGroup,
+    inferredRouteLabelId,
   };
 }
 
@@ -309,9 +419,39 @@ interface RawGenericPresentationJoin {
     | null;
 }
 
+interface RawSiblingRouteRow {
+  id: string;
+  slug: string;
+  route_group: string | null;
+  route_label_id: string | null;
+  clinical_synced_at: string | null;
+  indications: string | null;
+}
+
+async function fetchSiblingRowsByBaseName(
+  baseNameNorm: string,
+  supabase: SupabaseClient,
+): Promise<RawSiblingRouteRow[]> {
+  if (!baseNameNorm) return [];
+  try {
+    const selectRes = supabase
+      .from("active_ingredients")
+      .select("id, slug, route_group, route_label_id, clinical_synced_at, indications");
+    if (!selectRes || typeof selectRes.eq !== "function") return [];
+    const result = await selectRes.eq("base_name_norm", baseNameNorm);
+    if (!result || result.error || !Array.isArray(result.data)) {
+      return [];
+    }
+    return result.data as unknown as RawSiblingRouteRow[];
+  } catch {
+    return [];
+  }
+}
+
 export async function getGenericDetailBySlug(
   slug: string,
   supabase: SupabaseClient,
+  options: GenericDetailOptions = {},
 ): Promise<GenericDetailData | null> {
   const cleanSlug = slug.trim().toLowerCase();
   if (!cleanSlug) return null;
@@ -332,14 +472,60 @@ export async function getGenericDetailBySlug(
       `Gagal memuat detail monografi generik (${cleanSlug}): ${error.message}`,
     );
   }
-  if (!data) return null;
 
-  const row = data as unknown as RawGenericQueryRow;
-  const ingredient = normalizeIngredientRow(row);
+  let resolvedRow = (data as unknown as RawGenericQueryRow | null) ?? null;
+
+  // Fallback aman untuk slug lama (non-rute, mis. `/obat/generik/ketoconazole`) agar tidak 404
+  // apabila entri lama telah digantikan oleh varian rute spesifik (`ketoconazole-oral`, dll.)
+  if (!resolvedRow) {
+    const parsedSlug = parseRouteFromSlug(cleanSlug);
+    if (parsedSlug.routeGroup === null) {
+      const candidateBaseName = normalizeBaseIngredientName(
+        cleanSlug.replace(/-/g, " "),
+      );
+      if (candidateBaseName) {
+        try {
+          const fallbackQuery = supabase
+            .from("active_ingredients")
+            .select(
+              `
+              ${INGREDIENT_DETAIL_COLUMNS},
+              ingredient_synonyms ( synonym_term )
+            `,
+            )
+            .eq("base_name_norm", candidateBaseName);
+
+          if (fallbackQuery && typeof fallbackQuery.limit === "function") {
+            const { data: candidates, error: fallbackError } =
+              await fallbackQuery.limit(10);
+            if (!fallbackError && Array.isArray(candidates) && candidates.length > 0) {
+              const sorted = [...(candidates as unknown as RawGenericQueryRow[])].sort(
+                (a, b) =>
+                  compareRouteGroupPriority(
+                    normalizeRouteGroup(a.route_group),
+                    normalizeRouteGroup(b.route_group),
+                  ),
+              );
+              resolvedRow = sorted[0] ?? null;
+            }
+          }
+        } catch {
+          // Tidak ada fallback tersedia
+        }
+      }
+    }
+  }
+
+  if (!resolvedRow) return null;
+
+  const ingredient = normalizeIngredientRow(resolvedRow);
+  const ingredientRoute = normalizeRouteGroup(ingredient.route_group);
+  const baseNameNorm =
+    ingredient.base_name_norm ?? normalizeBaseIngredientName(ingredient.inn_name);
 
   const synonyms = Array.from(
     new Set(
-      (row.ingredient_synonyms ?? [])
+      (resolvedRow.ingredient_synonyms ?? [])
         .map((s) => normalizeWhitespace(s.synonym_term))
         .filter(
           (term) =>
@@ -349,27 +535,63 @@ export async function getGenericDetailBySlug(
     ),
   ).sort((a, b) => a.localeCompare(b, "id"));
 
-  // Hanya tarik bentuk sediaan & kekuatan dari drug_products — tanpa nama pabrik/merek
-  const { data: presentationData, error: presentationError } = await supabase
-    .from("product_ingredients")
-    .select(
-      `
-      strength_value,
-      strength_unit,
-      drug_products ( dosage_form )
-    `,
-    )
-    .eq("ingredient_id", ingredient.id);
+  let siblingRows: RawSiblingRouteRow[] = [];
+  let rawPresentationEntries: RawGenericPresentationJoin[] = [];
 
-  if (presentationError) {
-    throw new Error(
-      `Gagal memuat agregasi bentuk sediaan (${cleanSlug}): ${presentationError.message}`,
+  if (isSpecificRouteGroup(ingredientRoute)) {
+    siblingRows = await fetchSiblingRowsByBaseName(baseNameNorm, supabase);
+    const allRelatedIds = Array.from(
+      new Set([ingredient.id, ...siblingRows.map((s) => s.id)]),
     );
+
+    const presentationBuilder = supabase
+      .from("product_ingredients")
+      .select(
+        `
+        strength_value,
+        strength_unit,
+        drug_products ( dosage_form )
+      `,
+      );
+
+    const presentationRes =
+      allRelatedIds.length > 1 && typeof presentationBuilder.in === "function"
+        ? await presentationBuilder.in("ingredient_id", allRelatedIds)
+        : await presentationBuilder.eq("ingredient_id", ingredient.id);
+
+    if (presentationRes.error) {
+      throw new Error(
+        `Gagal memuat agregasi bentuk sediaan (${cleanSlug}): ${presentationRes.error.message}`,
+      );
+    }
+
+    rawPresentationEntries = (presentationRes.data ??
+      []) as unknown as RawGenericPresentationJoin[];
+  } else {
+    // Entri legacy `unspecified`: pertahankan urutan query product_ingredients terlebih dahulu
+    const { data: presentationData, error: presentationError } = await supabase
+      .from("product_ingredients")
+      .select(
+        `
+        strength_value,
+        strength_unit,
+        drug_products ( dosage_form )
+      `,
+      )
+      .eq("ingredient_id", ingredient.id);
+
+    if (presentationError) {
+      throw new Error(
+        `Gagal memuat agregasi bentuk sediaan (${cleanSlug}): ${presentationError.message}`,
+      );
+    }
+
+    rawPresentationEntries = (presentationData ??
+      []) as unknown as RawGenericPresentationJoin[];
+    siblingRows = await fetchSiblingRowsByBaseName(baseNameNorm, supabase);
   }
 
-  const rawRows: RawPresentationRow[] = (
-    (presentationData ?? []) as unknown as RawGenericPresentationJoin[]
-  ).map((entry) => {
+  let rawRows: RawPresentationRow[] = rawPresentationEntries.map((entry) => {
     const product = Array.isArray(entry.drug_products)
       ? entry.drug_products[0]
       : entry.drug_products;
@@ -382,11 +604,63 @@ export async function getGenericDetailBySlug(
     };
   });
 
+  if (isSpecificRouteGroup(ingredientRoute) && rawRows.length > 0) {
+    rawRows = rawRows.filter(
+      (row) =>
+        mapIndonesianDosageFormToRouteGroup(row.dosage_form) === ingredientRoute,
+    );
+  }
+
   const presentations = aggregateDosagePresentations(rawRows);
+
+  // Bangun tautan chip cepat untuk rute lain dari zat aktif yang sama
+  const siblingMap = new Map<RouteGroup, SiblingRouteLink>();
+  for (const sib of siblingRows) {
+    if (sib.id === ingredient.id) continue;
+    const sibRoute = normalizeRouteGroup(sib.route_group);
+    if (!isSpecificRouteGroup(sibRoute)) continue;
+    if (sibRoute === ingredientRoute) continue;
+
+    siblingMap.set(sibRoute, {
+      routeGroup: sibRoute,
+      routeLabelId: sib.route_label_id?.trim() || getRouteLabelId(sibRoute),
+      slug: sib.slug,
+      isCachedInDb: true,
+      hasClinicalProfile: Boolean(sib.clinical_synced_at || sib.indications),
+    });
+  }
+
+  if (options.discoverRoutes) {
+    try {
+      const fdaRoutes = await options.discoverRoutes(
+        ingredient.usan_name ?? ingredient.inn_name,
+      );
+      const baseSlug = slugify(ingredient.inn_name) || slugify(baseNameNorm);
+      for (const route of fdaRoutes) {
+        if (route.routeGroup === ingredientRoute) continue;
+        if (!siblingMap.has(route.routeGroup)) {
+          siblingMap.set(route.routeGroup, {
+            routeGroup: route.routeGroup,
+            routeLabelId: route.routeLabelId,
+            slug: buildRouteSeparatedSlug(baseSlug, route.routeGroup),
+            isCachedInDb: false,
+            hasClinicalProfile: false,
+          });
+        }
+      }
+    } catch {
+      // Aman diabaikan bila lookup rute openFDA timeout
+    }
+  }
+
+  const siblingRoutes = Array.from(siblingMap.values()).sort((a, b) =>
+    compareRouteGroupPriority(a.routeGroup, b.routeGroup),
+  );
 
   return {
     ingredient,
     synonyms,
     presentations,
+    siblingRoutes,
   };
 }

@@ -17,6 +17,7 @@ import {
   type InteractionBuilderItem,
 } from "@/components/clinical/interaction-helpers";
 import { Input } from "@/components/ui/input";
+import { isSpecificRouteGroup } from "@/lib/clinical/route-taxonomy";
 import type {
   BrandSearchItem,
   DrugSearchResult,
@@ -84,7 +85,7 @@ export function InteractionDrugPicker({
             signal: controller.signal,
             cache: "no-store",
           }),
-          fetch(`/api/drugs/search?mode=generic&q=${encoded}&limit=6`, {
+          fetch(`/api/drugs/search?mode=generic&q=${encoded}&limit=6&expandRoutes=false`, {
             signal: controller.signal,
             cache: "no-store",
           }),
@@ -195,6 +196,9 @@ export function InteractionDrugPicker({
     for (const item of genericResults) {
       const builderItem = buildGenericBuilderItem(item);
       const subtitleParts: string[] = [];
+      if (isSpecificRouteGroup(item.route_group) && item.route_label_id) {
+        subtitleParts.push(`Rute: ${item.route_label_id}`);
+      }
       if (
         item.usan_name &&
         item.usan_name.toLowerCase() !== item.inn_name.toLowerCase()

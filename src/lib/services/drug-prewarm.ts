@@ -25,7 +25,7 @@ export interface PrewarmBatchOptions {
 export const MAX_CONSECUTIVE_RATE_LIMIT_ERRORS = 3;
 
 export const ACTIVE_INGREDIENT_PREWARM_COLUMNS =
-  "id, slug, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
 
 /**
  * Daftar 75 zat aktif paling sering dicari di apotek, klinik, dan puskesmas Indonesia.

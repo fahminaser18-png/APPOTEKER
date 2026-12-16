@@ -61,6 +61,30 @@ export function createPublicSupabaseClient() {
   });
 }
 
+/**
+ * Membuat klien Supabase yang berjalan sebagai role `authenticated` di PostgreSQL
+ * (menghormati kebijakan RLS `TO authenticated`), mendukung cookie SSR maupun Bearer JWT.
+ */
+export async function createAuthenticatedSupabaseClient(request?: Request) {
+  const authHeader = request?.headers.get("authorization");
+  if (authHeader && /^Bearer\s+\S+/i.test(authHeader)) {
+    const env = getPublicSupabaseEnv();
+    return createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY, {
+      global: {
+        headers: {
+          Authorization: authHeader.trim(),
+        },
+      },
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  }
+
+  return createServerSupabaseClient();
+}
+
 export async function getAuthenticatedUser(request?: Request): Promise<User | null> {
   // Support Bearer JWT tokens for API clients as well as cookie-based browser sessions.
   const authHeader = request?.headers.get("authorization");

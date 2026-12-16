@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
+import { discoverAvailableRoutesFromOpenFda } from "@/lib/clinical/route-taxonomy";
 import {
-  createPublicSupabaseClient,
+  createAuthenticatedSupabaseClient,
   getAuthenticatedUser,
 } from "@/lib/supabase/server";
 import {
@@ -36,9 +37,22 @@ export async function GET(request: Request) {
     );
   }
 
+  const expandRoutesParam = searchParams.get("expandRoutes");
+  const shouldExpandRoutes =
+    parsed.data.mode === "generic" &&
+    expandRoutesParam !== "false" &&
+    expandRoutesParam !== "0";
+
   try {
-    const supabase = createPublicSupabaseClient();
-    const result = await searchDrugs(parsed.data, supabase);
+    const supabase = await createAuthenticatedSupabaseClient(request);
+    const result = await searchDrugs(parsed.data, supabase, {
+      ...(shouldExpandRoutes
+        ? {
+            discoverRoutes: (term) =>
+              discoverAvailableRoutesFromOpenFda(term, { timeoutMs: 3_500 }),
+          }
+        : {}),
+    });
     return NextResponse.json(result, { status: 200 });
   } catch (error: unknown) {
     const message =

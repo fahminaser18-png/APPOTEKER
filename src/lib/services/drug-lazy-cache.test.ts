@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CLINICAL_REFRESH_TTL_DAYS,
+  buildClinicalMonographPrompts,
   buildLactationProfile,
   classifyOpenFdaLactationStatus,
   discoverBrandDrug,
   discoverGenericDrug,
+  drugDiscoverInputSchema,
   extractFdaLactationProfile,
   extractFdaPregnancyProfile,
   extractLactMedSummaryFromHtml,
+  fetchOpenFdaLabelByGeneric,
   isClinicalSyncStale,
   isOtcConsumerBoilerplate,
   parseLactMedSummaryFromPubChemView,
@@ -1274,5 +1277,309 @@ describe("openFDA Rx priority, OTC consumer boilerplate filter, and LactMed HTML
     expect(parsedPubChem?.summaryText).toContain("Effects in Breastfed Infants:");
     expect(parsedPubChem?.summaryText).not.toContain("Non-LactMed text");
     expect(parsedPubChem?.summaryText).not.toContain("No effect on milk supply");
+  });
+});
+
+describe("route-isolated lazy caching (openFDA route filter & Gemini prompt isolation)", () => {
+  it("validates optional route parameter on drugDiscoverInputSchema", () => {
+    const valid = drugDiscoverInputSchema.safeParse({
+      mode: "generic",
+      q: "Ketoconazole",
+      route: "topical",
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) {
+      expect(valid.data.route).toBe("topical");
+    }
+
+    const invalid = drugDiscoverInputSchema.safeParse({
+      mode: "generic",
+      q: "Ketoconazole",
+      route: "intraperitoneal_custom",
+    });
+    expect(invalid.success).toBe(false);
+  });
+
+  it("filters openFDA queries strictly by openfda.route so oral and topical labels never overwrite each other", async () => {
+    const requestedUrls: string[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(decodeURIComponent(url));
+
+      if (url.includes(encodeURIComponent('openfda.route:"TOPICAL"'))) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              // Deliberately include an ORAL label alongside TOPICAL to verify post-fetch route isolation too
+              {
+                set_id: "keto-oral-contaminated",
+                openfda: {
+                  product_type: ["HUMAN PRESCRIPTION DRUG"],
+                  generic_name: ["KETOCONAZOLE"],
+                  substance_name: ["KETOCONAZOLE"],
+                  route: ["ORAL"],
+                },
+                indications_and_usage: ["Systemic blastomycosis oral tablet indication."],
+                dosage_and_administration: ["200 mg oral tablet once daily."],
+              },
+              {
+                set_id: "keto-topical-clean",
+                openfda: {
+                  product_type: ["HUMAN PRESCRIPTION DRUG"],
+                  generic_name: ["KETOCONAZOLE"],
+                  substance_name: ["KETOCONAZOLE"],
+                  route: ["TOPICAL"],
+                },
+                indications_and_usage: ["Topical treatment of tinea corporis, tinea cruris, and seborrheic dermatitis."],
+                dosage_and_administration: ["Apply ketoconazole 2% cream once daily to affected skin for 2 weeks."],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes(encodeURIComponent('openfda.route:"ORAL"'))) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                set_id: "keto-oral-clean",
+                openfda: {
+                  product_type: ["HUMAN PRESCRIPTION DRUG"],
+                  generic_name: ["KETOCONAZOLE"],
+                  substance_name: ["KETOCONAZOLE"],
+                  route: ["ORAL"],
+                },
+                indications_and_usage: ["Systemic fungal infections such as blastomycosis and histoplasmosis."],
+                dosage_and_administration: ["200 mg orally once daily; maximum 400 mg daily."],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+    });
+
+    try {
+      const topicalLabel = await fetchOpenFdaLabelByGeneric("Ketoconazole", {
+        routeGroup: "topical",
+      });
+      const oralLabel = await fetchOpenFdaLabelByGeneric("Ketoconazole", {
+        routeGroup: "oral",
+      });
+
+      expect(topicalLabel?.setId).toBe("keto-topical-clean");
+      expect(topicalLabel?.indicationsAndUsage).toContain("seborrheic dermatitis");
+      expect(topicalLabel?.dosageAndAdministration).toContain("2% cream");
+      expect(topicalLabel?.dosageAndAdministration).not.toContain("200 mg oral tablet");
+
+      expect(oralLabel?.setId).toBe("keto-oral-clean");
+      expect(oralLabel?.indicationsAndUsage).toContain("blastomycosis");
+      expect(oralLabel?.dosageAndAdministration).toContain("200 mg orally");
+      expect(oralLabel?.dosageAndAdministration).not.toContain("2% cream");
+
+      expect(requestedUrls.some((u) => u.includes('openfda.route:"TOPICAL"'))).toBe(true);
+      expect(requestedUrls.some((u) => u.includes('openfda.route:"ORAL"'))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("never falls back to an oral label when topical openFDA query yields only non-topical or empty results", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              set_id: "oral-only",
+              openfda: {
+                product_type: ["HUMAN PRESCRIPTION DRUG"],
+                generic_name: ["METFORMIN"],
+                substance_name: ["METFORMIN HYDROCHLORIDE"],
+                route: ["ORAL"],
+              },
+              dosage_and_administration: ["500 mg orally twice daily."],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    try {
+      const topicalResult = await fetchOpenFdaLabelByGeneric("Metformin", {
+        routeGroup: "topical",
+      });
+      expect(topicalResult).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("discovers ketoconazole oral and topical as separate isolated rows with distinct slugs, lock keys, and Gemini route context", async () => {
+    const storedBySlug = new Map<string, ActiveIngredientRecord>();
+    const acquiredLocks: string[] = [];
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockImplementation(async (query, _rxcui, routeGroup) => {
+        const key = routeGroup && routeGroup !== "unspecified"
+          ? `${query.toLowerCase()}-${routeGroup}`
+          : query.toLowerCase();
+        return storedBySlug.get(key) ?? null;
+      }),
+      findSiblingTgaProfile: vi.fn().mockResolvedValue({
+        pregnancy_profile: {
+          source: "TGA Australia",
+          category: "B3",
+          safety_statement: "Data studi hewan terbatas pada paparan sistemik.",
+        },
+        source_citations: [{ source: "TGA Australia", url: "https://www.tga.gov.au" }],
+        atc_code: "J02AB02",
+      }),
+      upsertIngredient: vi.fn().mockImplementation(async (payload) => {
+        const saved = makeIngredient({
+          ...payload,
+          id: payload.id ?? `ing-${payload.slug}`,
+        });
+        storedBySlug.set(saved.slug, saved);
+        return saved;
+      }),
+      acquireLock: vi.fn().mockImplementation(async (lockKey: string) => {
+        acquiredLocks.push(lockKey);
+        return true;
+      }),
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "6135",
+        canonicalName: "Ketoconazole",
+        synonyms: ["Ketokonazol"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockImplementation(async (_term, opts) => {
+        if (opts?.routeGroup === "topical") {
+          return makeOpenFdaLabel({
+            setId: "keto-topical",
+            genericNames: ["KETOCONAZOLE"],
+            substanceNames: ["KETOCONAZOLE"],
+            dosageForm: "TOPICAL",
+            routes: ["TOPICAL"],
+            rxcui: "6135",
+            indicationsAndUsage: "Topical antifungal for tinea corporis and seborrheic dermatitis.",
+            dosageAndAdministration: "Apply 2% cream once daily to affected area.",
+            pregnancy: "Systemic absorption after topical application is minimal.",
+          });
+        }
+        return makeOpenFdaLabel({
+          setId: "keto-oral",
+          genericNames: ["KETOCONAZOLE"],
+          substanceNames: ["KETOCONAZOLE"],
+          dosageForm: "ORAL",
+          routes: ["ORAL"],
+          rxcui: "6135",
+          indicationsAndUsage: "Oral antifungal for systemic blastomycosis.",
+          dosageAndAdministration: "200 mg orally once daily. Risk of serious hepatotoxicity.",
+          pregnancy: "Pregnancy Category C. Teratogenic in animal studies with high oral doses.",
+        });
+      }),
+      summarizeWithGemini: vi.fn().mockImplementation(async (input) => {
+        if (input.routeGroup === "topical") {
+          return {
+            drug_class: "Antijamur Azol Topikal",
+            indications: "Terapi topikal tinea corporis dan dermatitis seboroik.",
+            adult_dosing: "Oleskan krim 2% sekali sehari pada area kulit yang terkena.",
+            pediatric_dosing: "Informasi tidak tersedia pada referensi",
+            renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+            adverse_effects: {
+              common: ["Iritasi lokal", "Pruritus"],
+              serious: [],
+              summary: "Absorpsi sistemik minimal; reaksi umumnya lokal.",
+            },
+            lactation_profile: {
+              safety_level: "Aman",
+              summary: "Absorpsi sistemik dari sediaan topikal sangat minimal.",
+              infant_monitoring: null,
+            },
+            pregnancy_summary_openfda: "Absorpsi sistemik setelah aplikasi topikal minimal.",
+          };
+        }
+        return {
+          drug_class: "Antijamur Azol Sistemik",
+          indications: "Infeksi jamur sistemik seperti blastomikosis.",
+          adult_dosing: "200 mg oral sekali sehari.",
+          pediatric_dosing: "Informasi tidak tersedia pada referensi",
+          renal_hepatic_adjustment: "Kontraindikasi pada penyakit hati akut/kronis.",
+          adverse_effects: {
+            common: ["Mual"],
+            serious: ["Hepatotoksisitas berat"],
+            summary: "Risiko hepatotoksisitas sistemik.",
+          },
+          lactation_profile: {
+            safety_level: "Waspada",
+            summary: "Diekskresikan ke dalam ASI pada pemberian oral.",
+            infant_monitoring: null,
+          },
+          pregnancy_summary_openfda: "Studi hewan dosis oral tinggi menunjukkan teratogenisitas.",
+        };
+      }),
+    });
+
+    const oralResult = await discoverGenericDrug("Ketokonazol", deps, {
+      routeGroup: "oral",
+    });
+    const topicalResult = await discoverGenericDrug("Ketokonazol", deps, {
+      routeGroup: "topical",
+    });
+
+    expect(oralResult.found).toBe(true);
+    expect(topicalResult.found).toBe(true);
+
+    if (oralResult.found && topicalResult.found) {
+      expect(oralResult.ingredient.slug).toBe("ketoconazole-oral");
+      expect(oralResult.ingredient.route_group).toBe("oral");
+      expect(oralResult.ingredient.route_label_id).toBe("Oral");
+      expect(oralResult.ingredient.base_name_norm).toBe("ketoconazole");
+      expect(oralResult.ingredient.adult_dosing).toContain("200 mg oral");
+
+      expect(topicalResult.ingredient.slug).toBe("ketoconazole-topical");
+      expect(topicalResult.ingredient.route_group).toBe("topical");
+      expect(topicalResult.ingredient.route_label_id).toBe("Topikal");
+      expect(topicalResult.ingredient.base_name_norm).toBe("ketoconazole");
+      expect(topicalResult.ingredient.adult_dosing).toContain("krim 2%");
+      expect(topicalResult.ingredient.adult_dosing).not.toContain("200 mg oral");
+
+      // Sibling TGA profile inherited cleanly without dropping TGA category
+      expect(topicalResult.ingredient.pregnancy_profile).toEqual(
+        expect.objectContaining({
+          source: "TGA Australia",
+          category: "B3",
+        }),
+      );
+    }
+
+    expect(acquiredLocks).toEqual(["rxcui:6135:oral", "rxcui:6135:topical"]);
+    expect(deps.fetchOpenFdaByGeneric).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ routeGroup: "oral" }),
+    );
+    expect(deps.fetchOpenFdaByGeneric).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ routeGroup: "topical" }),
+    );
+  });
+
+  it("injects explicit route context and strict route isolation rules into Gemini monograph prompts", () => {
+    const prompts = buildClinicalMonographPrompts({
+      drugName: "Ketoconazole",
+      combinedSourceText: "DRUG NAME: Ketoconazole\nDOSAGE: Apply 2% cream once daily.",
+      routeGroup: "topical",
+      routeLabelId: "Topikal",
+    });
+
+    expect(prompts.userPrompt).toContain("Rute Sediaan: Topikal");
+    expect(prompts.systemPrompt).toContain("Rute Sediaan");
+    expect(prompts.systemPrompt).toMatch(/absorpsi sistemik minimal/i);
+    expect(prompts.systemPrompt).toMatch(/DILARANG mencampurkan/i);
   });
 });

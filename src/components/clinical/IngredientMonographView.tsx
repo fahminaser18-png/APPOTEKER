@@ -47,6 +47,13 @@ import { Button } from "@/components/ui/button";
 import { MISSING_REFERENCE_FALLBACK } from "@/lib/ai/schemas";
 import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
 import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
+import {
+  getRouteLabelId,
+  isLocalOrMinimalSystemicRoute,
+  isSpecificRouteGroup,
+  normalizeRouteGroup,
+  type RouteGroup,
+} from "@/lib/clinical/route-taxonomy";
 import type { SourceCitation } from "@/lib/drugs/normalize";
 import type {
   ActiveIngredientRecord,
@@ -182,16 +189,24 @@ function PregnancySafetyCard({
   idPrefix,
   pregnancyProfile,
   sourceCitations = [],
+  routeGroup = "unspecified",
+  routeLabelId,
 }: {
   idPrefix: string;
   pregnancyProfile: Record<string, unknown> | null;
   sourceCitations?: SourceCitation[];
+  routeGroup?: RouteGroup;
+  routeLabelId?: string;
 }) {
   const details = parsePregnancyProfileDetails(pregnancyProfile);
   const tgaTone = getTgaRiskTone(details.category);
   const fdaDisplay = getFdaPregnancyBadgeDisplay(details.fda);
   const cardAccentTone = pickStricterTone(tgaTone, fdaDisplay.tone);
   const headingId = `kehamilan-${idPrefix}`;
+  const showTgaRouteContextNote =
+    Boolean(details.category) && isLocalOrMinimalSystemicRoute(routeGroup);
+  const resolvedRouteLabelId =
+    routeLabelId?.trim() || getRouteLabelId(routeGroup);
 
   const tgaCitation = sourceCitations.find((c) =>
     c.source.toLowerCase().includes("tga"),
@@ -287,6 +302,18 @@ function PregnancySafetyCard({
                 TGA Australia untuk zat aktif ini.
               </p>
             )}
+
+            {showTgaRouteContextNote ? (
+              <p className="rounded-md border border-clinical-info-border bg-clinical-info-bg px-3 py-2 text-xs leading-relaxed text-clinical-info-foreground">
+                <span className="font-semibold">
+                  Catatan konteks rute ({resolvedRouteLabelId}):
+                </span>{" "}
+                Kategori kehamilan TGA umumnya ditetapkan berdasarkan paparan
+                zat aktif secara umum/sistemik. Evaluasi absorpsi sistemik
+                sediaan {resolvedRouteLabelId.toLowerCase()} pada ringkasan US
+                FDA di samping.
+              </p>
+            ) : null}
 
             {details.entries.length > 1 ? (
               <div className="flex flex-col gap-2 border-t border-border pt-2.5">
@@ -617,6 +644,7 @@ export interface IngredientMonographViewProps {
   showGenericMonographLink?: boolean;
   strengthText?: string | null;
   dosageForm?: string | null;
+  preferredRouteGroup?: RouteGroup;
   showSafetyStrip?: boolean;
   supplementarySection?: React.ReactNode;
 }
@@ -627,6 +655,7 @@ export function IngredientMonographView({
   showGenericMonographLink = false,
   strengthText,
   dosageForm,
+  preferredRouteGroup,
   showSafetyStrip = false,
   supplementarySection,
 }: IngredientMonographViewProps) {
@@ -648,7 +677,17 @@ export function IngredientMonographView({
   const [retryCounter, setRetryCounter] = React.useState(0);
 
   const current = syncedById[ingredient.id] ?? ingredient;
-  const attemptKey = `${current.id}:${retryCounter}`;
+  const effectiveRouteGroup: RouteGroup = isSpecificRouteGroup(
+    current.route_group,
+  )
+    ? normalizeRouteGroup(current.route_group)
+    : normalizeRouteGroup(preferredRouteGroup);
+  const effectiveRouteLabelId = isSpecificRouteGroup(current.route_group)
+    ? current.route_label_id?.trim() || getRouteLabelId(effectiveRouteGroup)
+    : isSpecificRouteGroup(effectiveRouteGroup)
+      ? getRouteLabelId(effectiveRouteGroup)
+      : current.route_label_id?.trim() || getRouteLabelId("unspecified");
+  const attemptKey = `${current.id}:${effectiveRouteGroup}:${retryCounter}`;
   const hasSyncedProfile = current.clinical_synced_at !== null;
   const activeError =
     errorState && errorState.key === attemptKey ? errorState : null;
@@ -693,6 +732,9 @@ export function IngredientMonographView({
           body: JSON.stringify({
             mode: "generic",
             q: current.inn_name,
+            ...(isSpecificRouteGroup(effectiveRouteGroup)
+              ? { route: effectiveRouteGroup }
+              : {}),
           }),
           signal: controller.signal,
         });
@@ -829,6 +871,7 @@ export function IngredientMonographView({
     attemptKey,
     current.id,
     current.inn_name,
+    effectiveRouteGroup,
     refreshAccount,
     updateFeatureQuota,
   ]);
@@ -859,6 +902,11 @@ export function IngredientMonographView({
                 <h2 className="text-lg font-semibold tracking-tight text-foreground">
                   {current.inn_name}
                 </h2>
+                {isSpecificRouteGroup(effectiveRouteGroup) ? (
+                  <span className="inline-flex items-center rounded-md border border-brand-primary/30 bg-brand-primary/10 px-2 py-0.5 text-[11px] font-semibold text-brand-primary">
+                    {effectiveRouteLabelId}
+                  </span>
+                ) : null}
                 {strengthText ? (
                   <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
                     {strengthText}
@@ -947,6 +995,8 @@ export function IngredientMonographView({
               idPrefix={current.id}
               pregnancyProfile={current.pregnancy_profile}
               sourceCitations={current.source_citations}
+              routeGroup={effectiveRouteGroup}
+              routeLabelId={effectiveRouteLabelId}
             />
           ) : null}
         </>
@@ -1048,6 +1098,8 @@ export function IngredientMonographView({
             idPrefix={current.id}
             pregnancyProfile={current.pregnancy_profile}
             sourceCitations={current.source_citations}
+            routeGroup={effectiveRouteGroup}
+            routeLabelId={effectiveRouteLabelId}
           />
         </div>
       ) : null}
@@ -1199,6 +1251,8 @@ export function IngredientMonographView({
             idPrefix={current.id}
             pregnancyProfile={current.pregnancy_profile}
             sourceCitations={current.source_citations}
+            routeGroup={effectiveRouteGroup}
+            routeLabelId={effectiveRouteLabelId}
           />
 
           {/* Menyusui (LactMed / openFDA Fallback) & Referensi Sitasi (2 Kolom Desktop) */}

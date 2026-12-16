@@ -24,13 +24,13 @@ describe("parseDrugSearchParams", () => {
     }
   });
 
-  it("defaults mode to brand and limit to 20", () => {
-    const parsed = parseDrugSearchParams(new URLSearchParams("q=Sanmol"));
+  it("defaults mode to generic and limit to 20", () => {
+    const parsed = parseDrugSearchParams(new URLSearchParams("q=Ketoconazole"));
     expect(parsed.success).toBe(true);
     if (parsed.success) {
       expect(parsed.data).toEqual({
-        q: "Sanmol",
-        mode: "brand",
+        q: "Ketoconazole",
+        mode: "generic",
         limit: 20,
       });
     }
@@ -343,5 +343,260 @@ describe("fuzzy search precision and dominant-match pruning (regression)", () =>
       "ACRAN 300 Caplet",
       "ACRAN Injeksi",
     ]);
+  });
+});
+
+describe("route-separated generic search and brand route matching", () => {
+  it("separates ketoconazole search results into ketoconazole-oral and ketoconazole-topical without mixing them", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [
+        {
+          id: "ing-keto-topical",
+          slug: "ketoconazole-topical",
+          base_name_norm: "ketoconazole",
+          route_group: "topical",
+          route_label_id: "Topikal",
+          inn_name: "Ketoconazole",
+          usan_name: "Ketoconazole",
+          rxcui: "6135",
+          atc_code: "D01AC08",
+          drug_class: "Antijamur Azol Topikal",
+          pregnancy_profile: { source: "TGA Australia", category: "B3" },
+          lactation_profile: { source: "lactmed", status: "safe", safety_level: "Aman" },
+          clinical_synced_at: "2026-12-01T00:00:00.000Z",
+          needs_review: false,
+          matched_term: "Ketoconazole",
+          matched_via: "inn_name",
+          similarity_score: 1,
+          synonyms: ["Ketokonazol"],
+        },
+        {
+          id: "ing-keto-oral",
+          slug: "ketoconazole-oral",
+          base_name_norm: "ketoconazole",
+          route_group: "oral",
+          route_label_id: "Oral",
+          inn_name: "Ketoconazole",
+          usan_name: "Ketoconazole",
+          rxcui: "6135",
+          atc_code: "J02AB02",
+          drug_class: "Antijamur Azol Sistemik",
+          pregnancy_profile: { source: "TGA Australia", category: "B3" },
+          lactation_profile: { source: "lactmed", status: "caution", safety_level: "Waspada" },
+          clinical_synced_at: "2026-12-01T00:00:00.000Z",
+          needs_review: false,
+          matched_term: "Ketoconazole",
+          matched_via: "inn_name",
+          similarity_score: 1,
+          synonyms: ["Ketokonazol"],
+        },
+        {
+          id: "ing-keto-legacy",
+          slug: "ketoconazole",
+          base_name_norm: "ketoconazole",
+          route_group: "unspecified",
+          route_label_id: "Umum",
+          inn_name: "Ketoconazole",
+          usan_name: "Ketoconazole",
+          rxcui: null,
+          atc_code: null,
+          drug_class: null,
+          pregnancy_profile: { source: "TGA Australia", category: "B3" },
+          lactation_profile: null,
+          clinical_synced_at: null,
+          needs_review: false,
+          matched_term: "Ketoconazole",
+          matched_via: "inn_name",
+          similarity_score: 1,
+          synonyms: ["Ketokonazol"],
+        },
+      ],
+      error: null,
+    });
+
+    const result = await searchDrugs(
+      { q: "ketoconazole", mode: "generic", limit: 20 },
+      { rpc } as unknown as Parameters<typeof searchDrugs>[1],
+    );
+
+    expect(result.mode).toBe("generic");
+    if (result.mode === "generic") {
+      // Legacy unspecified row suppressed when specific routes exist; ordered Oral -> Topikal
+      expect(result.items.map((item) => item.slug)).toEqual([
+        "ketoconazole-oral",
+        "ketoconazole-topical",
+      ]);
+      expect(result.items.map((item) => item.route_group)).toEqual([
+        "oral",
+        "topical",
+      ]);
+      expect(result.items.map((item) => item.route_label_id)).toEqual([
+        "Oral",
+        "Topikal",
+      ]);
+      expect(result.items[0]?.drug_class).toBe("Antijamur Azol Sistemik");
+      expect(result.items[1]?.drug_class).toBe("Antijamur Azol Topikal");
+    }
+  });
+
+  it("expands a single legacy unspecified ketoconazole row into oral and topical discovery choices via openFDA route lookup", async () => {
+    const rpc = vi.fn().mockImplementation(async (_fn: string, args: { p_query: string }) => {
+      if (args.p_query.toLowerCase() === "ketoconazole") {
+        return {
+          data: [
+            {
+              id: "ing-keto-legacy",
+              slug: "ketoconazole",
+              base_name_norm: "ketoconazole",
+              route_group: "unspecified",
+              route_label_id: "Umum",
+              inn_name: "Ketoconazole",
+              usan_name: "Ketoconazole",
+              rxcui: null,
+              atc_code: "J02AB02",
+              drug_class: "Antijamur Azol",
+              pregnancy_profile: { source: "TGA Australia", category: "B3" },
+              lactation_profile: null,
+              clinical_synced_at: null,
+              needs_review: false,
+              matched_term: "Ketoconazole",
+              matched_via: "inn_name",
+              similarity_score: 1,
+              synonyms: ["Ketokonazol"],
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    });
+
+    const discoverRoutes = vi.fn().mockResolvedValue([
+      { routeGroup: "oral", routeLabelId: "Oral", labelCount: 30, rawRoutes: ["ORAL"] },
+      { routeGroup: "topical", routeLabelId: "Topikal", labelCount: 120, rawRoutes: ["TOPICAL"] },
+    ]);
+
+    const result = await searchDrugs(
+      { q: "ketokonazol", mode: "generic", limit: 20 },
+      { rpc } as unknown as Parameters<typeof searchDrugs>[1],
+      { discoverRoutes },
+    );
+
+    expect(discoverRoutes).toHaveBeenCalledWith("Ketoconazole");
+    expect(result.mode).toBe("generic");
+    if (result.mode === "generic") {
+      expect(result.items.map((item) => item.slug)).toEqual([
+        "ketoconazole-oral",
+        "ketoconazole-topical",
+      ]);
+      expect(result.items.every((item) => item.is_route_discovery_candidate === true)).toBe(true);
+      expect(result.items[0]?.pregnancy_profile).toEqual({
+        source: "TGA Australia",
+        category: "B3",
+      });
+      expect(result.items[1]?.route_label_id).toBe("Topikal");
+    }
+  });
+
+  it("offers route-separated choices from openFDA even when the database has 0 rows for the queried drug", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [], error: null });
+    const discoverRoutes = vi.fn().mockResolvedValue([
+      { routeGroup: "oral", routeLabelId: "Oral", labelCount: 25, rawRoutes: ["ORAL"] },
+      { routeGroup: "topical", routeLabelId: "Topikal", labelCount: 95, rawRoutes: ["TOPICAL"] },
+    ]);
+
+    const result = await searchDrugs(
+      { q: "ketokonazol", mode: "generic", limit: 20 },
+      { rpc } as unknown as Parameters<typeof searchDrugs>[1],
+      { discoverRoutes },
+    );
+
+    expect(result.mode).toBe("generic");
+    if (result.mode === "generic") {
+      expect(result.items.map((item) => item.slug)).toEqual([
+        "ketoconazole-oral",
+        "ketoconazole-topical",
+      ]);
+      expect(result.items.map((item) => item.inn_name)).toEqual([
+        "Ketoconazole",
+        "Ketoconazole",
+      ]);
+      expect(result.items.every((item) => item.is_route_discovery_candidate === true)).toBe(true);
+    }
+  });
+
+  it("matches brand product dosage_form to route-specific active_ingredients in brand mode with safe fallback", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [
+        {
+          id: "prod-mycoral-krim",
+          slug: "mycoral-krim-2-persen",
+          source_type: "indeks_obat_2021",
+          brand_name: "Mycoral Krim",
+          is_generic_branded: false,
+          manufacturer: "Kalbe Farma",
+          dosage_form: "Krim",
+          packaging: "Tube 5 g",
+          nie_bpom: null,
+          registration_status: "Aktif",
+          similarity_score: 0.95,
+          ingredients: [
+            {
+              id: "ing-keto-legacy",
+              slug: "ketoconazole",
+              base_name_norm: "ketoconazole",
+              route_group: "unspecified",
+              route_label_id: "Umum",
+              inn_name: "Ketoconazole",
+              usan_name: "Ketoconazole",
+              strength_value: 2,
+              strength_unit: "%",
+              pregnancy_category: "B3",
+              has_clinical_profile: false,
+            },
+          ],
+        },
+      ],
+      error: null,
+    });
+
+    const from = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        in: vi.fn().mockResolvedValue({
+          data: [
+            {
+              id: "ing-keto-topical",
+              slug: "ketoconazole-topical",
+              base_name_norm: "ketoconazole",
+              route_group: "topical",
+              route_label_id: "Topikal",
+              inn_name: "Ketoconazole",
+              usan_name: "Ketoconazole",
+              pregnancy_profile: {
+                source: "TGA Australia",
+                category: "B3",
+                fda: { format: "pllr", category: null },
+              },
+              clinical_synced_at: "2026-12-01T00:00:00.000Z",
+              indications: "Infeksi jamur kulit topikal.",
+            },
+          ],
+          error: null,
+        }),
+      }),
+    });
+
+    const result = await searchDrugs(
+      { q: "Mycoral", mode: "brand", limit: 10 },
+      { rpc, from } as unknown as Parameters<typeof searchDrugs>[1],
+    );
+
+    expect(result.mode).toBe("brand");
+    if (result.mode === "brand") {
+      expect(result.items[0]?.ingredients[0]?.slug).toBe("ketoconazole-topical");
+      expect(result.items[0]?.ingredients[0]?.route_group).toBe("topical");
+      expect(result.items[0]?.ingredients[0]?.route_label_id).toBe("Topikal");
+      expect(result.items[0]?.ingredients[0]?.has_clinical_profile).toBe(true);
+    }
   });
 });

@@ -16,7 +16,7 @@ import {
   refreshStaleIngredientInBackground,
 } from "@/lib/services/drug-lazy-cache";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { createPublicSupabaseClient } from "@/lib/supabase/server";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +35,7 @@ function normalizeRouteSlug(raw: string): string {
 const loadBrandDetail = cache(async (slug: string) => {
   const cleanSlug = normalizeRouteSlug(slug);
   if (!cleanSlug) return null;
-  const supabase = createPublicSupabaseClient();
+  const supabase = await createServerSupabaseClient();
   return getBrandDetailBySlug(cleanSlug, supabase);
 });
 

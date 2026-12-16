@@ -241,7 +241,7 @@ export function AdminDrugModerationWorkspace({
 
       try {
         const res = await fetch(
-          `/api/drugs/search?mode=generic&q=${encodeURIComponent(trimmed)}&limit=10`,
+          `/api/drugs/search?mode=generic&q=${encodeURIComponent(trimmed)}&limit=10&expandRoutes=false`,
           { signal: controller.signal },
         );
 

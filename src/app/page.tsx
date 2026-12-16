@@ -8,7 +8,7 @@ interface HomePageProps {
 
 export default async function HomePage({ searchParams }: HomePageProps) {
   const params = await searchParams;
-  const initialMode = params.mode === "generic" ? "generic" : "brand";
+  const initialMode = params.mode === "brand" ? "brand" : "generic";
   const initialQuery = typeof params.q === "string" ? params.q.trim() : "";
 
   return (
