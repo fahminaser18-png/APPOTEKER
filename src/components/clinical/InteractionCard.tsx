@@ -476,7 +476,7 @@ export function InteractionCard({
                         </span>
 
                         <ExternalLink
-                          className="size-3 shrink-0 opacity-80"
+                          className="size-3 shrink-0 opacity-80 transition-transform duration-150 group-hover/ref:translate-x-0.5 motion-reduce:transform-none"
                           strokeWidth={1.75}
                           aria-hidden="true"
                         />

@@ -1,6 +1,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { Stethoscope } from "lucide-react";
+import { DesktopContextBar } from "@/components/layout/DesktopContextBar";
 import { DesktopSidebar } from "@/components/layout/DesktopSidebar";
 import { MobileAccountMenu } from "@/components/layout/MobileAccountMenu";
 import { MobileBottomNav } from "@/components/layout/MobileBottomNav";
@@ -39,7 +40,7 @@ export function AppShell({
             href="/"
             className="flex items-center gap-2.5 rounded-lg py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+            <span className="flex size-8 items-center justify-center rounded-lg bg-brand-primary text-primary-foreground">
               <Stethoscope
                 className="size-4"
                 strokeWidth={1.75}
@@ -57,12 +58,10 @@ export function AppShell({
           </div>
         </header>
 
-        {/* Optional full-width desktop context bar */}
-        {topBarContent ? (
-          <header className="hidden h-14 w-full items-center border-b border-border bg-card px-6 md:flex lg:px-8">
-            {topBarContent}
-          </header>
-        ) : null}
+        {/* Full-width desktop context bar sejajar border-b sidebar h-14 */}
+        <header className="sticky top-0 z-20 hidden h-14 w-full shrink-0 items-center border-b border-border bg-card px-6 md:flex lg:px-8">
+          {topBarContent ?? <DesktopContextBar />}
+        </header>
 
         {/* Full-Width Clinical Workspace Area */}
         <main

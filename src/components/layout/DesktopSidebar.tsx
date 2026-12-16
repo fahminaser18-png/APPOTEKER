@@ -112,6 +112,19 @@ function resolveAccountView(
   };
 }
 
+function getAccountInitials(displayName: string): string {
+  const cleaned = displayName
+    .replace(/^(apt\.|dr\.|drs\.|prof\.)\s+/i, "")
+    .trim();
+  if (!cleaned) return "AP";
+
+  const words = cleaned.split(/[\s@._-]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
 function AccountStatusSlot({
   view,
   collapsed,
@@ -239,31 +252,49 @@ function AccountStatusSlot({
     );
   }
 
+  const initials = getAccountInitials(view.displayName);
+
   return (
     <div
       role="status"
       aria-label={`Status akun: ${statusSummaryLabel}`}
-      className="flex flex-col gap-2.5 rounded-xl border border-sidebar-border bg-muted/50 p-3"
+      className="flex flex-col overflow-hidden rounded-xl border border-sidebar-border bg-muted/40"
     >
       {/* Identitas & Lencana Tier / Role */}
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2 p-3">
         <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <StatusIcon
-              className={cn(
-                "size-4 shrink-0",
-                view.isFree && !view.hasByokKey
-                  ? "text-clinical-warning-foreground"
-                  : view.isFree && view.hasByokKey
-                    ? "text-clinical-safe-foreground"
-                    : "text-brand-primary",
-              )}
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span className="truncate text-xs font-semibold text-sidebar-foreground">
-              {view.displayName}
-            </span>
+          <div className="flex min-w-0 items-center gap-2.5">
+            {view.isAuthenticated ? (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-semibold tracking-tight",
+                  view.isFree && !view.hasByokKey
+                    ? "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground"
+                    : view.isAdmin
+                      ? "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground"
+                      : "border-brand-primary/25 bg-brand-primary/10 text-brand-primary",
+                )}
+              >
+                {initials}
+              </span>
+            ) : (
+              <StatusIcon
+                className="size-4 shrink-0 text-muted-foreground"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            )}
+            <div className="flex min-w-0 flex-col">
+              <span className="truncate text-xs font-semibold text-sidebar-foreground">
+                {view.displayName}
+              </span>
+              {view.secondaryLabel ? (
+                <p className="mt-0.5 truncate text-[11px] leading-none text-muted-foreground">
+                  {view.secondaryLabel}
+                </p>
+              ) : null}
+            </div>
           </div>
 
           {view.isAdmin ? (
@@ -289,12 +320,6 @@ function AccountStatusSlot({
             </Badge>
           ) : null}
         </div>
-
-        {view.secondaryLabel ? (
-          <p className="truncate text-[11px] leading-none text-muted-foreground">
-            {view.secondaryLabel}
-          </p>
-        ) : null}
 
         {/* Akun Free: Status Kunci BYOK + Kuota Fitur Aktif Hari Ini */}
         {view.isFree ? (
@@ -357,113 +382,116 @@ function AccountStatusSlot({
         ) : null}
       </div>
 
-      {/* Tautan Khusus Admin ke Moderasi Obat */}
-      {view.isAdmin ? (
-        <Link
-          href="/admin/drugs"
-          aria-current={isAdminPageActive ? "page" : undefined}
-          className={cn(
-            "flex min-h-9 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            isAdminPageActive
-              ? "border-brand-primary/30 bg-brand-primary/10 text-brand-primary"
-              : "border-border bg-card text-foreground hover:bg-muted",
-          )}
-        >
-          <ShieldCheck
-            className="size-3.5 shrink-0 text-brand-primary"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span className="truncate">Moderasi Obat</span>
-        </Link>
-      ) : null}
-
-      {/* Tombol Aksi */}
-      {view.isAuthenticated ? (
-        <div className="flex flex-col gap-1.5 pt-0.5">
-          {view.isFree ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={onOpenByok}
-              className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
-            >
-              <KeyRound
-                className="size-3.5 shrink-0 text-brand-primary"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span className="truncate">
-                {view.hasByokKey
-                  ? "Kelola API Key (BYOK)"
-                  : "Atur API Key (BYOK)"}
-              </span>
-            </Button>
-          ) : null}
-
-          <div
+      {/* Footer Aksi Akun & Admin */}
+      <div className="flex flex-col gap-1.5 border-t border-sidebar-border/80 bg-card/60 p-2.5">
+        {/* Tautan Khusus Admin ke Moderasi Obat */}
+        {view.isAdmin ? (
+          <Link
+            href="/admin/drugs"
+            aria-current={isAdminPageActive ? "page" : undefined}
             className={cn(
-              "grid gap-1.5",
-              view.isFree ? "grid-cols-1" : "grid-cols-2",
+              "flex min-h-9 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              isAdminPageActive
+                ? "border-brand-primary/30 bg-brand-primary/10 text-brand-primary"
+                : "border-border bg-card text-foreground hover:bg-muted",
             )}
           >
-            {!view.isFree ? (
+            <ShieldCheck
+              className="size-3.5 shrink-0 text-brand-primary"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span className="truncate">Moderasi Obat</span>
+          </Link>
+        ) : null}
+
+        {/* Tombol Aksi */}
+        {view.isAuthenticated ? (
+          <div className="flex flex-col gap-1.5">
+            {view.isFree ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={onOpenByok}
-                className="h-8 gap-1 px-2 text-xs font-medium"
+                className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
               >
                 <KeyRound
                   className="size-3.5 shrink-0 text-brand-primary"
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
-                <span className="truncate">BYOK</span>
+                <span className="truncate">
+                  {view.hasByokKey
+                    ? "Kelola API Key (BYOK)"
+                    : "Atur API Key (BYOK)"}
+                </span>
               </Button>
             ) : null}
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={isSigningOut}
-              onClick={onSignOut}
+            <div
               className={cn(
-                "h-8 gap-1.5 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground",
-                view.isFree && "w-full justify-start",
+                "grid gap-1.5",
+                view.isFree ? "grid-cols-1" : "grid-cols-2",
               )}
             >
-              <LogOut
-                className="size-3.5 shrink-0"
+              {!view.isFree ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenByok}
+                  className="h-8 gap-1 px-2 text-xs font-medium"
+                >
+                  <KeyRound
+                    className="size-3.5 shrink-0 text-brand-primary"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">BYOK</span>
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isSigningOut}
+                onClick={onSignOut}
+                className={cn(
+                  "h-8 gap-1.5 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground",
+                  view.isFree && "w-full justify-start",
+                )}
+              >
+                <LogOut
+                  className="size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {isSigningOut ? "Keluar..." : "Keluar"}
+                </span>
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
+          >
+            <Link href="/login">
+              <LogIn
+                className="size-3.5 shrink-0 text-brand-primary"
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
-              <span className="truncate">
-                {isSigningOut ? "Keluar..." : "Keluar"}
-              </span>
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <Button
-          asChild
-          variant="outline"
-          size="sm"
-          className="h-8 w-full justify-start gap-2 px-2.5 text-xs font-medium"
-        >
-          <Link href="/login">
-            <LogIn
-              className="size-3.5 shrink-0 text-brand-primary"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>Masuk</span>
-          </Link>
-        </Button>
-      )}
+              <span>Masuk</span>
+            </Link>
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -501,7 +529,7 @@ export function DesktopSidebar({
             href="/"
             className="flex min-w-0 items-center gap-2.5 rounded-lg py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-primary text-primary-foreground">
               <Stethoscope
                 className="size-4"
                 strokeWidth={1.75}
@@ -615,10 +643,14 @@ export function DesktopSidebar({
               aria-current={active ? "page" : undefined}
               title={collapsed ? item.label : undefined}
               className={cn(
-                "group flex min-h-10 items-center rounded-lg border text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50",
+                "group relative flex min-h-10 items-center rounded-lg border text-sm transition-colors duration-150 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50",
                 collapsed ? "justify-center px-0" : "gap-2.5 px-2.5 py-2",
                 active
-                  ? "border-brand-primary/25 bg-brand-primary/10 font-medium text-brand-primary"
+                  ? cn(
+                      "border-brand-primary/25 bg-brand-primary/10 font-medium text-brand-primary",
+                      !collapsed &&
+                        "before:absolute before:top-1/2 before:left-0 before:h-5 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-brand-primary",
+                    )
                   : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
               )}
             >

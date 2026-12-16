@@ -183,9 +183,9 @@ function BrandResultCard({
           onNavigate(detailHref);
         }
       }}
-      className="group flex cursor-pointer flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none md:p-5"
+      className="group flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-1 flex-col gap-3 p-4 md:p-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-base font-semibold tracking-tight text-foreground">
@@ -309,17 +309,25 @@ function BrandResultCard({
         ) : null}
       </div>
 
-      <div className="flex items-center justify-between border-t border-border pt-3">
-        <span className="text-xs text-muted-foreground">
-          Status: {item.registration_status}
+      <div className="flex items-center justify-between border-t border-border bg-muted/25 px-4 py-2 md:px-5">
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span
+            aria-hidden="true"
+            className={
+              item.registration_status.toLowerCase().includes("aktif")
+                ? "size-1.5 shrink-0 rounded-full bg-clinical-safe"
+                : "size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+            }
+          />
+          <span>Status: {item.registration_status}</span>
         </span>
         <Link
           href={detailHref}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
         >
           <span>Lihat Profil Merek</span>
           <ArrowRight
-            className="size-4"
+            className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -348,9 +356,9 @@ function GenericResultCard({
           onNavigate(detailHref);
         }
       }}
-      className="group flex cursor-pointer flex-col justify-between gap-3.5 rounded-xl border border-border bg-card p-4 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none md:p-5"
+      className="group flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-1 flex-col gap-3 p-4 md:p-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-base font-semibold tracking-tight text-foreground">
@@ -398,26 +406,34 @@ function GenericResultCard({
         ) : null}
       </div>
 
-      <div className="flex items-center justify-between border-t border-border pt-3">
-        <span className="text-xs text-muted-foreground">
+      <div className="flex items-center justify-between border-t border-border bg-muted/25 px-4 py-2 md:px-5">
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span
+            aria-hidden="true"
+            className={
+              item.clinical_synced_at
+                ? "size-1.5 shrink-0 rounded-full bg-clinical-safe"
+                : "size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+            }
+          />
           {item.atc_code ? (
-            <>
+            <span>
               ATC{" "}
               <span className="font-mono tabular-nums text-foreground">
                 {item.atc_code}
               </span>
-            </>
+            </span>
           ) : (
-            "Monografi zat aktif generik"
+            <span>Monografi zat aktif generik</span>
           )}
         </span>
         <Link
           href={detailHref}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
         >
           <span>Buka Monografi</span>
           <ArrowRight
-            className="size-4"
+            className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -446,59 +462,61 @@ function DiscoveredGenericCard({
           onNavigate(detailHref);
         }
       }}
-      className="group flex cursor-pointer flex-col gap-4 rounded-xl border border-border bg-card p-5 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none"
+      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold tracking-tight text-foreground">
-            <Link
-              href={detailHref}
-              className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {ingredient.inn_name}
-            </Link>
-          </h3>
-          {ingredient.drug_class ? (
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              {ingredient.drug_class}
-            </p>
+      <div className="flex flex-col gap-4 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-semibold tracking-tight text-foreground">
+              <Link
+                href={detailHref}
+                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {ingredient.inn_name}
+              </Link>
+            </h3>
+            {ingredient.drug_class ? (
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {ingredient.drug_class}
+              </p>
+            ) : null}
+          </div>
+          {ingredient.atc_code ? (
+            <span className="rounded-md border border-border bg-muted px-2 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
+              ATC {ingredient.atc_code}
+            </span>
           ) : null}
         </div>
-        {ingredient.atc_code ? (
-          <span className="rounded-md border border-border bg-muted px-2 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
-            ATC {ingredient.atc_code}
-          </span>
+
+        <ClinicalSafetyStrip
+          tgaCategory={tgaCategory}
+          fdaPregnancy={fdaPregnancy}
+          lactationLevel={lactationLevel}
+          needsReview={ingredient.needs_review}
+          verifiedSources={ingredient.source_citations.map((c) => c.source)}
+        />
+
+        {ingredient.indications ? (
+          <div className="flex flex-col gap-1">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Indikasi Klinis
+            </h4>
+            <p className="max-w-[68ch] text-sm leading-relaxed text-foreground">
+              {ingredient.indications}
+            </p>
+          </div>
         ) : null}
       </div>
 
-      <ClinicalSafetyStrip
-        tgaCategory={tgaCategory}
-        fdaPregnancy={fdaPregnancy}
-        lactationLevel={lactationLevel}
-        needsReview={ingredient.needs_review}
-        verifiedSources={ingredient.source_citations.map((c) => c.source)}
-      />
-
-      {ingredient.indications ? (
-        <div className="flex flex-col gap-1">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Indikasi Klinis
-          </h4>
-          <p className="max-w-[68ch] text-sm leading-relaxed text-foreground">
-            {ingredient.indications}
-          </p>
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/25 px-5 py-2.5">
         <SourceCitationList citations={ingredient.source_citations} />
         <Link
           href={detailHref}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
         >
           <span>Buka Monografi Lengkap</span>
           <ArrowRight
-            className="size-4"
+            className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -526,92 +544,94 @@ function DiscoveredBrandCard({
           onNavigate(detailHref);
         }
       }}
-      className="group flex cursor-pointer flex-col gap-4 rounded-xl border border-border bg-card p-5 transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-primary/50 motion-reduce:transform-none"
+      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold tracking-tight text-foreground">
-            <Link
-              href={detailHref}
-              className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {product.brand_name}
-            </Link>
-          </h3>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            {product.manufacturer ? <span>{product.manufacturer}</span> : null}
-            {product.dosage_form ? <span>{product.dosage_form}</span> : null}
+      <div className="flex flex-col gap-4 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-semibold tracking-tight text-foreground">
+              <Link
+                href={detailHref}
+                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {product.brand_name}
+              </Link>
+            </h3>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {product.manufacturer ? <span>{product.manufacturer}</span> : null}
+              {product.dosage_form ? <span>{product.dosage_form}</span> : null}
+            </div>
           </div>
+          <CatalogSourceBadge sourceType={product.source_type} />
         </div>
-        <CatalogSourceBadge sourceType={product.source_type} />
+
+        {ingredients.length > 1 ? (
+          <DrugCombinationTabs
+            ingredients={ingredients.map((ing) => ({
+              id: ing.id,
+              slug: ing.slug,
+              innName: ing.inn_name,
+              usanName: ing.usan_name,
+            }))}
+            renderContent={(ing) => {
+              const full = ingredients.find((x) => x.id === ing.id);
+              if (!full) return null;
+              return (
+                <div className="flex flex-col gap-3">
+                  <ClinicalSafetyStrip
+                    tgaCategory={extractPregnancyCategory(full.pregnancy_profile)}
+                    fdaPregnancy={parseFdaPregnancyDetails(full.pregnancy_profile)}
+                    lactationLevel={extractLactationLevel(full.lactation_profile)}
+                    dosageForm={product.dosage_form}
+                    needsReview={full.needs_review}
+                    verifiedSources={full.source_citations.map((c) => c.source)}
+                  />
+                  {full.indications ? (
+                    <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+                      {full.indications}
+                    </p>
+                  ) : null}
+                  <SourceCitationList citations={full.source_citations} />
+                </div>
+              );
+            }}
+          />
+        ) : firstIngredient ? (
+          <div className="flex flex-col gap-3">
+            <ClinicalSafetyStrip
+              tgaCategory={extractPregnancyCategory(
+                firstIngredient.pregnancy_profile,
+              )}
+              fdaPregnancy={parseFdaPregnancyDetails(
+                firstIngredient.pregnancy_profile,
+              )}
+              lactationLevel={extractLactationLevel(
+                firstIngredient.lactation_profile,
+              )}
+              dosageForm={product.dosage_form}
+              needsReview={firstIngredient.needs_review}
+              verifiedSources={firstIngredient.source_citations.map(
+                (c) => c.source,
+              )}
+            />
+            {firstIngredient.indications ? (
+              <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+                {firstIngredient.indications}
+              </p>
+            ) : null}
+            <SourceCitationList citations={firstIngredient.source_citations} />
+          </div>
+        ) : null}
       </div>
 
-      {ingredients.length > 1 ? (
-        <DrugCombinationTabs
-          ingredients={ingredients.map((ing) => ({
-            id: ing.id,
-            slug: ing.slug,
-            innName: ing.inn_name,
-            usanName: ing.usan_name,
-          }))}
-          renderContent={(ing) => {
-            const full = ingredients.find((x) => x.id === ing.id);
-            if (!full) return null;
-            return (
-              <div className="flex flex-col gap-3">
-                <ClinicalSafetyStrip
-                  tgaCategory={extractPregnancyCategory(full.pregnancy_profile)}
-                  fdaPregnancy={parseFdaPregnancyDetails(full.pregnancy_profile)}
-                  lactationLevel={extractLactationLevel(full.lactation_profile)}
-                  dosageForm={product.dosage_form}
-                  needsReview={full.needs_review}
-                  verifiedSources={full.source_citations.map((c) => c.source)}
-                />
-                {full.indications ? (
-                  <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
-                    {full.indications}
-                  </p>
-                ) : null}
-                <SourceCitationList citations={full.source_citations} />
-              </div>
-            );
-          }}
-        />
-      ) : firstIngredient ? (
-        <div className="flex flex-col gap-3">
-          <ClinicalSafetyStrip
-            tgaCategory={extractPregnancyCategory(
-              firstIngredient.pregnancy_profile,
-            )}
-            fdaPregnancy={parseFdaPregnancyDetails(
-              firstIngredient.pregnancy_profile,
-            )}
-            lactationLevel={extractLactationLevel(
-              firstIngredient.lactation_profile,
-            )}
-            dosageForm={product.dosage_form}
-            needsReview={firstIngredient.needs_review}
-            verifiedSources={firstIngredient.source_citations.map(
-              (c) => c.source,
-            )}
-          />
-          {firstIngredient.indications ? (
-            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
-              {firstIngredient.indications}
-            </p>
-          ) : null}
-          <SourceCitationList citations={firstIngredient.source_citations} />
-        </div>
-      ) : null}
-
-      <div className="flex justify-end border-t border-border pt-3">
+      <div className="flex justify-end border-t border-border bg-muted/25 px-5 py-2.5">
         <Link
           href={detailHref}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
         >
           <span>Lihat Profil Merek</span>
           <ArrowRight
-            className="size-4"
+            className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -1011,6 +1031,35 @@ export function DrugSearchWorkspace({
     updateFeatureQuota,
   ]);
 
+  // Pintasan keyboard "/" untuk memfokuskan kotak pencarian dengan cepat
+  React.useEffect(() => {
+    function handleShortcutKeyDown(event: KeyboardEvent) {
+      if (
+        event.key !== "/" ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      searchInputRef.current?.focus();
+    }
+
+    window.addEventListener("keydown", handleShortcutKeyDown);
+    return () => window.removeEventListener("keydown", handleShortcutKeyDown);
+  }, []);
+
   function handleFormSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void executeSearch(mode, query);
@@ -1080,51 +1129,57 @@ export function DrugSearchWorkspace({
         </div>
 
         {/* Kartu Pencarian Full-Width */}
-        <div className="w-full rounded-xl border border-border bg-card p-4 md:p-5">
-          <div className="flex flex-col gap-3.5">
-            {/* Segmented Control Mode Merek | Mode Generik */}
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <Tabs
-                value={mode}
-                onValueChange={handleModeChange}
-                className="w-full sm:w-auto"
+        <div className="w-full overflow-hidden rounded-xl border border-border bg-card">
+          {/* Bar Segmented Control Mode Merek | Mode Generik */}
+          <div className="flex flex-col gap-2 border-b border-border bg-muted/25 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5">
+            <Tabs
+              value={mode}
+              onValueChange={handleModeChange}
+              className="w-full sm:w-auto"
+            >
+              <TabsList
+                aria-label="Mode pencarian obat"
+                className="grid h-10 w-full grid-cols-2 rounded-lg border border-border bg-muted p-1 sm:w-[290px]"
               >
-                <TabsList
-                  aria-label="Mode pencarian obat"
-                  className="grid h-10 w-full grid-cols-2 rounded-lg border border-border bg-muted p-1 sm:w-[290px]"
+                <TabsTrigger
+                  value="brand"
+                  className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
                 >
-                  <TabsTrigger
-                    value="brand"
-                    className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
-                  >
-                    <Pill
-                      className="size-4 shrink-0"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>Mode Merek</span>
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value="generic"
-                    className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
-                  >
-                    <FlaskConical
-                      className="size-4 shrink-0"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>Mode Generik</span>
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
+                  <Pill
+                    className="size-4 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Mode Merek</span>
+                </TabsTrigger>
+                <TabsTrigger
+                  value="generic"
+                  className="h-full gap-1.5 rounded-md text-xs font-medium sm:text-sm"
+                >
+                  <FlaskConical
+                    className="size-4 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>Mode Generik</span>
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
 
-              <p className="text-xs text-muted-foreground">
+            <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-brand-primary"
+              />
+              <span>
                 {mode === "brand"
                   ? "Katalog merek dagang Indonesia dan referensi global"
                   : "Profil zat aktif klinis, dosis, kehamilan TGA, dan LactMed"}
-              </p>
-            </div>
+              </span>
+            </p>
+          </div>
 
+          <div className="flex flex-col gap-3 p-4 md:p-5">
             {/* Form Pencarian */}
             <form
               role="search"
@@ -1179,7 +1234,15 @@ export function DrugSearchWorkspace({
                   >
                     <X className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   </button>
-                ) : null}
+                ) : (
+                  <kbd
+                    aria-hidden="true"
+                    title="Tekan / untuk fokus pencarian"
+                    className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 items-center rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground sm:inline-flex"
+                  >
+                    /
+                  </kbd>
+                )}
               </div>
 
               <Button
@@ -1469,36 +1532,41 @@ export function DrugSearchWorkspace({
           aria-label="Panduan cepat ruang kerja klinis"
           className="grid grid-cols-1 gap-3 md:grid-cols-3 md:gap-4"
         >
-          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 md:p-5">
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2 text-foreground">
-                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
-                  <Pill
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+          <div className="group flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/40">
+            <div className="flex flex-1 flex-col gap-2.5 p-4 md:p-5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 text-foreground">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                    <Pill
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <h2 className="text-sm font-semibold tracking-tight">
+                    Katalog Merek &amp; Kombinasi
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                  01
                 </span>
-                <h2 className="text-sm font-semibold tracking-tight">
-                  Katalog Merek &amp; Kombinasi
-                </h2>
               </div>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 Telusuri merek dagang lokal maupun global untuk memindai zat
                 aktif penyusun, kekuatan sediaan, serta label asal katalog.
               </p>
             </div>
-            <div>
+            <div className="border-t border-border bg-muted/20 px-4 py-2.5 md:px-5">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => focusSearchInMode("brand")}
-                className="h-9 gap-1.5 px-3 text-xs"
+                className="h-9 gap-1.5 bg-card px-3 text-xs"
               >
                 <span>Mulai di Mode Merek</span>
                 <ArrowRight
-                  className="size-3.5"
+                  className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
@@ -1506,36 +1574,41 @@ export function DrugSearchWorkspace({
             </div>
           </div>
 
-          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 md:p-5">
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2 text-foreground">
-                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
-                  <ShieldCheck
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+          <div className="group flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/40">
+            <div className="flex flex-1 flex-col gap-2.5 p-4 md:p-5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 text-foreground">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                    <ShieldCheck
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <h2 className="text-sm font-semibold tracking-tight">
+                    Kehamilan TGA &amp; Menyusui LactMed
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                  02
                 </span>
-                <h2 className="text-sm font-semibold tracking-tight">
-                  Kehamilan TGA &amp; Menyusui LactMed
-                </h2>
               </div>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 Bandingkan profil keamanan ibu hamil, laktasi, penyesuaian
                 ginjal atau hati, serta sitasi rujukan pada setiap zat aktif.
               </p>
             </div>
-            <div>
+            <div className="border-t border-border bg-muted/20 px-4 py-2.5 md:px-5">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => focusSearchInMode("generic")}
-                className="h-9 gap-1.5 px-3 text-xs"
+                className="h-9 gap-1.5 bg-card px-3 text-xs"
               >
                 <span>Mulai di Mode Generik</span>
                 <ArrowRight
-                  className="size-3.5"
+                  className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
@@ -1543,36 +1616,41 @@ export function DrugSearchWorkspace({
             </div>
           </div>
 
-          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 md:p-5">
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2 text-foreground">
-                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
-                  <ScanLine
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+          <div className="group flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/40">
+            <div className="flex flex-1 flex-col gap-2.5 p-4 md:p-5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 text-foreground">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+                    <ScanLine
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <h2 className="text-sm font-semibold tracking-tight">
+                    Skrining Interaksi Resep
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                  03
                 </span>
-                <h2 className="text-sm font-semibold tracking-tight">
-                  Skrining Interaksi Resep
-                </h2>
               </div>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 Unggah foto resep untuk mendeteksi duplikasi zat aktif serta
                 interaksi mayor, moderat, dan minor sebelum penyerahan obat.
               </p>
             </div>
-            <div>
+            <div className="border-t border-border bg-muted/20 px-4 py-2.5 md:px-5">
               <Button
                 asChild
                 variant="outline"
                 size="sm"
-                className="h-9 gap-1.5 px-3 text-xs"
+                className="h-9 gap-1.5 bg-card px-3 text-xs"
               >
-                <Link href="/scan-resep">
-                  <span>Buka Scan Resep</span>
+                <Link href="/interaksi">
+                  <span>Buka Cek Interaksi</span>
                   <ArrowRight
-                    className="size-3.5"
+                    className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transform-none"
                     strokeWidth={1.75}
                     aria-hidden="true"
                   />

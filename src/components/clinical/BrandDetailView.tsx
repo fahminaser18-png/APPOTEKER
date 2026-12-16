@@ -124,6 +124,65 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
       ? joinedStrengths
       : `${ingredients.length} zat aktif`;
 
+  const metadataItems = [
+    product.manufacturer
+      ? {
+          id: "manufacturer",
+          label: "Industri Farmasi",
+          value: product.manufacturer,
+          icon: Building2,
+          mono: false,
+        }
+      : null,
+    product.dosage_form
+      ? {
+          id: "dosage_form",
+          label: "Bentuk Sediaan",
+          value: product.dosage_form,
+          icon: Pill,
+          mono: false,
+        }
+      : null,
+    formattedStrengths.length > 0
+      ? {
+          id: "strength",
+          label: "Kekuatan Sediaan",
+          value: formattedStrengths.join(" + "),
+          icon: FlaskConical,
+          mono: true,
+        }
+      : null,
+    product.packaging
+      ? {
+          id: "packaging",
+          label: "Kemasan",
+          value: product.packaging,
+          icon: Package,
+          mono: false,
+        }
+      : null,
+    product.nie_bpom
+      ? {
+          id: "nie_bpom",
+          label: "NIE BPOM",
+          value: product.nie_bpom,
+          icon: FileText,
+          mono: true,
+        }
+      : null,
+  ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  const metadataGridColsClass =
+    metadataItems.length <= 1
+      ? "grid-cols-1"
+      : metadataItems.length === 2
+        ? "grid-cols-1 sm:grid-cols-2"
+        : metadataItems.length === 3
+          ? "grid-cols-1 sm:grid-cols-3"
+          : metadataItems.length === 4
+            ? "grid-cols-2 lg:grid-cols-4"
+            : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5";
+
   return (
     <div className="flex w-full flex-1 flex-col gap-5">
       {/* Breadcrumb & Aksi Kembali */}
@@ -161,12 +220,12 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
         </ol>
       </nav>
 
-      {/* Header Obat + Metadata + ClinicalSafetyStrip (Aturan 3 Detik) */}
+      {/* Header Obat + Metadata Hairline Grid + ClinicalSafetyStrip (Aturan 3 Detik) */}
       <section
         aria-labelledby="brand-detail-heading"
-        className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4 md:p-5"
+        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between md:p-5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h1
@@ -181,87 +240,61 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
                 </span>
               ) : null}
             </div>
-
-            {/* Metadata Pabrik, Bentuk Sediaan, Kekuatan, Kemasan, NIE */}
-            <dl className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground md:text-sm">
-              {product.manufacturer ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <Building2
-                    className="size-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <dt className="sr-only">Pabrik</dt>
-                  <dd className="font-medium text-foreground">
-                    {product.manufacturer}
-                  </dd>
-                </div>
-              ) : null}
-
-              {product.dosage_form ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <Pill
-                    className="size-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <dt className="sr-only">Bentuk Sediaan</dt>
-                  <dd>{product.dosage_form}</dd>
-                </div>
-              ) : null}
-
-              {formattedStrengths.length > 0 ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <FlaskConical
-                    className="size-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <dt className="sr-only">Kekuatan Sediaan</dt>
-                  <dd className="font-mono font-semibold tabular-nums text-foreground">
-                    {formattedStrengths.join(" + ")}
-                  </dd>
-                </div>
-              ) : null}
-
-              {product.packaging ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <Package
-                    className="size-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <dt className="sr-only">Kemasan</dt>
-                  <dd>{product.packaging}</dd>
-                </div>
-              ) : null}
-
-              {product.nie_bpom ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <FileText
-                    className="size-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <dt className="text-muted-foreground">NIE:</dt>
-                  <dd className="font-mono font-medium tabular-nums text-foreground">
-                    {product.nie_bpom}
-                  </dd>
-                </div>
-              ) : null}
-            </dl>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <CatalogSourceBadge sourceType={product.source_type} />
-            <span className="rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-              {product.registration_status}
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+              <span
+                aria-hidden="true"
+                className={
+                  product.registration_status.toLowerCase().includes("aktif")
+                    ? "size-1.5 shrink-0 rounded-full bg-clinical-safe"
+                    : "size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+                }
+              />
+              <span>{product.registration_status}</span>
             </span>
           </div>
         </div>
 
+        {/* Metadata Terstruktur Hairline Key-Value Grid */}
+        {metadataItems.length > 0 ? (
+          <dl
+            className={`grid gap-px border-t border-border bg-border ${metadataGridColsClass}`}
+          >
+            {metadataItems.map((meta) => {
+              const Icon = meta.icon;
+              return (
+                <div
+                  key={meta.id}
+                  className="flex flex-col gap-1 bg-background px-4 py-3 md:px-5"
+                >
+                  <dt className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Icon
+                      className="size-3.5 shrink-0 text-brand-primary"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>{meta.label}</span>
+                  </dt>
+                  <dd
+                    className={
+                      meta.mono
+                        ? "font-mono text-xs font-semibold tabular-nums text-foreground md:text-sm"
+                        : "text-xs font-medium text-foreground md:text-sm"
+                    }
+                  >
+                    {meta.value}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        ) : null}
+
         {/* ClinicalSafetyStrip tepat di bawah header obat (DESIGN.md §5.1) */}
-        <div className="border-t border-border pt-3.5">
+        <div className="border-t border-border bg-card px-4 py-3.5 md:px-5">
           <ClinicalSafetyStrip
             tgaCategory={topTgaCategory}
             fdaPregnancy={topFdaPregnancy}

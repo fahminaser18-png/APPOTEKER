@@ -224,7 +224,7 @@ export function AuthWorkspace({
       {/* Full-Width Top Bar */}
       <header className="sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-border bg-card px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5">
-          <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
+          <span className="flex size-8 items-center justify-center rounded-lg bg-brand-primary text-primary-foreground">
             <Stethoscope
               className="size-4"
               strokeWidth={1.75}
@@ -726,9 +726,9 @@ export function AuthWorkspace({
           {/* Kolom Kanan: Kebijakan Akses Ruang Kerja */}
           <aside
             aria-label="Kebijakan akses akun Appoteker"
-            className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 md:p-6 lg:col-span-5"
+            className="flex flex-col overflow-hidden rounded-xl border border-border bg-card lg:col-span-5"
           >
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1 border-b border-border bg-muted/25 px-5 py-4 md:px-6">
               <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
                 Kebijakan Akses Akun
               </h2>
@@ -738,7 +738,7 @@ export function AuthWorkspace({
               </p>
             </div>
 
-            <ul className="flex flex-col gap-3">
+            <ul className="flex flex-col gap-3 p-5 md:p-6">
               <li className="flex items-start gap-3 rounded-xl border border-border bg-muted/40 p-3.5">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-brand-primary">
                   <Lock

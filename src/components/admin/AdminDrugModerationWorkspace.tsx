@@ -8,7 +8,6 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  Clock,
   FlaskConical,
   Globe,
   Inbox,
@@ -70,23 +69,32 @@ export interface AdminDrugModerationWorkspaceProps {
 function StatusBadge({ status }: { status: DrugBrandRequestRecord["status"] }) {
   if (status === "approved") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-clinical-safe-border bg-clinical-safe-bg px-2 py-0.5 text-[11px] font-medium text-clinical-safe-foreground">
-        <CheckCircle2 className="size-3" strokeWidth={1.75} aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-clinical-safe-border bg-clinical-safe-bg px-2.5 py-0.5 text-[11px] font-medium text-clinical-safe-foreground">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-clinical-safe"
+        />
         <span>Disetujui</span>
       </span>
     );
   }
   if (status === "rejected") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-clinical-danger-border bg-clinical-danger-bg px-2 py-0.5 text-[11px] font-medium text-clinical-danger-foreground">
-        <XCircle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-clinical-danger-border bg-clinical-danger-bg px-2.5 py-0.5 text-[11px] font-medium text-clinical-danger-foreground">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-clinical-danger"
+        />
         <span>Ditolak</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-clinical-warning-border bg-clinical-warning-bg px-2 py-0.5 text-[11px] font-medium text-clinical-warning-foreground">
-      <Clock className="size-3" strokeWidth={1.75} aria-hidden="true" />
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-clinical-warning-border bg-clinical-warning-bg px-2.5 py-0.5 text-[11px] font-medium text-clinical-warning-foreground">
+      <span
+        aria-hidden="true"
+        className="size-1.5 shrink-0 rounded-full bg-clinical-warning"
+      />
       <span>Menunggu</span>
     </span>
   );
@@ -840,9 +848,9 @@ export function AdminDrugModerationWorkspace({
                       }}
                       aria-pressed={isSelected}
                       className={cn(
-                        "flex w-full flex-col gap-2 rounded-xl border p-4 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex w-full flex-col gap-2 rounded-xl border p-4 text-left transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         isSelected
-                          ? "border-brand-primary bg-brand-primary/5"
+                          ? "border-brand-primary border-l-4 border-l-brand-primary bg-brand-primary/5"
                           : "border-border bg-card hover:border-brand-primary/40",
                       )}
                     >
@@ -965,21 +973,29 @@ export function AdminDrugModerationWorkspace({
               ) : null}
             </div>
           ) : (
-            <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-4 md:p-5">
-              {/* Ringkasan Laporan Asli Pengguna */}
-              <div className="rounded-lg border border-clinical-info-border bg-clinical-info-bg p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-clinical-info-foreground">
-                    Laporan Kemasan dari Pengguna
-                  </span>
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {formatModerationTimestamp(selectedRequest.created_at)}
-                  </span>
-                </div>
-                <p className="mt-1.5 text-sm font-medium text-foreground">
-                  {selectedRequest.active_ingredient_text}
-                </p>
+            <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-card">
+              {/* Header Bar Panel Verifikasi */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
+                <span className="truncate text-sm font-semibold tracking-tight text-foreground">
+                  {selectedRequest.brand_name}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {formatModerationTimestamp(selectedRequest.created_at)}
+                </span>
               </div>
+
+              <div className="flex flex-col gap-5 p-4 md:p-5">
+                {/* Ringkasan Laporan Asli Pengguna */}
+                <div className="rounded-lg border border-clinical-info-border bg-clinical-info-bg p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-clinical-info-foreground">
+                      Laporan Kemasan dari Pengguna
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-medium text-foreground">
+                    {selectedRequest.active_ingredient_text}
+                  </p>
+                </div>
 
               {formError ? (
                 <div
@@ -1432,7 +1448,8 @@ export function AdminDrugModerationWorkspace({
               </div>
 
               {/* Aksi Moderasi: Maksimal 1 Tombol Primary (--brand-primary) per viewport */}
-              <div className="flex flex-col-reverse gap-2.5 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+              </div>
+              <div className="flex flex-col-reverse gap-2.5 border-t border-border bg-muted/20 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between md:px-5">
                 <Button
                   type="button"
                   variant="outline"

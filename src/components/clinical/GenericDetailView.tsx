@@ -29,9 +29,9 @@ function DosagePresentationsCard({
   return (
     <section
       aria-labelledby="sediaan-lazim-heading"
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 md:p-5"
+      className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
         <h2
           id="sediaan-lazim-heading"
           className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
@@ -54,47 +54,49 @@ function DosagePresentationsCard({
         ) : null}
       </div>
 
-      {presentations.length === 0 ? (
-        <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
-          Belum ada daftar bentuk sediaan dan kekuatan lokal yang teragregasi
-          untuk zat aktif ini.
-        </p>
-      ) : (
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-          {presentations.map((group) => (
-            <div
-              key={group.dosageForm}
-              className="flex flex-col gap-2 rounded-lg border border-border bg-muted/35 p-3.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-foreground">
-                  {group.dosageForm}
-                </span>
-                <span className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
-                  {group.productCount} entri
-                </span>
-              </div>
-
-              {group.strengths.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {group.strengths.map((strength) => (
-                    <span
-                      key={strength}
-                      className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground"
-                    >
-                      {strength}
-                    </span>
-                  ))}
+      <div className="p-4 md:p-5">
+        {presentations.length === 0 ? (
+          <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+            Belum ada daftar bentuk sediaan dan kekuatan lokal yang teragregasi
+            untuk zat aktif ini.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+            {presentations.map((group) => (
+              <div
+                key={group.dosageForm}
+                className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-foreground">
+                    {group.dosageForm}
+                  </span>
+                  <span className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                    {group.productCount} entri
+                  </span>
                 </div>
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  Kekuatan sediaan bervariasi sesuai formulasi.
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+
+                {group.strengths.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {group.strengths.map((strength) => (
+                      <span
+                        key={strength}
+                        className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground"
+                      >
+                        {strength}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-xs text-muted-foreground">
+                    Kekuatan sediaan bervariasi sesuai formulasi.
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
@@ -170,9 +172,9 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
       {/* Header Zat Aktif Generik (TANPA Nama Pabrik) + ClinicalSafetyStrip */}
       <section
         aria-labelledby="generic-detail-heading"
-        className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4 md:p-5"
+        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between md:p-5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-md border border-brand-primary/25 bg-brand-primary/10 px-2 py-0.5 text-xs font-semibold text-brand-primary">
@@ -241,7 +243,7 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
         </div>
 
         {/* ClinicalSafetyStrip tepat di bawah header obat */}
-        <div className="border-t border-border pt-3.5">
+        <div className="border-t border-border bg-muted/20 px-4 py-3.5 md:px-5">
           <ClinicalSafetyStrip
             tgaCategory={tgaCategory}
             fdaPregnancy={fdaPregnancy}

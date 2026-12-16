@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveDesktopContextTrail } from "@/components/layout/DesktopContextBar";
 import {
   DESKTOP_NAV_ITEMS,
   MOBILE_BOTTOM_NAV_ITEMS,
@@ -77,5 +78,19 @@ describe("navigation config", () => {
     const redirectUrl = buildLoginRedirectUrl(fakeRequest);
     expect(redirectUrl.pathname).toBe("/login");
     expect(redirectUrl.searchParams.get("next")).toBe("/interaksi");
+  });
+
+  it("memetakan breadcrumb DesktopContextBar untuk ketiga halaman Cek Interaksi (/interaksi, /konfirmasi, /hasil)", () => {
+    expect(resolveDesktopContextTrail("/interaksi")).toEqual({
+      section: "Cek Interaksi",
+    });
+    expect(resolveDesktopContextTrail("/interaksi/konfirmasi")).toEqual({
+      section: "Cek Interaksi",
+      detail: "Konfirmasi Resep",
+    });
+    expect(resolveDesktopContextTrail("/interaksi/hasil")).toEqual({
+      section: "Cek Interaksi",
+      detail: "Hasil Skrining",
+    });
   });
 });
