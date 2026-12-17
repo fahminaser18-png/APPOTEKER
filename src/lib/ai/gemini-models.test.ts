@@ -147,4 +147,41 @@ describe("gemini-models centralized router", () => {
     expect(isRecoverableGeminiModelError({ statusCode: 429 })).toBe(true);
     expect(isRecoverableGeminiModelError({ statusCode: 503 })).toBe(true);
   });
+
+  it("moves deprioritizeModelIds to the end of the chain and notifies onModelError for recoverable failures", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const attempts: string[] = [];
+    const failedModels: string[] = [];
+
+    try {
+      const result = await runGeminiProfileWithFallback(
+        "monograph",
+        async ({ modelId }) => {
+          attempts.push(modelId);
+          if (modelId === "gemini-3.5-flash-lite") {
+            const err = new Error("Busy");
+            (err as Error & { statusCode?: number }).statusCode = 503;
+            throw err;
+          }
+          return { ok: true, modelId };
+        },
+        {
+          env: {},
+          deprioritizeModelIds: ["gemini-3.8-flash", "gemini-3.6-flash"],
+          onModelError: (modelId) => {
+            failedModels.push(modelId);
+          },
+        },
+      );
+
+      expect(result).toEqual({ ok: true, modelId: "gemini-3.1-flash-lite" });
+      expect(attempts).toEqual([
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+      ]);
+      expect(failedModels).toEqual(["gemini-3.5-flash-lite"]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

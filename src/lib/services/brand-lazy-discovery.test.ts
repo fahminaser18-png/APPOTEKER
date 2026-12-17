@@ -21,8 +21,10 @@ import {
   BRAND_DISCOVERY_TAVILY_ENDPOINT,
   KFA_KEMENKES_DOMAIN,
   brandDiscoveryInputSchema,
+  buildTavilyBpomFallbackQuery,
   discoverBrandWithLazyCache,
   extractBrandCompositionWithGemini,
+  filterTavilyBrandEvidence,
   parseBrandExtractionJson,
   parseStrengthString,
   searchTavilyBpomFallback,
@@ -872,6 +874,183 @@ describe("brand-lazy-discovery service", () => {
       expect(result.products[0].ingredients).toHaveLength(1);
       expect(result.products[0].ingredients[0].ingredient.id).toBe(
         "ing-existing-keto-topical",
+      );
+    });
+  });
+
+  describe("7. JAKAVI regression guards (Pass 2 BPOM/Kemkes domains, concise query, brand-mention filter, model deprioritization)", () => {
+    it("includes pom.go.id and kemkes.go.id in Pass 2 domains and builds concise high-recall Pass 2 query", () => {
+      expect(BPOM_FALLBACK_DOMAINS).toContain("pom.go.id");
+      expect(BPOM_FALLBACK_DOMAINS).toContain("kemkes.go.id");
+      expect(BPOM_FALLBACK_DOMAINS).toContain("cekbpom.pom.go.id");
+      expect(BPOM_FALLBACK_DOMAINS).toContain("pionas.pom.go.id");
+      expect(BPOM_FALLBACK_DOMAINS).toContain("mims.com");
+
+      const query = buildTavilyBpomFallbackQuery("JAKAVI");
+      expect(query).toContain("JAKAVI");
+      // Hindari kueri kaku 7-8 kata Bahasa Indonesia yang menjatuhkan skor halaman MIMS/BPOM
+      expect(query.split(/\s+/).length).toBeLessThanOrEqual(4);
+    });
+
+    it("filters out generic KFA Browser homepage shells that do not mention the searched brand without calling Gemini Pass 1", async () => {
+      const bpomPdfUrl = "https://registrasiobat.pom.go.id/files/assesment-reports/jakavi-5mg-15mg-20mg.pdf";
+      const extractSpy = vi.fn().mockResolvedValue(
+        JSON.stringify({
+          found: true,
+          variants: [
+            {
+              productName: "Jakavi 5 mg Tablet",
+              manufacturer: "PT Novartis Indonesia",
+              dosageForm: "Tablet",
+              kfaCode: null,
+              nieBpom: "DKI1567509010A1",
+              evidenceIndex: 1,
+              ingredients: [
+                {
+                  nameInn: "Ruxolitinib",
+                  nameUsan: "Ruxolitinib",
+                  strength: "5 mg",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+
+      const deps = createMockDeps({
+        searchTavilyKfa: vi.fn().mockResolvedValue({
+          status: "ok",
+          results: [
+            {
+              title: "KFA Browser - SATUSEHAT Kemenkes RI",
+              url: "https://satusehat.kemkes.go.id/kfa-browser/farmasi",
+              content:
+                "Kamus Farmasi dan Alat Kesehatan (KFA) Browser Kementerian Kesehatan Republik Indonesia untuk mencari kode KFA produk farmasi dan zat aktif.",
+              score: 0.5,
+            },
+          ],
+        }),
+        searchTavilyBpomFallback: vi.fn().mockResolvedValue({
+          status: "ok",
+          results: [
+            {
+              title: "BPOM Registrasi Obat - Jakavi 5 mg Tablet",
+              url: bpomPdfUrl,
+              content:
+                "Jakavi 5 mg Tablet (PT Novartis Indonesia) NIE DKI1567509010A1 mengandung zat aktif Ruxolitinib phosphate setara 5 mg ruxolitinib.",
+              score: 0.94,
+            },
+          ],
+        }),
+        extractCompositionJson: extractSpy,
+      });
+
+      // Pastikan filter langsung membuang halaman KFA generik yang tidak menyebut "JAKAVI"
+      const filteredPass1 = filterTavilyBrandEvidence(
+        [
+          {
+            title: "KFA Browser - SATUSEHAT Kemenkes RI",
+            url: "https://satusehat.kemkes.go.id/kfa-browser/farmasi",
+            content:
+              "Kamus Farmasi dan Alat Kesehatan (KFA) Browser Kementerian Kesehatan Republik Indonesia untuk mencari kode KFA produk farmasi.",
+          },
+        ],
+        [KFA_KEMENKES_DOMAIN],
+        "JAKAVI",
+      );
+      expect(filteredPass1).toEqual([]);
+
+      const result = await discoverBrandWithLazyCache("JAKAVI", deps);
+
+      expect(result.status).toBe("found");
+      expect(result.sourceOrigin).toBe("bpom_fallback_cache");
+      expect(result.sourceUrl).toBe(bpomPdfUrl);
+      expect(result.products).toHaveLength(1);
+      expect(result.products[0].routeGroup).toBe("oral");
+      expect(result.products[0].ingredients[0].ingredient.base_name_norm).toBe(
+        "ruxolitinib",
+      );
+      // Gemini hanya dipanggil 1x untuk Pass 2, tidak terbuang di Pass 1
+      expect(extractSpy).toHaveBeenCalledTimes(1);
+      expect(extractSpy).toHaveBeenCalledWith(expect.objectContaining({ pass: 2 }));
+    });
+
+    it("reports TAVILY_UNAVAILABLE when both Pass 1 and Pass 2 fail due to network/5xx errors", async () => {
+      const deps = createMockDeps({
+        searchTavilyKfa: vi.fn().mockResolvedValue({
+          status: "failed",
+          results: [],
+          httpStatus: 503,
+        }),
+        searchTavilyBpomFallback: vi.fn().mockResolvedValue({
+          status: "failed",
+          results: [],
+          httpStatus: 503,
+        }),
+      });
+
+      const result = await discoverBrandWithLazyCache("JAKAVI", deps);
+      expect(result.status).toBe("not_found");
+      if (result.status === "not_found") {
+        expect(result.reason).toBe("TAVILY_UNAVAILABLE");
+      }
+    });
+
+    it("propagates deprioritizeModelIds recorded during extraction into enrichIngredientForRoute", async () => {
+      const bpomUrl = "https://registrasiobat.pom.go.id/jakavi";
+      const enrichSpy = vi.fn().mockResolvedValue(
+        makeIngredient({
+          id: "ing-rux-oral",
+          slug: "ruxolitinib-oral",
+          base_name_norm: "ruxolitinib",
+          route_group: "oral",
+          route_label_id: "Oral",
+          inn_name: "Ruxolitinib",
+        }),
+      );
+
+      const deps = createMockDeps({
+        searchTavilyKfa: vi.fn().mockResolvedValue({ status: "empty", results: [] }),
+        searchTavilyBpomFallback: vi.fn().mockResolvedValue({
+          status: "ok",
+          results: [
+            {
+              title: "BPOM - Jakavi 5 mg Tablet",
+              url: bpomUrl,
+              content: "Jakavi 5 mg Tablet mengandung Ruxolitinib 5 mg.",
+            },
+          ],
+        }),
+        extractCompositionJson: vi.fn().mockImplementation(async (input) => {
+          input.onModelError?.("gemini-3.8-flash", new Error("Timeout"));
+          input.onModelError?.("gemini-3.6-flash", new Error("429"));
+          return JSON.stringify({
+            found: true,
+            variants: [
+              {
+                productName: "Jakavi 5 mg Tablet",
+                manufacturer: "Novartis",
+                dosageForm: "Tablet",
+                kfaCode: null,
+                nieBpom: null,
+                evidenceIndex: 1,
+                ingredients: [
+                  { nameInn: "Ruxolitinib", nameUsan: "Ruxolitinib", strength: "5 mg" },
+                ],
+              },
+            ],
+          });
+        }),
+        enrichIngredientForRoute: enrichSpy,
+      });
+
+      const result = await discoverBrandWithLazyCache("JAKAVI", deps);
+      expect(result.status).toBe("found");
+      expect(enrichSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          routeGroup: "oral",
+          deprioritizeModelIds: ["gemini-3.8-flash", "gemini-3.6-flash"],
+        }),
       );
     });
   });

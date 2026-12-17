@@ -92,6 +92,7 @@ export async function POST(request: Request) {
   }
 
   const clientIp = extractClientIp(request.headers);
+  const startedAtMs = Date.now();
 
   try {
     const supabaseAdmin = createSupabaseAdminClient();
@@ -146,6 +147,14 @@ export async function POST(request: Request) {
     const result = await discoverBrandWithLazyCache(parsed.data.query, deps, {
       scheduleBackground,
     });
+
+    if (result.status === "not_found") {
+      console.warn("[POST /api/drugs/discover-brand] Merek tidak ditemukan:", {
+        query: parsed.data.query,
+        reason: result.reason,
+        elapsedMs: Date.now() - startedAtMs,
+      });
+    }
 
     return NextResponse.json(result, {
       status: 200,

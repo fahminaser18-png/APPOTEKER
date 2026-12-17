@@ -293,6 +293,8 @@ export interface DrugLazyCacheDeps {
     routeGroup?: RouteGroup;
     routeLabelId?: string;
     apiKey?: string | null;
+    deprioritizeModelIds?: readonly string[];
+    attemptTimeoutMs?: number;
   }) => Promise<ClinicalMonographSummary>;
   /**
    * Hook otorisasi AI opsional (dipanggil hanya tepat sebelum memanggil Gemini pada cache miss).
@@ -310,6 +312,8 @@ export interface DiscoveryOptions {
   scheduleBackground?: (task: () => Promise<void>) => void;
   preloadedOpenFdaLabel?: OpenFdaLabelData | null;
   routeGroup?: RouteGroup;
+  deprioritizeModelIds?: readonly string[];
+  attemptTimeoutMs?: number;
 }
 
 export type GenericDiscoveryResult =
@@ -933,6 +937,8 @@ async function fetchAndPersistClinicalProfile(params: {
   routeGroup?: RouteGroup;
   extraSynonyms: string[];
   preloadedOpenFdaLabel?: OpenFdaLabelData | null;
+  deprioritizeModelIds?: readonly string[];
+  attemptTimeoutMs?: number;
   deps: DrugLazyCacheDeps;
 }): Promise<ActiveIngredientRecord> {
   const {
@@ -945,6 +951,8 @@ async function fetchAndPersistClinicalProfile(params: {
     routeGroup,
     extraSynonyms,
     preloadedOpenFdaLabel,
+    deprioritizeModelIds,
+    attemptTimeoutMs,
     deps,
   } = params;
 
@@ -1019,6 +1027,8 @@ async function fetchAndPersistClinicalProfile(params: {
       routeGroup: effectiveRouteGroup,
       routeLabelId: effectiveRouteLabelId,
       apiKey: resolvedApiKey,
+      ...(deprioritizeModelIds?.length ? { deprioritizeModelIds } : {}),
+      ...(attemptTimeoutMs ? { attemptTimeoutMs } : {}),
     });
   } else {
     summary = {
@@ -1410,6 +1420,8 @@ export async function discoverGenericDrug(
         ...(rxNavResult?.synonyms ?? []),
       ]),
       preloadedOpenFdaLabel: preloadedOpenFda,
+      deprioritizeModelIds: options.deprioritizeModelIds,
+      attemptTimeoutMs: options.attemptTimeoutMs,
       deps,
     });
 
@@ -2559,6 +2571,8 @@ export async function summarizeClinicalMonographWithGemini(input: {
   routeGroup?: RouteGroup;
   routeLabelId?: string;
   apiKey?: string | null;
+  deprioritizeModelIds?: readonly string[];
+  attemptTimeoutMs?: number;
 }): Promise<ClinicalMonographSummary> {
   const dynamicKey = input.apiKey?.trim();
   const apiKey = dynamicKey || resolveServerGeminiApiKey();
@@ -2570,6 +2584,7 @@ export async function summarizeClinicalMonographWithGemini(input: {
 
   const googleProvider = createGeminiGoogleProvider(apiKey);
   const { systemPrompt, userPrompt } = buildClinicalMonographPrompts(input);
+  const timeoutMs = input.attemptTimeoutMs ?? GEMINI_ATTEMPT_TIMEOUT_MS;
 
   return runGeminiProfileWithFallback(
     "monograph",
@@ -2578,7 +2593,7 @@ export async function summarizeClinicalMonographWithGemini(input: {
         model: googleProvider(modelId),
         temperature: 0,
         maxRetries: 0,
-        abortSignal: AbortSignal.timeout(GEMINI_ATTEMPT_TIMEOUT_MS),
+        abortSignal: AbortSignal.timeout(timeoutMs),
         providerOptions: thinkingConfig
           ? { google: { thinkingConfig } }
           : undefined,
@@ -2591,7 +2606,10 @@ export async function summarizeClinicalMonographWithGemini(input: {
 
       return result.output;
     },
-    { logTag: "drug-lazy-cache" },
+    {
+      logTag: "drug-lazy-cache",
+      deprioritizeModelIds: input.deprioritizeModelIds,
+    },
   );
 }
 

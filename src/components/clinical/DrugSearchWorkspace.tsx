@@ -52,6 +52,7 @@ import {
 } from "@/lib/clinical/route-taxonomy";
 import type { DrugProductSourceOrigin } from "@/lib/drugs/normalize";
 import type {
+  BrandLazyDiscoveryNotFoundReason,
   BrandLazyDiscoveryResult,
   DiscoveredBrandProductVariant,
 } from "@/lib/services/brand-lazy-discovery";
@@ -77,6 +78,58 @@ export interface DiscoveredBrandVariantsPayload {
 
 const BRAND_LAZY_DISCOVERY_PROGRESS_TEXT =
   "Merek belum ada di katalog lokal. Sedang mencari komposisi di KFA Kemenkes dan menyinkronkan profil klinis openFDA, LactMed, & TGA...";
+
+export interface BrandDiscoveryFallbackNotice {
+  title: string;
+  message: string;
+}
+
+/**
+ * Memetakan kendala sementara saat penelusuran merek eksternal (tanpa istilah teknis developer)
+ * agar apoteker mengetahui beda antara merek belum ditemukan vs layanan eksternal sedang gangguan/timeout.
+ */
+export function resolveBrandDiscoveryFallbackNotice(input: {
+  reason?: BrandLazyDiscoveryNotFoundReason | null;
+  httpStatus?: number;
+  code?: string;
+}): BrandDiscoveryFallbackNotice | null {
+  if (input.reason === "TAVILY_UNAVAILABLE") {
+    return {
+      title: "Penelusuran Katalog Eksternal Sementara Tidak Tersedia",
+      message:
+        "Layanan pencarian ke katalog KFA Kemenkes dan BPOM sedang tidak dapat diakses sementara. Anda dapat mencoba cari lagi sebentar lagi, berpindah ke Mode Generik menggunakan zat aktif di kemasan, atau mengusulkan merek ini di bawah.",
+    };
+  }
+
+  if (input.reason === "INGREDIENT_ENRICHMENT_EMPTY") {
+    return {
+      title: "Sinkronisasi Profil Klinis Melebihi Batas Waktu",
+      message:
+        "Komposisi merek terdeteksi, namun penyelarasan monografi klinis dari referensi internasional belum selesai tepat waktu. Silakan klik Coba Cari Lagi atau telusuri zat aktifnya di Mode Generik.",
+    };
+  }
+
+  if (
+    input.code === "RATE_LIMITED" ||
+    (input.httpStatus === 429 && input.code !== "DAILY_FEATURE_QUOTA_EXCEEDED")
+  ) {
+    return {
+      title: "Permintaan Pencarian Merek Terlalu Cepat",
+      message:
+        "Batas pencarian merek baru per menit tercapai sementara. Tunggu beberapa saat lalu klik Coba Cari Lagi.",
+    };
+  }
+
+  if (typeof input.httpStatus === "number" && input.httpStatus >= 500) {
+    return {
+      title: "Penelusuran Katalog Eksternal Mengalami Gangguan Sementara",
+      message:
+        "Pencarian ke katalog eksternal melebihi batas waktu atau sedang sibuk. Silakan klik Coba Cari Lagi, atau gunakan Mode Generik untuk melihat profil zat aktifnya.",
+    };
+  }
+
+  return null;
+}
 
 type DiscoveryAccessNotice =
   | {
@@ -993,6 +1046,8 @@ export function DrugSearchWorkspace({
   const [discoveredBrand, setDiscoveredBrand] =
     React.useState<DiscoveredBrandVariantsPayload | null>(null);
   const [showSuggestBrand, setShowSuggestBrand] = React.useState(false);
+  const [brandFallbackNotice, setBrandFallbackNotice] =
+    React.useState<BrandDiscoveryFallbackNotice | null>(null);
   const [genericNotFoundMessage, setGenericNotFoundMessage] = React.useState<
     string | null
   >(null);
@@ -1065,6 +1120,7 @@ export function DrugSearchWorkspace({
     setDiscoveredGeneric(null);
     setDiscoveredBrand(null);
     setShowSuggestBrand(false);
+    setBrandFallbackNotice(null);
     setGenericNotFoundMessage(null);
     setAccessNotice(null);
     setErrorMessage(null);
@@ -1162,6 +1218,13 @@ export function DrugSearchWorkspace({
             });
             return;
           }
+          if (discoverPayload.status === "not_found") {
+            setBrandFallbackNotice(
+              resolveBrandDiscoveryFallbackNotice({
+                reason: discoverPayload.reason,
+              }),
+            );
+          }
           setShowSuggestBrand(true);
           return;
         }
@@ -1176,6 +1239,13 @@ export function DrugSearchWorkspace({
           return;
         }
 
+        const errPayload = discoverPayload as DiscoverErrorPayload;
+        setBrandFallbackNotice(
+          resolveBrandDiscoveryFallbackNotice({
+            httpStatus: discoverResponse.status,
+            code: errPayload.code,
+          }),
+        );
         // Bila rate-limited atau layanan eksternal tidak tersedia, tetap tampilkan empty state usulan merek lokal
         setShowSuggestBrand(true);
         return;
@@ -1383,6 +1453,13 @@ export function DrugSearchWorkspace({
             });
             return;
           }
+          if (discoverPayload.status === "not_found") {
+            setBrandFallbackNotice(
+              resolveBrandDiscoveryFallbackNotice({
+                reason: discoverPayload.reason,
+              }),
+            );
+          }
         } else if (
           handleDiscoverDenied(
             discoverResponse.status,
@@ -1391,6 +1468,14 @@ export function DrugSearchWorkspace({
           )
         ) {
           return;
+        } else {
+          const errPayload = discoverPayload as DiscoverErrorPayload;
+          setBrandFallbackNotice(
+            resolveBrandDiscoveryFallbackNotice({
+              httpStatus: discoverResponse.status,
+              code: errPayload.code,
+            }),
+          );
         }
         setShowSuggestBrand(true);
       } catch (error: unknown) {
@@ -1500,6 +1585,7 @@ export function DrugSearchWorkspace({
     !discoveredGeneric &&
     !discoveredBrand &&
     !showSuggestBrand &&
+    !brandFallbackNotice &&
     !genericNotFoundMessage &&
     !accessNotice &&
     !errorMessage;
@@ -1875,6 +1961,49 @@ export function DrugSearchWorkspace({
             ingredient={discoveredGeneric}
             onNavigate={navigateToDetail}
           />
+        </section>
+      ) : null}
+
+      {/* Peringatan Jujur bila Penelusuran Katalog Eksternal Mengalami Gangguan / Timeout */}
+      {!isSearching && brandFallbackNotice ? (
+        <section
+          role="alert"
+          aria-label="Informasi gangguan sementara penelusuran katalog eksternal"
+          className="flex flex-col gap-3 rounded-xl border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg p-4 sm:flex-row sm:items-center sm:justify-between md:p-5"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-clinical-warning-border bg-card text-clinical-warning-foreground">
+              <AlertTriangle
+                className="size-5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </span>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-semibold text-clinical-warning-foreground">
+                {brandFallbackNotice.title}
+              </p>
+              <p className="max-w-[68ch] text-xs leading-relaxed text-foreground sm:text-sm">
+                {brandFallbackNotice.message}
+              </p>
+            </div>
+          </div>
+          {lastSearchedQuery.trim().length >= 2 ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void executeSearch("brand", lastSearchedQuery)}
+              disabled={isSearching}
+              className="h-10 shrink-0 gap-2 bg-card px-4"
+            >
+              <RefreshCw
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>Coba Cari Lagi</span>
+            </Button>
+          ) : null}
         </section>
       ) : null}
 

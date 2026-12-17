@@ -136,29 +136,45 @@ export async function runWithGeminiModelFallback<T>(
     modelId: string,
     thinkingConfig: GeminiThinkingConfig | undefined,
   ) => Promise<T>,
-  options?: { logTag?: string },
+  options?: {
+    logTag?: string;
+    deprioritizeModelIds?: readonly string[];
+    onModelError?: (modelId: string, error: unknown) => void;
+  },
 ): Promise<T> {
   if (modelIds.length === 0) {
     throw new Error("Daftar model Gemini tidak boleh kosong.");
   }
 
+  let orderedModelIds = modelIds;
+  if (options?.deprioritizeModelIds && options.deprioritizeModelIds.length > 0) {
+    const deprioritized = new Set(options.deprioritizeModelIds);
+    const primary = modelIds.filter((id) => !deprioritized.has(id));
+    const secondary = modelIds.filter((id) => deprioritized.has(id));
+    orderedModelIds = [...primary, ...secondary];
+  }
+
   const logTag = options?.logTag ?? "gemini-models";
   let lastError: unknown = null;
 
-  for (let i = 0; i < modelIds.length; i++) {
-    const modelId = modelIds[i];
+  for (let i = 0; i < orderedModelIds.length; i++) {
+    const modelId = orderedModelIds[i];
     const thinkingConfig = resolveThinkingConfigForGeminiModel(modelId);
     try {
       return await runner(modelId, thinkingConfig);
     } catch (error: unknown) {
       lastError = error;
-      const hasNext = i < modelIds.length - 1;
-      if (!hasNext || !isRecoverableGeminiModelError(error)) {
+      const recoverable = isRecoverableGeminiModelError(error);
+      if (recoverable) {
+        options?.onModelError?.(modelId, error);
+      }
+      const hasNext = i < orderedModelIds.length - 1;
+      if (!hasNext || !recoverable) {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
       console.warn(
-        `[${logTag}] Model Gemini "${modelId}" tidak tersedia/sibuk (${message}). Beralih ke model cadangan "${modelIds[i + 1]}".`,
+        `[${logTag}] Model Gemini "${modelId}" tidak tersedia/sibuk (${message}). Beralih ke model cadangan "${orderedModelIds[i + 1]}".`,
       );
     }
   }
@@ -177,13 +193,19 @@ export async function runGeminiProfileWithFallback<T>(
   options?: {
     env?: Record<string, string | undefined>;
     logTag?: string;
+    deprioritizeModelIds?: readonly string[];
+    onModelError?: (modelId: string, error: unknown) => void;
   },
 ): Promise<T> {
   const candidates = resolveGeminiModelCandidates(profile, options?.env);
   return runWithGeminiModelFallback(
     candidates,
     (modelId, thinkingConfig) => runner({ modelId, thinkingConfig }),
-    { logTag: options?.logTag ?? `gemini-${profile}` },
+    {
+      logTag: options?.logTag ?? `gemini-${profile}`,
+      deprioritizeModelIds: options?.deprioritizeModelIds,
+      onModelError: options?.onModelError,
+    },
   );
 }
 

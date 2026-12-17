@@ -299,4 +299,39 @@ describe("POST /api/drugs/discover-brand", () => {
     expect(json.code).toBe("INVALID_BYOK_KEY");
     expect(json.action).toBe("OPEN_BYOK_MODAL");
   });
+
+  it("mencatat peringatan diagnostik non-PII saat discovery not_found tanpa pernah membocorkan kunci BYOK", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-admin-1" });
+    mockDiscoverBrandWithLazyCache.mockResolvedValue({
+      status: "not_found",
+      fromCache: false,
+      aiAccessUsed: true,
+      query: "JAKAVI",
+      sourceOrigin: null,
+      sourceUrl: null,
+      products: [],
+      reason: "TAVILY_UNAVAILABLE",
+      quota: null,
+    } satisfies BrandLazyDiscoveryResult);
+
+    const secretByok = "AIzaSySecretKeyShouldNeverLog_9999";
+    try {
+      const res = await POST(
+        makePostRequest({ query: "JAKAVI" }, { "x-byok-gemini-key": secretByok }),
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as BrandLazyDiscoveryResult;
+      expect(json.status).toBe("not_found");
+      if (json.status === "not_found") {
+        expect(json.reason).toBe("TAVILY_UNAVAILABLE");
+      }
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const loggedText = JSON.stringify(warnSpy.mock.calls);
+      expect(loggedText).toContain("TAVILY_UNAVAILABLE");
+      expect(loggedText).not.toContain(secretByok);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

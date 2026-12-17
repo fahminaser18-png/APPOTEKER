@@ -46,6 +46,8 @@ export const KFA_KEMENKES_DOMAIN = "satusehat.kemkes.go.id";
 export const BPOM_FALLBACK_DOMAINS = [
   "cekbpom.pom.go.id",
   "pionas.pom.go.id",
+  "pom.go.id",
+  "kemkes.go.id",
   "mims.com",
   "k24klik.com",
   "halodoc.com",
@@ -56,7 +58,8 @@ export const MAX_DISCOVERED_BRAND_VARIANTS = 4;
 export const MAX_INGREDIENT_ENRICHMENT_CONCURRENCY = 2;
 
 const TAVILY_TIMEOUT_MS = 8_000;
-const EXTRACTION_TIMEOUT_MS = 18_000;
+const EXTRACTION_TIMEOUT_MS = 9_000;
+const ENRICHMENT_GEMINI_ATTEMPT_TIMEOUT_MS = 14_000;
 const ENRICHMENT_TIME_BUDGET_MS = 45_000;
 const MAX_TAVILY_SNIPPET_CHARS = 1_800;
 const MAX_TAVILY_EVIDENCE_ITEMS = 5;
@@ -65,13 +68,41 @@ const TAVILY_QUOTA_OR_AUTH_STATUSES = new Set([401, 402, 429, 432]);
 
 const DOMAIN_AUTHORITY_RANK: Readonly<Record<string, number>> = {
   "satusehat.kemkes.go.id": 0,
+  "kemkes.go.id": 0,
   "cekbpom.pom.go.id": 0,
   "pionas.pom.go.id": 1,
+  "pom.go.id": 1,
   "mims.com": 2,
   "k24klik.com": 3,
   "halodoc.com": 4,
   "alodokter.com": 5,
 };
+
+const BRAND_QUERY_GENERIC_STOPWORDS = new Set([
+  "obat",
+  "tablet",
+  "kaplet",
+  "kapsul",
+  "sirup",
+  "suspensi",
+  "krim",
+  "cream",
+  "salep",
+  "gel",
+  "sampo",
+  "shampoo",
+  "injeksi",
+  "infus",
+  "tetes",
+  "drop",
+  "drops",
+  "syrup",
+  "mg",
+  "mcg",
+  "ml",
+  "gr",
+  "gram",
+]);
 
 const SPA_BOILERPLATE_ONLY_PATTERNS: readonly RegExp[] = [
   /^(?:kfa\s+browser|satusehat|farmasi|kemkes|kementerian\s+kesehatan)[\s\-–—|]*$/i,
@@ -116,6 +147,8 @@ export interface BrandCompositionExtractionInput {
   apiKey: string;
   system: string;
   prompt: string;
+  deprioritizeModelIds?: readonly string[];
+  onModelError?: (modelId: string, error: unknown) => void;
 }
 
 export interface BrandDiscoveryAiAccess {
@@ -201,6 +234,7 @@ export interface BrandLazyDiscoveryDeps {
     baseNameNorm: string;
     routeGroup: RouteGroup;
     apiKey: string;
+    deprioritizeModelIds?: readonly string[];
     scheduleBackground?: (task: () => Promise<void>) => void;
   }) => Promise<ActiveIngredientRecord | null>;
   upsertBrandProduct: (
@@ -498,12 +532,12 @@ function sanitizeTavilyBrandQuery(brandQuery: string): string {
 
 export function buildTavilyKfaQuery(brandQuery: string): string {
   const safe = sanitizeTavilyBrandQuery(brandQuery);
-  return `"${safe}" kfa farmasi zat aktif sediaan`;
+  return `"${safe}" kfa farmasi`;
 }
 
 export function buildTavilyBpomFallbackQuery(brandQuery: string): string {
   const safe = sanitizeTavilyBrandQuery(brandQuery);
-  return `"${safe}" komposisi zat aktif kandungan bentuk sediaan BPOM`;
+  return `"${safe}" komposisi obat`;
 }
 
 async function executeTavilyBrandSearch(params: {
@@ -654,9 +688,57 @@ export interface VerifiedBrandEvidence {
   score: number;
 }
 
+function evidenceMentionsBrandQuery(
+  raw: TavilyBrandEvidenceItem,
+  brandQuery: string,
+): boolean {
+  const normalizedQuery = sanitizeControlChars(brandQuery).toLowerCase();
+  if (normalizedQuery.length < 2) return true;
+
+  const combinedText = `${raw.title} ${raw.content} ${raw.url}`;
+  const combinedLower = combinedText.toLowerCase();
+  if (combinedLower.includes(normalizedQuery)) {
+    return true;
+  }
+
+  const compactQuery = compactAlphaNum(normalizedQuery);
+  if (
+    compactQuery.length >= 3 &&
+    compactAlphaNum(combinedText).includes(compactQuery)
+  ) {
+    return true;
+  }
+
+  const rawTokens = normalizedQuery
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 2 && !/^\d+$/.test(token));
+  const brandTokens = rawTokens.filter(
+    (token) => !BRAND_QUERY_GENERIC_STOPWORDS.has(token),
+  );
+  const primaryToken = brandTokens[0] ?? rawTokens[0];
+  if (!primaryToken) return true;
+
+  if (primaryToken.length >= 3 && combinedLower.includes(primaryToken)) {
+    return true;
+  }
+
+  if (primaryToken.length >= 4) {
+    const phoneticToken = toPhoneticDrugKey(primaryToken);
+    if (
+      phoneticToken.length >= 4 &&
+      toPhoneticDrugKey(combinedText).includes(phoneticToken)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function filterTavilyBrandEvidence(
   results: readonly TavilyBrandEvidenceItem[],
   allowedDomains: readonly string[],
+  brandQuery?: string,
 ): VerifiedBrandEvidence[] {
   const scored: Array<{ item: VerifiedBrandEvidence; priority: number }> = [];
 
@@ -668,6 +750,10 @@ export function filterTavilyBrandEvidence(
     if (!matchedDomain) continue;
 
     if (isSpaShellOnlyContent(raw.content)) continue;
+
+    if (brandQuery && !evidenceMentionsBrandQuery(raw, brandQuery)) {
+      continue;
+    }
 
     const excerpt = truncateExcerpt(raw.content, MAX_TAVILY_SNIPPET_CHARS);
     if (!excerpt) continue;
@@ -799,7 +885,11 @@ export async function extractBrandCompositionWithGemini(
 
       return result.text;
     },
-    { logTag: `brand-discovery-pass-${input.pass}` },
+    {
+      logTag: `brand-discovery-pass-${input.pass}`,
+      deprioritizeModelIds: input.deprioritizeModelIds,
+      onModelError: input.onModelError,
+    },
   );
 }
 
@@ -1039,6 +1129,12 @@ export async function discoverBrandWithLazyCache(
   let verifiedVariants: VerifiedCandidateVariant[] = [];
   let tavilyUnavailable = false;
   let hadAnyEvidence = false;
+  let pass2Outcome: TavilyBrandSearchOutcome | null = null;
+  const failedGeminiModels = new Set<string>();
+
+  const recordFailedGeminiModel = (modelId: string) => {
+    failedGeminiModels.add(modelId);
+  };
 
   // 3. Pass 1 — Prioritas Mutlak KFA Browser Kemenkes (Tepat 1 Kredit Tavily)
   const pass1Outcome = await deps.searchTavilyKfa(query);
@@ -1048,9 +1144,11 @@ export async function discoverBrandWithLazyCache(
   ) {
     tavilyUnavailable = true;
   } else if (pass1Outcome.status === "ok" && pass1Outcome.results.length > 0) {
-    const pass1Evidence = filterTavilyBrandEvidence(pass1Outcome.results, [
-      KFA_KEMENKES_DOMAIN,
-    ]);
+    const pass1Evidence = filterTavilyBrandEvidence(
+      pass1Outcome.results,
+      [KFA_KEMENKES_DOMAIN],
+      query,
+    );
 
     if (pass1Evidence.length > 0) {
       hadAnyEvidence = true;
@@ -1062,6 +1160,8 @@ export async function discoverBrandWithLazyCache(
           apiKey,
           system: buildExtractionSystemPrompt(1),
           prompt: buildExtractionUserPrompt(query, pass1Evidence, 1),
+          deprioritizeModelIds: Array.from(failedGeminiModels),
+          onModelError: recordFailedGeminiModel,
         });
       } catch (error: unknown) {
         if (isGeminiProviderAuthError(error)) {
@@ -1092,16 +1192,22 @@ export async function discoverBrandWithLazyCache(
 
   // 4. Pass 2 — Fallback Bersyarat Anti-SPA Kosong (Maks 1 Kredit Tavily, HANYA bila Pass 1 0 komposisi valid)
   if (verifiedVariants.length === 0 && !tavilyUnavailable) {
-    const pass2Outcome = await deps.searchTavilyBpomFallback(query);
+    pass2Outcome = await deps.searchTavilyBpomFallback(query);
     if (
       pass2Outcome.status === "skipped" ||
       pass2Outcome.status === "quota_exhausted"
+    ) {
+      tavilyUnavailable = true;
+    } else if (
+      pass1Outcome.status === "failed" &&
+      pass2Outcome.status === "failed"
     ) {
       tavilyUnavailable = true;
     } else if (pass2Outcome.status === "ok" && pass2Outcome.results.length > 0) {
       const pass2Evidence = filterTavilyBrandEvidence(
         pass2Outcome.results,
         BPOM_FALLBACK_DOMAINS,
+        query,
       );
 
       if (pass2Evidence.length > 0) {
@@ -1114,6 +1220,8 @@ export async function discoverBrandWithLazyCache(
             apiKey,
             system: buildExtractionSystemPrompt(2),
             prompt: buildExtractionUserPrompt(query, pass2Evidence, 2),
+            deprioritizeModelIds: Array.from(failedGeminiModels),
+            onModelError: recordFailedGeminiModel,
           });
         } catch (error: unknown) {
           if (isGeminiProviderAuthError(error)) {
@@ -1213,12 +1321,14 @@ export async function discoverBrandWithLazyCache(
       }
 
       try {
+        const deprioritizeModelIds = Array.from(failedGeminiModels);
         const enriched = await deps.enrichIngredientForRoute({
           lookupName: task.lookupName,
           usanName: task.usanName,
           baseNameNorm: task.baseNameNorm,
           routeGroup: task.routeGroup,
           apiKey,
+          ...(deprioritizeModelIds.length > 0 ? { deprioritizeModelIds } : {}),
           scheduleBackground: options.scheduleBackground,
         });
         if (enriched) {
@@ -1437,6 +1547,7 @@ export function createDefaultBrandLazyDiscoveryDeps(
       baseNameNorm,
       routeGroup,
       apiKey,
+      deprioritizeModelIds,
       scheduleBackground,
     }): Promise<ActiveIngredientRecord | null> {
       // Gunakan kunci API yang sudah diotorisasi dari resolveAiAccess tunggal (0 potongan kuota tambahan)
@@ -1448,20 +1559,29 @@ export function createDefaultBrandLazyDiscoveryDeps(
         ? routeGroup
         : undefined;
 
-      const discovery = await discoverGenericDrug(lookupName, lazyDeps, {
+      const discoveryOptions = {
         scheduleBackground,
         ...(specificRoute ? { routeGroup: specificRoute } : {}),
-      });
+        ...(deprioritizeModelIds?.length ? { deprioritizeModelIds } : {}),
+        attemptTimeoutMs: ENRICHMENT_GEMINI_ATTEMPT_TIMEOUT_MS,
+      };
+
+      const discovery = await discoverGenericDrug(
+        lookupName,
+        lazyDeps,
+        discoveryOptions,
+      );
 
       if (discovery.found) {
         return discovery.ingredient;
       }
 
       if (usanName && usanName.toLowerCase() !== lookupName.toLowerCase()) {
-        const usanDiscovery = await discoverGenericDrug(usanName, lazyDeps, {
-          scheduleBackground,
-          ...(specificRoute ? { routeGroup: specificRoute } : {}),
-        });
+        const usanDiscovery = await discoverGenericDrug(
+          usanName,
+          lazyDeps,
+          discoveryOptions,
+        );
         if (usanDiscovery.found) {
           return usanDiscovery.ingredient;
         }

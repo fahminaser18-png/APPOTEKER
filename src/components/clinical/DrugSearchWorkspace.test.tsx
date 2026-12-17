@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DiscoveredBrandVariantsSection,
   DrugSearchWorkspace,
+  resolveBrandDiscoveryFallbackNotice,
   type DiscoveredBrandVariantsPayload,
 } from "@/components/clinical/DrugSearchWorkspace";
 import { GenericDetailView } from "@/components/clinical/GenericDetailView";
@@ -316,5 +317,40 @@ describe("DrugSearchWorkspace default tab & route UI", () => {
     );
     expect(unsafeHtml).toContain("KFA Kemenkes");
     expect(unsafeHtml).not.toContain("<a ");
+  });
+
+  it("maps transient external discovery failures to honest clinical notices without developer jargon", () => {
+    const tavilyDown = resolveBrandDiscoveryFallbackNotice({
+      reason: "TAVILY_UNAVAILABLE",
+    });
+    expect(tavilyDown).not.toBeNull();
+    expect(tavilyDown?.title).toBeTruthy();
+    expect(tavilyDown?.message).not.toMatch(/tavily|504|endpoint|spa/i);
+
+    const enrichTimeout = resolveBrandDiscoveryFallbackNotice({
+      reason: "INGREDIENT_ENRICHMENT_EMPTY",
+    });
+    expect(enrichTimeout).not.toBeNull();
+    expect(enrichTimeout?.message).not.toMatch(/tavily|504|endpoint|spa/i);
+
+    const httpTimeout = resolveBrandDiscoveryFallbackNotice({
+      httpStatus: 504,
+    });
+    expect(httpTimeout).not.toBeNull();
+    expect(httpTimeout?.message).not.toMatch(/tavily|504|endpoint|spa/i);
+
+    const rateLimited = resolveBrandDiscoveryFallbackNotice({
+      httpStatus: 429,
+      code: "RATE_LIMITED",
+    });
+    expect(rateLimited).not.toBeNull();
+
+    // Merek yang memang tidak ditemukan di katalog eksternal tidak menampilkan banner galat
+    expect(
+      resolveBrandDiscoveryFallbackNotice({ reason: "NO_VERIFIED_EVIDENCE" }),
+    ).toBeNull();
+    expect(
+      resolveBrandDiscoveryFallbackNotice({ reason: "COMPOSITION_NOT_FOUND" }),
+    ).toBeNull();
   });
 });
