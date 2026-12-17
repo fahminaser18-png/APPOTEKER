@@ -804,7 +804,7 @@ function buildExtractionSystemPrompt(pass: 1 | 2): string {
     "ATURAN ANTI-HALUSINASI MUTLAK:",
     "1. Gunakan HANYA bukti teks yang diberikan di dalam <EVIDENCE>. DILARANG menebak atau melengkapi zat aktif, pabrik, bentuk sediaan, kode KFA, maupun nomor NIE BPOM dari memori internal.",
     '2. Jika teks bukti tidak secara eksplisit membuktikan zat aktif (komposisi) dari merek obat yang dicari, WAJIB kembalikan tepat: {"found": false, "variants": []}.',
-    `3. Jika merek memiliki beberapa bentuk sediaan/rute berbeda yang tertulis jelas pada bukti (misalnya Tablet vs Krim vs Sampo), pisahkan ke dalam array variants (maksimal ${MAX_DISCOVERED_BRAND_VARIANTS} varian utama).`,
+    `3. Pisahkan ke dalam beberapa item variants (maksimal ${MAX_DISCOVERED_BRAND_VARIANTS} varian utama) HANYA bila merek memiliki bentuk sediaan/rute berbeda (misalnya Tablet vs Krim vs Sampo) atau komposisi zat aktif berbeda (misalnya Panadol vs Panadol Extra). Jangan memecah varian hanya karena beda kekuatan dosis (mis. 5 mg, 15 mg, 20 mg) pada bentuk sediaan dan rute yang sama.`,
     "4. Normalisasikan `nameInn` ke nama generik INN standar internasional (mis. 'Paracetamol', 'Ketoconazole', 'Salbutamol', 'Chloramphenicol') dan isi `nameUsan` ke ejaan USAN bila berbeda (mis. 'Acetaminophen', 'Albuterol', atau sama dengan nameInn).",
     passSpecificRule,
     "6. DILARANG menyertakan URL apa pun di dalam JSON output. Kembalikan HANYA objek JSON murni yang valid tanpa teks pembuka atau penutup di luar JSON.",
@@ -909,12 +909,177 @@ interface VerifiedCandidateVariant {
   productName: string;
   manufacturer: string | null;
   dosageForm: string;
+  packaging: string | null;
   routeGroup: RouteGroup;
   routeLabelId: string;
   kfaCode: string | null;
   nieBpom: string | null;
   verifiedUrl: string;
   ingredients: VerifiedCandidateIngredient[];
+}
+
+const EMBEDDED_STRENGTH_TOKEN_REGEX =
+  /\b\d+(?:[.,]\d+)?\s*(?:mg\s*\/\s*\d*(?:[.,]\d+)?\s*m?l|mcg\s*\/\s*\d*(?:[.,]\d+)?\s*m?l|mg\s*\/\s*g|mg|mcg|ug|µg|g|gr|ml|iu|ui)\b|\b\d+(?:[.,]\d+)?\s*%/gi;
+
+function stripStrengthTokensFromProductName(productName: string): string {
+  const withoutStrength = productName
+    .replace(EMBEDDED_STRENGTH_TOKEN_REGEX, " ")
+    .replace(/\(\s*\)/g, " ")
+    .replace(/\s+[-–—/]\s*$/g, "")
+    .replace(/^[-–—/]\s+/g, "");
+  return normalizeWhitespace(withoutStrength);
+}
+
+function formatCandidateStrengthLabel(
+  strengthValue: number | null,
+  strengthUnit: string | null,
+): string | null {
+  if (strengthValue !== null && strengthUnit) {
+    return strengthUnit === "%"
+      ? `${strengthValue}%`
+      : `${strengthValue} ${strengthUnit}`;
+  }
+  if (strengthValue !== null) {
+    return String(strengthValue);
+  }
+  if (strengthUnit) {
+    return strengthUnit;
+  }
+  return null;
+}
+
+function compareStrengthDisplayLabels(a: string, b: string): number {
+  const matchA = a.match(/^(\d+(?:[.,]\d+)?)/);
+  const matchB = b.match(/^(\d+(?:[.,]\d+)?)/);
+  const numA = matchA ? Number(matchA[1].replace(",", ".")) : null;
+  const numB = matchB ? Number(matchB[1].replace(",", ".")) : null;
+  if (
+    numA !== null &&
+    numB !== null &&
+    Number.isFinite(numA) &&
+    Number.isFinite(numB) &&
+    numA !== numB
+  ) {
+    return numA - numB;
+  }
+  return a.localeCompare(b, "id");
+}
+
+/**
+ * Menggabungkan beberapa varian yang identik pada (nama dasar merek tanpa angka kekuatan,
+ * bentuk sediaan, rute, dan daftar zat aktif) — mis. "Jakavi 5 mg Tablet", "Jakavi 15 mg Tablet",
+ * "Jakavi 20 mg Tablet" -> 1 kartu bersih "Jakavi Tablet" dengan `packaging: "Kekuatan tersedia: 5 mg, 15 mg, 20 mg"`.
+ * Varian dengan bentuk sediaan/rute atau komposisi berbeda tetap dipisahkan.
+ */
+function consolidateSameFormMultiStrengthVariants(
+  variants: VerifiedCandidateVariant[],
+): VerifiedCandidateVariant[] {
+  if (variants.length <= 1) return variants;
+
+  const groups = new Map<
+    string,
+    { strippedName: string; items: VerifiedCandidateVariant[] }
+  >();
+
+  for (const variant of variants) {
+    const strippedName =
+      stripStrengthTokensFromProductName(variant.productName) ||
+      variant.productName;
+    const ingSignature = variant.ingredients
+      .map((ing) => ing.baseNameNorm)
+      .sort()
+      .join("+");
+    const groupKey = `${slugify(strippedName)}::${slugify(variant.dosageForm)}::${variant.routeGroup}::${ingSignature}`;
+
+    const existing = groups.get(groupKey);
+    if (existing) {
+      existing.items.push(variant);
+    } else {
+      groups.set(groupKey, { strippedName, items: [variant] });
+    }
+  }
+
+  const consolidated: VerifiedCandidateVariant[] = [];
+
+  for (const group of groups.values()) {
+    if (group.items.length === 1) {
+      consolidated.push(group.items[0]);
+      continue;
+    }
+
+    const first = group.items[0];
+    const strengthMap = new Map<string, string>();
+    for (const item of group.items) {
+      const label =
+        item.ingredients.length === 1
+          ? formatCandidateStrengthLabel(
+              item.ingredients[0].strengthValue,
+              item.ingredients[0].strengthUnit,
+            )
+          : item.ingredients
+              .map((ing) =>
+                formatCandidateStrengthLabel(ing.strengthValue, ing.strengthUnit),
+              )
+              .filter((val): val is string => Boolean(val))
+              .join(" / ") || null;
+
+      if (label) {
+        const key = label.toLowerCase();
+        if (!strengthMap.has(key)) {
+          strengthMap.set(key, label);
+        }
+      }
+    }
+
+    const sortedStrengths = Array.from(strengthMap.values()).sort(
+      compareStrengthDisplayLabels,
+    );
+
+    const uniqueKfaCodes = Array.from(
+      new Set(
+        group.items
+          .map((item) => item.kfaCode)
+          .filter((val): val is string => Boolean(val)),
+      ),
+    );
+    const uniqueNieCodes = Array.from(
+      new Set(
+        group.items
+          .map((item) => item.nieBpom)
+          .filter((val): val is string => Boolean(val)),
+      ),
+    );
+
+    const mergedManufacturer =
+      group.items.find((item) => Boolean(item.manufacturer))?.manufacturer ?? null;
+
+    const mergedIngredients: VerifiedCandidateIngredient[] =
+      sortedStrengths.length > 1
+        ? first.ingredients.map((ing) => ({
+            ...ing,
+            strengthValue: null,
+            strengthUnit: null,
+          }))
+        : first.ingredients;
+
+    consolidated.push({
+      productName: group.strippedName,
+      manufacturer: mergedManufacturer,
+      dosageForm: first.dosageForm,
+      packaging:
+        sortedStrengths.length > 1
+          ? `Kekuatan tersedia: ${sortedStrengths.join(", ")}`
+          : first.packaging,
+      routeGroup: first.routeGroup,
+      routeLabelId: first.routeLabelId,
+      kfaCode: uniqueKfaCodes.length === 1 ? uniqueKfaCodes[0] : null,
+      nieBpom: uniqueNieCodes.length === 1 ? uniqueNieCodes[0] : null,
+      verifiedUrl: first.verifiedUrl,
+      ingredients: mergedIngredients,
+    });
+  }
+
+  return consolidated;
 }
 
 function buildProductCandidateSlug(
@@ -1028,6 +1193,7 @@ function normalizeAndVerifyExtractedVariants(
       productName: rawVariant.productName,
       manufacturer: rawVariant.manufacturer,
       dosageForm: rawVariant.dosageForm,
+      packaging: null,
       routeGroup,
       routeLabelId,
       kfaCode: verifyCodePresentInEvidence(
@@ -1043,7 +1209,7 @@ function normalizeAndVerifyExtractedVariants(
     });
   }
 
-  return dedupedVariants;
+  return consolidateSameFormMultiStrengthVariants(dedupedVariants);
 }
 
 async function runWithConcurrencyLimit<T, R>(
@@ -1398,7 +1564,7 @@ export async function discoverBrandWithLazyCache(
       brand_name: variant.productName,
       manufacturer: variant.manufacturer,
       dosage_form: variant.dosageForm,
-      packaging: null,
+      packaging: variant.packaging,
       is_generic_branded: false,
     });
 

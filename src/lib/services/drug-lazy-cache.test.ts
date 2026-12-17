@@ -4,6 +4,7 @@ import {
   buildClinicalMonographPrompts,
   buildLactationProfile,
   classifyOpenFdaLactationStatus,
+  createDefaultDrugLazyCacheDeps,
   discoverBrandDrug,
   discoverGenericDrug,
   drugDiscoverInputSchema,
@@ -1581,5 +1582,72 @@ describe("route-isolated lazy caching (openFDA route filter & Gemini prompt isol
     expect(prompts.systemPrompt).toContain("Rute Sediaan");
     expect(prompts.systemPrompt).toMatch(/absorpsi sistemik minimal/i);
     expect(prompts.systemPrompt).toMatch(/DILARANG mencampurkan/i);
+  });
+
+  it("findSiblingTgaProfile inherits TGA Australia category from salt-form sibling (ruxolitinib -> ruxolitinib phosphate) while ignoring combinations", async () => {
+    const eqMock = vi.fn().mockReturnValue({
+      not: vi.fn().mockReturnValue({
+        limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+      }),
+    });
+    const orMock = vi.fn().mockReturnValue({
+      not: vi.fn().mockReturnValue({
+        limit: vi.fn().mockResolvedValue({
+          data: [
+            {
+              base_name_norm: "ruxolitinib and prednisone",
+              route_group: "unspecified",
+              atc_code: null,
+              pregnancy_profile: {
+                source: "TGA Australia",
+                category: "D",
+              },
+              source_citations: [],
+            },
+            {
+              base_name_norm: "ruxolitinib phosphate",
+              route_group: "unspecified",
+              atc_code: "L01EJ01",
+              pregnancy_profile: {
+                source: "TGA Australia",
+                category: "C",
+                safety_statement: "Data studi hewan.",
+                fda: { format: "pllr", category: null },
+                openfda_summary: "Topical summary should be stripped",
+              },
+              source_citations: [
+                { source: "TGA Australia", url: "https://www.tga.gov.au" },
+              ],
+            },
+          ],
+          error: null,
+        }),
+      }),
+    });
+
+    const mockSupabase = {
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue({
+          eq: eqMock,
+          or: orMock,
+        }),
+      }),
+    };
+
+    const deps = createDefaultDrugLazyCacheDeps(
+      mockSupabase as unknown as Parameters<typeof createDefaultDrugLazyCacheDeps>[0],
+    );
+
+    const sibling = await deps.findSiblingTgaProfile?.("ruxolitinib");
+    expect(sibling).not.toBeNull();
+    expect(sibling?.pregnancy_profile).toEqual({
+      source: "TGA Australia",
+      category: "C",
+      safety_statement: "Data studi hewan.",
+    });
+    expect(sibling?.atc_code).toBe("L01EJ01");
+    expect(sibling?.source_citations).toEqual([
+      { source: "TGA Australia", url: "https://www.tga.gov.au" },
+    ]);
   });
 });

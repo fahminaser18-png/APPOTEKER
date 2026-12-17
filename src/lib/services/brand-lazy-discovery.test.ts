@@ -1053,5 +1053,82 @@ describe("brand-lazy-discovery service", () => {
         }),
       );
     });
+
+    it("consolidates multi-strength variants of the same brand, dosageForm, route, and composition (Jakavi 5/15/20 mg Tablet -> 1 clean Jakavi Tablet card)", async () => {
+      const bpomUrl =
+        "https://registrasiobat.pom.go.id/files/assesment-reports/01721809516.pdf";
+
+      const deps = createMockDeps({
+        searchTavilyKfa: vi.fn().mockResolvedValue({ status: "empty", results: [] }),
+        searchTavilyBpomFallback: vi.fn().mockResolvedValue({
+          status: "ok",
+          results: [
+            {
+              title: "BPOM - Jakavi 5 mg, 15 mg, 20 mg Tablet",
+              url: bpomUrl,
+              content:
+                "Jakavi 5 mg Tablet, Jakavi 15 mg Tablet, Jakavi 20 mg Tablet (PT Novartis Indonesia) mengandung Ruxolitinib phosphate.",
+              score: 0.95,
+            },
+          ],
+        }),
+        extractCompositionJson: vi.fn().mockResolvedValue(
+          JSON.stringify({
+            found: true,
+            variants: [
+              {
+                productName: "Jakavi 15 mg Tablet",
+                manufacturer: "PT Novartis Indonesia",
+                dosageForm: "Tablet",
+                kfaCode: null,
+                nieBpom: null,
+                evidenceIndex: 1,
+                ingredients: [
+                  { nameInn: "Ruxolitinib", nameUsan: "Ruxolitinib", strength: "15 mg" },
+                ],
+              },
+              {
+                productName: "Jakavi 20 mg Tablet",
+                manufacturer: "PT Novartis Indonesia",
+                dosageForm: "Tablet",
+                kfaCode: null,
+                nieBpom: null,
+                evidenceIndex: 1,
+                ingredients: [
+                  { nameInn: "Ruxolitinib", nameUsan: "Ruxolitinib", strength: "20 mg" },
+                ],
+              },
+              {
+                productName: "Jakavi 5 mg Tablet",
+                manufacturer: "PT Novartis Indonesia",
+                dosageForm: "Tablet",
+                kfaCode: null,
+                nieBpom: null,
+                evidenceIndex: 1,
+                ingredients: [
+                  { nameInn: "Ruxolitinib", nameUsan: "Ruxolitinib", strength: "5 mg" },
+                ],
+              },
+            ],
+          }),
+        ),
+      });
+
+      const result = await discoverBrandWithLazyCache("JAKAVI", deps);
+
+      expect(result.status).toBe("found");
+      // 3 kekuatan pada sediaan/rute yang sama digabung menjadi 1 kartu produk bersih
+      expect(result.products).toHaveLength(1);
+      expect(deps.upsertBrandProduct).toHaveBeenCalledTimes(1);
+      expect(deps.upsertBrandProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          brand_name: "Jakavi Tablet",
+          dosage_form: "Tablet",
+          packaging: "Kekuatan tersedia: 5 mg, 15 mg, 20 mg",
+          source_origin: "bpom_fallback_cache",
+          source_url: bpomUrl,
+        }),
+      );
+    });
   });
 });

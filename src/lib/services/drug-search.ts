@@ -13,6 +13,7 @@ import {
   mapIndonesianDosageFormToRouteGroup,
   normalizeBaseIngredientName,
   normalizeRouteGroup,
+  resolveMoleculeBaseKey,
   type DiscoveredOpenFdaRouteOption,
   type RouteGroup,
 } from "@/lib/clinical/route-taxonomy";
@@ -423,31 +424,114 @@ function normalizeGenericSearchItem(item: GenericSearchItem): GenericSearchItem 
   };
 }
 
+function extractCleanTgaOnlyProfile(
+  profile: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (
+    !profile ||
+    typeof profile.source !== "string" ||
+    !profile.source.toLowerCase().includes("tga") ||
+    typeof profile.category !== "string" ||
+    profile.category.trim().length === 0
+  ) {
+    return null;
+  }
+
+  const cleaned: Record<string, unknown> = { ...profile };
+  delete cleaned.fda;
+  delete cleaned.openfda_summary;
+  return cleaned;
+}
+
+function mergeInheritedTgaIntoProfile(
+  current: Record<string, unknown> | null,
+  tgaOnly: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!current) {
+    return { ...tgaOnly };
+  }
+  const merged: Record<string, unknown> = {
+    ...tgaOnly,
+  };
+  if (current.fda !== undefined) {
+    merged.fda = current.fda;
+  }
+  if (typeof current.openfda_summary === "string" && current.openfda_summary.trim()) {
+    merged.openfda_summary = current.openfda_summary;
+  } else if (
+    typeof current.safety_statement === "string" &&
+    current.safety_statement.trim() &&
+    typeof current.source === "string" &&
+    !current.source.toLowerCase().includes("tga")
+  ) {
+    merged.openfda_summary = current.safety_statement;
+  }
+  return merged;
+}
+
 /**
- * Apabila sebuah `base_name_norm` sudah memiliki baris rute spesifik (mis. oral & topikal),
- * sembunyikan baris legacy `unspecified` dari hasil pencarian Mode Generik agar tidak membingungkan.
+ * Apabila sebuah molekul inti (`resolveMoleculeBaseKey`, termasuk bentuk garam legacy
+ * seperti "Ruxolitinib phosphate") sudah memiliki baris rute spesifik (mis. oral & topikal):
+ * 1. Wariskan kategori TGA Australia dari baris sibling bila baris rute spesifik belum memilikinya.
+ * 2. Sembunyikan baris legacy `unspecified` ("Umum") agar hasil Mode Generik tidak duplikat.
  */
 function suppressLegacyUnspecifiedWhenSpecificExists(
   items: GenericSearchItem[],
 ): GenericSearchItem[] {
-  const basesWithSpecificRoute = new Set<string>();
+  const moleculesWithSpecificRoute = new Set<string>();
+  const tgaProfileByMolecule = new Map<string, Record<string, unknown>>();
+
   for (const item of items) {
-    const base = item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name);
+    const moleculeKey = resolveMoleculeBaseKey(
+      item.base_name_norm ?? item.inn_name,
+    );
     if (isSpecificRouteGroup(item.route_group)) {
-      basesWithSpecificRoute.add(base);
+      moleculesWithSpecificRoute.add(moleculeKey);
+    }
+
+    const tgaOnly = extractCleanTgaOnlyProfile(item.pregnancy_profile);
+    if (tgaOnly) {
+      // Prioritaskan profil TGA dari baris legacy `unspecified`, atau simpan bila belum ada
+      if (
+        !isSpecificRouteGroup(item.route_group) ||
+        !tgaProfileByMolecule.has(moleculeKey)
+      ) {
+        tgaProfileByMolecule.set(moleculeKey, tgaOnly);
+      }
     }
   }
 
-  return items.filter((item) => {
-    const base = item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name);
+  const results: GenericSearchItem[] = [];
+  for (const item of items) {
+    const moleculeKey = resolveMoleculeBaseKey(
+      item.base_name_norm ?? item.inn_name,
+    );
     if (
       !isSpecificRouteGroup(item.route_group) &&
-      basesWithSpecificRoute.has(base)
+      moleculesWithSpecificRoute.has(moleculeKey)
     ) {
-      return false;
+      continue;
     }
-    return true;
-  });
+
+    const hasOwnTga = Boolean(extractCleanTgaOnlyProfile(item.pregnancy_profile));
+    const inheritedTga = !hasOwnTga
+      ? tgaProfileByMolecule.get(moleculeKey) ?? null
+      : null;
+
+    if (inheritedTga) {
+      results.push({
+        ...item,
+        pregnancy_profile: mergeInheritedTgaIntoProfile(
+          item.pregnancy_profile,
+          inheritedTga,
+        ),
+      });
+    } else {
+      results.push(item);
+    }
+  }
+
+  return results;
 }
 
 export function filterAndPruneGenericResults(
@@ -1066,14 +1150,15 @@ async function enrichGenericResultsWithOpenFdaRoutes(
   // atau hasil teratas adalah exact match (mencegah fan-out pada pencarian prefix pendek seperti "am")
   const distinctBases = Array.from(
     new Set(
-      items.map(
-        (item) => item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name),
+      items.map((item) =>
+        resolveMoleculeBaseKey(item.base_name_norm ?? item.inn_name),
       ),
     ),
   );
   const topItem = items[0];
   const topBase =
     topItem.base_name_norm ?? normalizeBaseIngredientName(topItem.inn_name);
+  const topMoleculeKey = resolveMoleculeBaseKey(topBase);
   const topMetrics = evaluateClinicalMatch(
     normalizeWhitespace(query).toLowerCase(),
     topItem.matched_term || topItem.inn_name,
@@ -1099,13 +1184,13 @@ async function enrichGenericResultsWithOpenFdaRoutes(
 
   const topBaseItems = items.filter(
     (item) =>
-      (item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name)) ===
-      topBase,
+      resolveMoleculeBaseKey(item.base_name_norm ?? item.inn_name) ===
+      topMoleculeKey,
   );
   const otherItems = items.filter(
     (item) =>
-      (item.base_name_norm ?? normalizeBaseIngredientName(item.inn_name)) !==
-      topBase,
+      resolveMoleculeBaseKey(item.base_name_norm ?? item.inn_name) !==
+      topMoleculeKey,
   );
 
   const existingByRoute = new Map<RouteGroup, GenericSearchItem>();
@@ -1118,20 +1203,18 @@ async function enrichGenericResultsWithOpenFdaRoutes(
 
   const legacyTemplate =
     existingByRoute.get("unspecified") ?? topBaseItems[0];
-  const baseSlug = slugify(legacyTemplate.inn_name) || slugify(topBase);
+  const baseSlug = slugify(topItem.inn_name) || slugify(topBase);
 
-  // Salin profil TGA dari baris legacy bila tersedia (tanpa menyalin ringkasan FDA rute lain)
+  // Salin profil TGA dari sibling molekul yang sama bila tersedia (tanpa menyalin ringkasan FDA rute lain)
   const inheritedTgaProfile = (() => {
-    const prof = legacyTemplate.pregnancy_profile;
-    if (
-      prof &&
-      typeof prof.source === "string" &&
-      prof.source.toLowerCase().includes("tga")
-    ) {
-      const cleaned: Record<string, unknown> = { ...prof };
-      delete cleaned.fda;
-      delete cleaned.openfda_summary;
-      return cleaned;
+    const unspecifiedTga = extractCleanTgaOnlyProfile(
+      existingByRoute.get("unspecified")?.pregnancy_profile,
+    );
+    if (unspecifiedTga) return unspecifiedTga;
+
+    for (const candidate of topBaseItems) {
+      const tga = extractCleanTgaOnlyProfile(candidate.pregnancy_profile);
+      if (tga) return tga;
     }
     return null;
   })();
@@ -1139,7 +1222,21 @@ async function enrichGenericResultsWithOpenFdaRoutes(
   const combinedRouteMap = new Map<RouteGroup, GenericSearchItem>();
   for (const [rg, existingItem] of existingByRoute.entries()) {
     if (isSpecificRouteGroup(rg)) {
-      combinedRouteMap.set(rg, existingItem);
+      const hasOwnTga = Boolean(
+        extractCleanTgaOnlyProfile(existingItem.pregnancy_profile),
+      );
+      combinedRouteMap.set(
+        rg,
+        !hasOwnTga && inheritedTgaProfile
+          ? {
+              ...existingItem,
+              pregnancy_profile: mergeInheritedTgaIntoProfile(
+                existingItem.pregnancy_profile,
+                inheritedTgaProfile,
+              ),
+            }
+          : existingItem,
+      );
     }
   }
 
@@ -1152,19 +1249,19 @@ async function enrichGenericResultsWithOpenFdaRoutes(
         route_group: route.routeGroup,
         route_label_id: route.routeLabelId,
         is_route_discovery_candidate: true,
-        inn_name: legacyTemplate.inn_name,
-        usan_name: legacyTemplate.usan_name,
-        rxcui: legacyTemplate.rxcui,
-        atc_code: legacyTemplate.atc_code,
-        drug_class: legacyTemplate.drug_class,
+        inn_name: topItem.inn_name,
+        usan_name: topItem.usan_name,
+        rxcui: topItem.rxcui ?? legacyTemplate.rxcui,
+        atc_code: topItem.atc_code ?? legacyTemplate.atc_code,
+        drug_class: topItem.drug_class ?? legacyTemplate.drug_class,
         pregnancy_profile: inheritedTgaProfile,
         lactation_profile: null,
         clinical_synced_at: null,
         needs_review: false,
-        matched_term: legacyTemplate.matched_term,
-        matched_via: legacyTemplate.matched_via,
-        similarity_score: legacyTemplate.similarity_score,
-        synonyms: legacyTemplate.synonyms,
+        matched_term: topItem.matched_term,
+        matched_via: topItem.matched_via,
+        similarity_score: topItem.similarity_score,
+        synonyms: topItem.synonyms,
       });
     }
   }

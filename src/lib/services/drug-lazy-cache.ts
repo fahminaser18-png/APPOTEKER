@@ -28,6 +28,7 @@ import {
   matchesOpenFdaLabelRouteGroup,
   normalizeBaseIngredientName,
   normalizeRouteGroup,
+  resolveMoleculeBaseKey,
   type RouteGroup,
 } from "@/lib/clinical/route-taxonomy";
 import {
@@ -2776,36 +2777,69 @@ export function createDefaultDrugLazyCacheDeps(
       const norm = normalizeWhitespace(baseNameNorm).toLowerCase();
       if (!norm) return null;
 
-      const { data, error } = await supabaseAdmin
-        .from("active_ingredients")
-        .select("pregnancy_profile, source_citations, atc_code, route_group")
-        .eq("base_name_norm", norm)
-        .not("pregnancy_profile", "is", null)
-        .limit(10);
-
-      if (error || !Array.isArray(data)) {
-        return null;
-      }
-
-      const rows = data as Array<{
+      type TgaCandidateRow = {
+        base_name_norm?: string | null;
         pregnancy_profile: Record<string, unknown> | null;
         source_citations: SourceCitation[] | null;
         atc_code: string | null;
         route_group: string | null;
-      }>;
+      };
 
-      const tgaRow =
-        rows.find(
-          (row) =>
-            row.route_group === "unspecified" &&
-            typeof row.pregnancy_profile?.source === "string" &&
-            row.pregnancy_profile.source.toLowerCase().includes("tga"),
-        ) ??
-        rows.find(
-          (row) =>
-            typeof row.pregnancy_profile?.source === "string" &&
-            row.pregnancy_profile.source.toLowerCase().includes("tga"),
+      const pickBestTgaRow = (rows: TgaCandidateRow[]): TgaCandidateRow | null => {
+        return (
+          rows.find(
+            (row) =>
+              row.route_group === "unspecified" &&
+              typeof row.pregnancy_profile?.source === "string" &&
+              row.pregnancy_profile.source.toLowerCase().includes("tga"),
+          ) ??
+          rows.find(
+            (row) =>
+              typeof row.pregnancy_profile?.source === "string" &&
+              row.pregnancy_profile.source.toLowerCase().includes("tga"),
+          ) ??
+          null
         );
+      };
+
+      // 1. Prioritas mutlak: kecocokan persis `base_name_norm`
+      const { data, error } = await supabaseAdmin
+        .from("active_ingredients")
+        .select("base_name_norm, pregnancy_profile, source_citations, atc_code, route_group")
+        .eq("base_name_norm", norm)
+        .not("pregnancy_profile", "is", null)
+        .limit(10);
+
+      let tgaRow: TgaCandidateRow | null =
+        !error && Array.isArray(data)
+          ? pickBestTgaRow(data as TgaCandidateRow[])
+          : null;
+
+      // 2. Fallback bentuk garam TGA (mis. "ruxolitinib" <-> "ruxolitinib phosphate",
+      //    "sildenafil" <-> "sildenafil citrate") sambil menolak kombinasi multi-zat
+      if (!tgaRow) {
+        const moleculeKey = resolveMoleculeBaseKey(norm);
+        if (moleculeKey) {
+          const escapedCore = escapeIlikePattern(moleculeKey);
+          const quotedExact = `"${escapedCore.replace(/"/g, '\\"')}"`;
+          const quotedSaltPrefix = `"${escapedCore.replace(/"/g, '\\"')} %"`;
+          const { data: saltData, error: saltError } = await supabaseAdmin
+            .from("active_ingredients")
+            .select("base_name_norm, pregnancy_profile, source_citations, atc_code, route_group")
+            .or(`base_name_norm.eq.${quotedExact},base_name_norm.ilike.${quotedSaltPrefix}`)
+            .not("pregnancy_profile", "is", null)
+            .limit(20);
+
+          if (!saltError && Array.isArray(saltData)) {
+            const sameMoleculeRows = (saltData as TgaCandidateRow[]).filter(
+              (row) =>
+                typeof row.base_name_norm === "string" &&
+                resolveMoleculeBaseKey(row.base_name_norm) === moleculeKey,
+            );
+            tgaRow = pickBestTgaRow(sameMoleculeRows);
+          }
+        }
+      }
 
       if (!tgaRow?.pregnancy_profile) return null;
 

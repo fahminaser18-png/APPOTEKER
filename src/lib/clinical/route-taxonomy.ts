@@ -1,3 +1,4 @@
+import { stripPharmaceuticalSalts } from "@/lib/clinical/drug-name-aliases";
 import {
   canonicalizeIngredientName,
   normalizeWhitespace,
@@ -420,6 +421,24 @@ export function normalizeBaseIngredientName(rawName: string): string {
   const cleaned = normalizeWhitespace(rawName).replace(TRAILING_ROUTE_QUALIFIER_REGEX, "");
   const canonical = canonicalizeIngredientName(cleaned || rawName);
   return normalizeWhitespace(canonical.innName).toLowerCase();
+}
+
+/**
+ * Menghasilkan kunci molekul inti tanpa rute maupun sufiks garam farmasi
+ * (mis. "Ruxolitinib phosphate" -> "ruxolitinib", "Sildenafil citrate" -> "sildenafil"),
+ * sambil melindungi garam anorganik penting (mis. "Sodium chloride") dan obat kombinasi.
+ */
+export function resolveMoleculeBaseKey(rawName: string): string {
+  const baseNoRoute = normalizeBaseIngredientName(rawName);
+  if (!baseNoRoute) return "";
+  if (/\band\b|\+|\/|,|;/i.test(baseNoRoute)) {
+    return baseNoRoute;
+  }
+  const stripped = stripPharmaceuticalSalts(baseNoRoute);
+  if (!stripped || stripped.length < 2) {
+    return baseNoRoute;
+  }
+  return normalizeBaseIngredientName(stripped) || baseNoRoute;
 }
 
 export function routeGroupToSlugSegment(routeGroup: SpecificRouteGroup): string {

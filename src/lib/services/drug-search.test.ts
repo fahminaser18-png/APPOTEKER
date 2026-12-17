@@ -599,4 +599,103 @@ describe("route-separated generic search and brand route matching", () => {
       expect(result.items[0]?.ingredients[0]?.has_clinical_profile).toBe(true);
     }
   });
+
+  it("suppresses legacy salt-form unspecified row (Ruxolitinib phosphate) when route-specific row exists and inherits TGA C to all routes", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [
+        {
+          id: "ing-rux-oral",
+          slug: "ruxolitinib-oral",
+          base_name_norm: "ruxolitinib",
+          route_group: "oral",
+          route_label_id: "Oral",
+          inn_name: "Ruxolitinib",
+          usan_name: "ruxolitinib",
+          rxcui: "1193326",
+          atc_code: null,
+          drug_class: "Kinase Inhibitor",
+          pregnancy_profile: {
+            source: "openFDA",
+            category: null,
+            fda: { format: "pllr", category: null },
+          },
+          lactation_profile: {
+            source: "lactmed",
+            status: "avoid",
+            safety_level: "Hindari",
+          },
+          clinical_synced_at: "2026-12-17T00:00:00.000Z",
+          needs_review: false,
+          matched_term: "Ruxolitinib",
+          matched_via: "inn_name",
+          similarity_score: 1,
+          synonyms: ["RUXOLITINIB"],
+        },
+        {
+          id: "ing-rux-phosphate-legacy",
+          slug: "ruxolitinib-phosphate",
+          base_name_norm: "ruxolitinib phosphate",
+          route_group: "unspecified",
+          route_label_id: "Umum",
+          inn_name: "Ruxolitinib phosphate",
+          usan_name: "ruxolitinib phosphate",
+          rxcui: "1193325",
+          atc_code: "L01EJ01",
+          drug_class: "Inhibitor Janus kinase (JAK)",
+          pregnancy_profile: {
+            source: "TGA Australia",
+            category: "C",
+            safety_statement: "Risiko perkembangan janin pada studi hewan.",
+            fda: { format: "pllr", category: null },
+          },
+          lactation_profile: {
+            source: "lactmed",
+            status: "avoid",
+            safety_level: "Hindari",
+          },
+          clinical_synced_at: "2026-12-16T00:00:00.000Z",
+          needs_review: false,
+          matched_term: "RUXOLITINIB",
+          matched_via: "synonym",
+          similarity_score: 0.9,
+          synonyms: ["RUXOLITINIB"],
+        },
+      ],
+      error: null,
+    });
+
+    const discoverRoutes = vi.fn().mockResolvedValue([
+      { routeGroup: "oral", routeLabelId: "Oral", labelCount: 10, rawRoutes: ["ORAL"] },
+      { routeGroup: "topical", routeLabelId: "Topikal", labelCount: 3, rawRoutes: ["TOPICAL"] },
+    ]);
+
+    const result = await searchDrugs(
+      { q: "ruxolitinib", mode: "generic", limit: 20 },
+      { rpc } as unknown as Parameters<typeof searchDrugs>[1],
+      { discoverRoutes },
+    );
+
+    expect(result.mode).toBe("generic");
+    if (result.mode === "generic") {
+      // Hanya 2 kartu bersih (Oral & Topikal) — baris legacy `Ruxolitinib phosphate (Umum)` disembunyikan
+      expect(result.items.map((item) => item.slug)).toEqual([
+        "ruxolitinib-oral",
+        "ruxolitinib-topical",
+      ]);
+      // Kedua kartu mewarisi kategori TGA C secara konsisten
+      expect(result.items[0]?.pregnancy_profile).toMatchObject({
+        source: "TGA Australia",
+        category: "C",
+        fda: { format: "pllr", category: null },
+      });
+      expect(result.items[1]?.pregnancy_profile).toMatchObject({
+        source: "TGA Australia",
+        category: "C",
+      });
+      // Kandidat Topikal tidak boleh ikut mewarisi objek `fda` dari rute lain
+      expect(
+        (result.items[1]?.pregnancy_profile as Record<string, unknown>)?.fda,
+      ).toBeUndefined();
+    }
+  });
 });

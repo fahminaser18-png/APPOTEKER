@@ -17,6 +17,7 @@ import {
   matchesOpenFdaLabelRouteGroup,
   normalizeBaseIngredientName,
   parseRouteFromSlug,
+  resolveMoleculeBaseKey,
   type RouteGroup,
 } from "./route-taxonomy";
 
@@ -263,5 +264,18 @@ describe("route-taxonomy", () => {
     });
 
     expect(routes).toEqual([]);
+  });
+
+  it("normalizes salt-form ingredient names to canonical molecule base key while protecting inorganic salts and combinations", () => {
+    expect(resolveMoleculeBaseKey("Ruxolitinib")).toBe("ruxolitinib");
+    expect(resolveMoleculeBaseKey("Ruxolitinib phosphate")).toBe("ruxolitinib");
+    expect(resolveMoleculeBaseKey("Ruxolitinib — Oral")).toBe("ruxolitinib");
+    expect(resolveMoleculeBaseKey("Sildenafil citrate")).toBe("sildenafil");
+    expect(resolveMoleculeBaseKey("Lurasidone hydrochloride")).toBe("lurasidone");
+    expect(resolveMoleculeBaseKey("Sodium chloride")).toBe("sodium chloride");
+    expect(resolveMoleculeBaseKey("Calcium carbonate")).toBe("calcium carbonate");
+    expect(resolveMoleculeBaseKey("Amoxicillin and clavulanic acid")).toBe(
+      "amoxicillin and clavulanic acid",
+    );
   });
 });
