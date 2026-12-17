@@ -20,6 +20,7 @@ import {
   canonicalizeIngredientName,
   normalizeWhitespace,
   slugify,
+  type DrugProductSourceOrigin,
   type DrugProductSourceType,
 } from "@/lib/drugs/normalize";
 
@@ -70,6 +71,10 @@ export interface BrandSearchItem {
   id: string;
   slug: string;
   source_type: DrugProductSourceType;
+  source_origin?: DrugProductSourceOrigin;
+  source_url?: string | null;
+  kfa_code?: string | null;
+  verified_at?: string | null;
   brand_name: string;
   is_generic_branded: boolean;
   manufacturer: string | null;
@@ -523,6 +528,10 @@ interface FallbackProductRow {
   id: string;
   slug: string;
   source_type: DrugProductSourceType;
+  source_origin?: DrugProductSourceOrigin;
+  source_url?: string | null;
+  kfa_code?: string | null;
+  verified_at?: string | null;
   brand_name: string;
   is_generic_branded: boolean;
   manufacturer: string | null;
@@ -575,6 +584,10 @@ async function fallbackSearchBrand(
       id,
       slug,
       source_type,
+      source_origin,
+      source_url,
+      kfa_code,
+      verified_at,
       brand_name,
       is_generic_branded,
       manufacturer,
@@ -657,6 +670,10 @@ async function fallbackSearchBrand(
       id: row.id,
       slug: row.slug,
       source_type: row.source_type,
+      ...(row.source_origin ? { source_origin: row.source_origin } : {}),
+      ...(row.source_url !== undefined ? { source_url: row.source_url } : {}),
+      ...(row.kfa_code !== undefined ? { kfa_code: row.kfa_code } : {}),
+      ...(row.verified_at !== undefined ? { verified_at: row.verified_at } : {}),
       brand_name: row.brand_name,
       is_generic_branded: row.is_generic_branded,
       manufacturer: row.manufacturer,

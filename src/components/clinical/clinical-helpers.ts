@@ -1,4 +1,7 @@
-import type { DrugProductSourceType } from "@/lib/drugs/normalize";
+import type {
+  DrugProductSourceOrigin,
+  DrugProductSourceType,
+} from "@/lib/drugs/normalize";
 
 export type ClinicalRiskTone = "safe" | "warning" | "danger" | "info" | "neutral";
 
@@ -542,6 +545,51 @@ export function getCatalogSourceMeta(
         fullLabel: "Terverifikasi Admin",
       };
   }
+}
+
+export interface BrandProvenanceDisplay {
+  label: string;
+  year: string | null;
+  kind: "kfa" | "bpom_fallback" | "admin_verified" | "openfda_global" | "indeks_obat";
+}
+
+/**
+ * Mengembalikan label provenance transparan untuk produk merek obat:
+ * - `kfa_lazy_cache`      -> "KFA Kemenkes"
+ * - `bpom_fallback_cache` -> "Katalog Farmasi Indonesia"
+ * - Lainnya               -> mewarisi label `sourceType` baku (DESIGN.md §5.6)
+ */
+export function getBrandProvenanceDisplay(
+  sourceType: DrugProductSourceType,
+  sourceOrigin?: DrugProductSourceOrigin | null,
+): BrandProvenanceDisplay {
+  if (sourceOrigin === "kfa_lazy_cache") {
+    return {
+      label: "KFA Kemenkes",
+      year: null,
+      kind: "kfa",
+    };
+  }
+
+  if (sourceOrigin === "bpom_fallback_cache") {
+    return {
+      label: "Katalog Farmasi Indonesia",
+      year: null,
+      kind: "bpom_fallback",
+    };
+  }
+
+  const fallback = getCatalogSourceMeta(sourceType);
+  return {
+    label: fallback.prefix,
+    year: fallback.year,
+    kind:
+      sourceType === "admin_verified"
+        ? "admin_verified"
+        : sourceType === "openfda_global"
+          ? "openfda_global"
+          : "indeks_obat",
+  };
 }
 
 export function isSafeHttpUrl(url: string | null | undefined): url is string {

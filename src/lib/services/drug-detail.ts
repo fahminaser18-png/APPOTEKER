@@ -15,6 +15,7 @@ import {
 import {
   normalizeWhitespace,
   slugify,
+  type DrugProductSourceOrigin,
   type DrugProductSourceType,
   type SourceCitation,
 } from "@/lib/drugs/normalize";
@@ -241,6 +242,10 @@ interface RawBrandQueryRow {
   slug: string;
   source_key: string;
   source_type: DrugProductSourceType;
+  source_origin?: DrugProductSourceOrigin | null;
+  source_url?: string | null;
+  kfa_code?: string | null;
+  verified_at?: string | null;
   brand_name: string;
   manufacturer: string | null;
   dosage_form: string | null;
@@ -273,6 +278,10 @@ export async function getBrandDetailBySlug(
       slug,
       source_key,
       source_type,
+      source_origin,
+      source_url,
+      kfa_code,
+      verified_at,
       brand_name,
       manufacturer,
       dosage_form,
@@ -325,6 +334,10 @@ export async function getBrandDetailBySlug(
     slug: row.slug,
     source_key: row.source_key,
     source_type: row.source_type,
+    ...(row.source_origin ? { source_origin: row.source_origin } : {}),
+    ...(row.source_url !== undefined ? { source_url: row.source_url } : {}),
+    ...(row.kfa_code !== undefined ? { kfa_code: row.kfa_code } : {}),
+    ...(row.verified_at !== undefined ? { verified_at: row.verified_at } : {}),
     brand_name: row.brand_name,
     manufacturer: row.manufacturer,
     dosage_form: row.dosage_form,

@@ -1,49 +1,85 @@
 import { Database, ExternalLink, Globe, ShieldCheck } from "lucide-react";
 import {
-  getCatalogSourceMeta,
+  getBrandProvenanceDisplay,
   isSafeHttpUrl,
 } from "@/components/clinical/clinical-helpers";
-import type { DrugProductSourceType, SourceCitation } from "@/lib/drugs/normalize";
+import type {
+  DrugProductSourceOrigin,
+  DrugProductSourceType,
+  SourceCitation,
+} from "@/lib/drugs/normalize";
 import { cn } from "@/lib/utils";
 
 export interface CatalogSourceBadgeProps {
   sourceType: DrugProductSourceType;
+  sourceOrigin?: DrugProductSourceOrigin | null;
+  sourceUrl?: string | null;
   className?: string;
 }
 
 /**
- * Label asal katalog non-tautan untuk transparansi halaman Mode Merek (DESIGN.md §5.6):
- * - Indeks Obat (2021)
- * - openFDA Global
- * - Terverifikasi Admin
+ * Label provenance asal katalog untuk transparansi halaman Mode Merek:
+ * - KFA Kemenkes (tautan klik keluar terverifikasi bila `sourceUrl` tersedia)
+ * - Katalog Farmasi Indonesia (tautan klik keluar terverifikasi bila `sourceUrl` tersedia)
+ * - Indeks Obat (2021) / openFDA Global / Terverifikasi Admin (DESIGN.md §5.6)
  */
 export function CatalogSourceBadge({
   sourceType,
+  sourceOrigin,
+  sourceUrl,
   className,
 }: CatalogSourceBadgeProps) {
-  const meta = getCatalogSourceMeta(sourceType);
+  const provenance = getBrandProvenanceDisplay(sourceType, sourceOrigin);
 
   const Icon =
-    sourceType === "admin_verified"
+    provenance.kind === "kfa" || provenance.kind === "admin_verified"
       ? ShieldCheck
-      : sourceType === "openfda_global"
+      : provenance.kind === "bpom_fallback" || provenance.kind === "openfda_global"
         ? Globe
         : Database;
 
+  const badgeClass = cn(
+    "inline-flex items-center gap-1.5 rounded-full border border-clinical-info-border bg-clinical-info-bg px-2.5 py-0.5 text-xs leading-tight font-medium text-clinical-info-foreground",
+    className,
+  );
+
+  const isExternalProvenance =
+    (provenance.kind === "kfa" || provenance.kind === "bpom_fallback") &&
+    isSafeHttpUrl(sourceUrl);
+
+  if (isExternalProvenance) {
+    return (
+      <a
+        href={sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={`Buka sumber komposisi ${provenance.label}`}
+        aria-label={`Sumber komposisi: ${provenance.label} (buka di tab baru)`}
+        className={cn(
+          badgeClass,
+          "transition-colors hover:border-clinical-info/60 hover:bg-clinical-info/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        )}
+      >
+        <Icon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+        <span>{provenance.label}</span>
+        <ExternalLink
+          className="size-3 shrink-0"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+      </a>
+    );
+  }
+
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border border-clinical-info-border bg-clinical-info-bg px-2.5 py-0.5 text-xs leading-tight font-medium text-clinical-info-foreground",
-        className,
-      )}
-    >
+    <span className={badgeClass}>
       <Icon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
       <span>
-        {meta.prefix}
-        {meta.year ? (
+        {provenance.label}
+        {provenance.year ? (
           <>
             {" ("}
-            <span className="font-mono tabular-nums">{meta.year}</span>
+            <span className="font-mono tabular-nums">{provenance.year}</span>
             {")"}
           </>
         ) : null}

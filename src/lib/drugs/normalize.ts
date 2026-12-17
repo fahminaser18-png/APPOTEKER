@@ -18,6 +18,12 @@ export type DrugProductSourceType =
   | "openfda_global"
   | "admin_verified";
 
+export type DrugProductSourceOrigin =
+  | "seed_indeks_obat"
+  | "kfa_lazy_cache"
+  | "bpom_fallback_cache"
+  | "user_verified";
+
 interface AliasRule {
   innName: string;
   usanName: string | null;
@@ -612,7 +618,7 @@ export function canonicalizeIngredientName(
 }
 
 export function generateDeterministicSourceKey(
-  sourceType: DrugProductSourceType,
+  sourceType: DrugProductSourceType | DrugProductSourceOrigin,
   brandName: string,
   manufacturer: string | null,
   dosageForm: string | null,

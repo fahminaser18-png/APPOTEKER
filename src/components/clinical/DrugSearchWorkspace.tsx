@@ -10,10 +10,12 @@ import {
   Clock,
   FlaskConical,
   Globe,
+  Hash,
   KeyRound,
   Loader2,
   Package,
   Pill,
+  RefreshCw,
   ScanLine,
   Search,
   ShieldAlert,
@@ -44,13 +46,17 @@ import {
   formatGenericRouteDisplayTitle,
   getRouteLabelId,
   isSpecificRouteGroup,
+  mapIndonesianDosageFormToRouteGroup,
   normalizeRouteGroup,
   type RouteGroup,
 } from "@/lib/clinical/route-taxonomy";
+import type { DrugProductSourceOrigin } from "@/lib/drugs/normalize";
+import type {
+  BrandLazyDiscoveryResult,
+  DiscoveredBrandProductVariant,
+} from "@/lib/services/brand-lazy-discovery";
 import type {
   ActiveIngredientRecord,
-  BrandDiscoveryResult,
-  DrugProductRecord,
   GenericDiscoveryResult,
 } from "@/lib/services/drug-lazy-cache";
 import type {
@@ -61,10 +67,16 @@ import type {
 
 type SearchMode = "brand" | "generic";
 
-interface DiscoveredBrandPayload {
-  product: DrugProductRecord;
-  ingredients: ActiveIngredientRecord[];
+export interface DiscoveredBrandVariantsPayload {
+  query: string;
+  sourceOrigin: DrugProductSourceOrigin;
+  sourceUrl: string | null;
+  fromCache: boolean;
+  products: DiscoveredBrandProductVariant[];
 }
+
+const BRAND_LAZY_DISCOVERY_PROGRESS_TEXT =
+  "Merek belum ada di katalog lokal. Sedang mencari komposisi di KFA Kemenkes dan menyinkronkan profil klinis openFDA, LactMed, & TGA...";
 
 type DiscoveryAccessNotice =
   | {
@@ -164,6 +176,7 @@ function BrandResultCard({
   const detailHref = `/obat/merek/${item.slug}`;
   const isCombination = item.ingredients.length > 1;
   const primaryIngredient = item.ingredients[0] ?? null;
+  const inferredRoute = mapIndonesianDosageFormToRouteGroup(item.dosage_form);
 
   const primaryStrength = primaryIngredient
     ? formatStrength(
@@ -195,14 +208,19 @@ function BrandResultCard({
       <div className="flex flex-1 flex-col gap-3 p-4 md:p-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <h3 className="text-base font-semibold tracking-tight text-foreground">
-              <Link
-                href={detailHref}
-                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {item.brand_name}
-              </Link>
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-semibold tracking-tight text-foreground">
+                <Link
+                  href={detailHref}
+                  className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {item.brand_name}
+                </Link>
+              </h3>
+              {isSpecificRouteGroup(inferredRoute) ? (
+                <RouteBadge routeGroup={inferredRoute} />
+              ) : null}
+            </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {item.manufacturer ? (
                 <span className="inline-flex items-center gap-1">
@@ -229,10 +247,24 @@ function BrandResultCard({
                   NIE: {item.nie_bpom}
                 </span>
               ) : null}
+              {item.kfa_code ? (
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                  <Hash
+                    className="size-3 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>KFA: {item.kfa_code}</span>
+                </span>
+              ) : null}
             </div>
           </div>
 
-          <CatalogSourceBadge sourceType={item.source_type} />
+          <CatalogSourceBadge
+            sourceType={item.source_type}
+            sourceOrigin={item.source_origin}
+            sourceUrl={item.source_url}
+          />
         </div>
 
         <ClinicalSafetyStrip
@@ -617,56 +649,104 @@ function DiscoveredGenericCard({
   );
 }
 
-function DiscoveredBrandCard({
-  data,
+function DiscoveredBrandVariantCard({
+  variant,
+  fallbackSourceOrigin,
+  fallbackSourceUrl,
   onNavigate,
 }: {
-  data: DiscoveredBrandPayload;
+  variant: DiscoveredBrandProductVariant;
+  fallbackSourceOrigin: DrugProductSourceOrigin;
+  fallbackSourceUrl: string | null;
   onNavigate: (href: string) => void;
 }) {
-  const { product, ingredients } = data;
+  const { product, ingredients, routeGroup, routeLabelId } = variant;
   const detailHref = `/obat/merek/${product.slug}`;
-  const firstIngredient = ingredients[0] ?? null;
+  const isCombination = ingredients.length > 1;
+  const firstEntry = ingredients[0] ?? null;
+  const effectiveOrigin = product.source_origin ?? fallbackSourceOrigin;
+  const effectiveUrl = product.source_url ?? fallbackSourceUrl;
+
+  const singleStrength = firstEntry
+    ? formatStrength(firstEntry.strength_value, firstEntry.strength_unit)
+    : null;
 
   return (
     <article
+      data-brand-variant-route={routeGroup}
       onClick={(event) => {
         if (!shouldIgnoreCardNavigation(event)) {
           onNavigate(detailHref);
         }
       }}
-      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
+      className="group flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-brand-primary/60"
     >
-      <div className="flex flex-col gap-4 p-5">
+      <div className="flex flex-1 flex-col gap-4 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-lg font-semibold tracking-tight text-foreground">
-              <Link
-                href={detailHref}
-                className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {product.brand_name}
-              </Link>
-            </h3>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg font-semibold tracking-tight text-foreground">
+                <Link
+                  href={detailHref}
+                  className="rounded-sm outline-none transition-colors group-hover:text-brand-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {product.brand_name}
+                </Link>
+              </h3>
+              <RouteBadge routeGroup={routeGroup} routeLabelId={routeLabelId} />
+            </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {product.manufacturer ? <span>{product.manufacturer}</span> : null}
+              {product.manufacturer ? (
+                <span className="inline-flex items-center gap-1">
+                  <Building2
+                    className="size-3.5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>{product.manufacturer}</span>
+                </span>
+              ) : null}
               {product.dosage_form ? <span>{product.dosage_form}</span> : null}
+              {product.kfa_code ? (
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                  <Hash
+                    className="size-3 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>KFA: {product.kfa_code}</span>
+                </span>
+              ) : null}
+              {product.nie_bpom ? (
+                <span className="font-mono tabular-nums">
+                  NIE: {product.nie_bpom}
+                </span>
+              ) : null}
             </div>
           </div>
-          <CatalogSourceBadge sourceType={product.source_type} />
+          <CatalogSourceBadge
+            sourceType={product.source_type}
+            sourceOrigin={effectiveOrigin}
+            sourceUrl={effectiveUrl}
+          />
         </div>
 
-        {ingredients.length > 1 ? (
+        {isCombination ? (
           <DrugCombinationTabs
-            ingredients={ingredients.map((ing) => ({
-              id: ing.id,
-              slug: ing.slug,
-              innName: ing.inn_name,
-              usanName: ing.usan_name,
+            ingredients={ingredients.map((entry) => ({
+              id: entry.ingredient.id,
+              slug: entry.ingredient.slug,
+              innName: entry.ingredient.inn_name,
+              usanName: entry.ingredient.usan_name,
+              strengthValue: entry.strength_value,
+              strengthUnit: entry.strength_unit,
             }))}
-            renderContent={(ing) => {
-              const full = ingredients.find((x) => x.id === ing.id);
-              if (!full) return null;
+            renderContent={(tabIng) => {
+              const matched = ingredients.find(
+                (entry) => entry.ingredient.id === tabIng.id,
+              );
+              if (!matched) return null;
+              const full = matched.ingredient;
               return (
                 <div className="flex flex-col gap-3">
                   <ClinicalSafetyStrip
@@ -674,6 +754,8 @@ function DiscoveredBrandCard({
                     fdaPregnancy={parseFdaPregnancyDetails(full.pregnancy_profile)}
                     lactationLevel={extractLactationLevel(full.lactation_profile)}
                     dosageForm={product.dosage_form}
+                    strengthValue={matched.strength_value}
+                    strengthUnit={matched.strength_unit}
                     needsReview={full.needs_review}
                     verifiedSources={full.source_citations.map((c) => c.source)}
                   />
@@ -687,35 +769,50 @@ function DiscoveredBrandCard({
               );
             }}
           />
-        ) : firstIngredient ? (
+        ) : firstEntry ? (
           <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">Zat Aktif:</span>
+              <span className="font-medium text-foreground">
+                {firstEntry.ingredient.inn_name}
+              </span>
+              {singleStrength ? (
+                <span className="rounded border border-border bg-card px-1.5 py-0.5 font-mono font-medium tabular-nums text-foreground">
+                  {singleStrength}
+                </span>
+              ) : null}
+            </div>
             <ClinicalSafetyStrip
               tgaCategory={extractPregnancyCategory(
-                firstIngredient.pregnancy_profile,
+                firstEntry.ingredient.pregnancy_profile,
               )}
               fdaPregnancy={parseFdaPregnancyDetails(
-                firstIngredient.pregnancy_profile,
+                firstEntry.ingredient.pregnancy_profile,
               )}
               lactationLevel={extractLactationLevel(
-                firstIngredient.lactation_profile,
+                firstEntry.ingredient.lactation_profile,
               )}
               dosageForm={product.dosage_form}
-              needsReview={firstIngredient.needs_review}
-              verifiedSources={firstIngredient.source_citations.map(
+              strengthText={singleStrength}
+              needsReview={firstEntry.ingredient.needs_review}
+              verifiedSources={firstEntry.ingredient.source_citations.map(
                 (c) => c.source,
               )}
             />
-            {firstIngredient.indications ? (
+            {firstEntry.ingredient.indications ? (
               <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
-                {firstIngredient.indications}
+                {firstEntry.ingredient.indications}
               </p>
             ) : null}
-            <SourceCitationList citations={firstIngredient.source_citations} />
+            <SourceCitationList citations={firstEntry.ingredient.source_citations} />
           </div>
         ) : null}
       </div>
 
-      <div className="flex justify-end border-t border-border bg-muted/25 px-5 py-2.5">
+      <div className="flex items-center justify-between border-t border-border bg-muted/25 px-5 py-2.5">
+        <span className="text-xs text-muted-foreground">
+          Tersimpan di katalog untuk pencarian berikutnya
+        </span>
         <Link
           href={detailHref}
           className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
@@ -732,6 +829,133 @@ function DiscoveredBrandCard({
   );
 }
 
+export function DiscoveredBrandVariantsSection({
+  data,
+  onNavigate,
+}: {
+  data: DiscoveredBrandVariantsPayload;
+  onNavigate: (href: string) => void;
+}) {
+  const [selectedRouteFilter, setSelectedRouteFilter] = React.useState<
+    RouteGroup | "all"
+  >("all");
+
+  const distinctRoutes = React.useMemo(() => {
+    const map = new Map<RouteGroup, string>();
+    for (const item of data.products) {
+      if (!map.has(item.routeGroup)) {
+        map.set(item.routeGroup, item.routeLabelId);
+      }
+    }
+    return Array.from(map.entries()).map(([routeGroup, routeLabelId]) => ({
+      routeGroup,
+      routeLabelId,
+    }));
+  }, [data.products]);
+
+  const effectiveFilter =
+    selectedRouteFilter !== "all" &&
+    distinctRoutes.some((r) => r.routeGroup === selectedRouteFilter)
+      ? selectedRouteFilter
+      : "all";
+
+  const visibleProducts =
+    effectiveFilter === "all"
+      ? data.products
+      : data.products.filter((item) => item.routeGroup === effectiveFilter);
+
+  const firstProductType = data.products[0]?.product.source_type ?? "indeks_obat_2021";
+
+  return (
+    <section
+      aria-label="Hasil penelusuran merek obat baru"
+      className="flex flex-col gap-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+            Hasil Penelusuran Merek
+          </h2>
+          <CatalogSourceBadge
+            sourceType={firstProductType}
+            sourceOrigin={data.sourceOrigin}
+            sourceUrl={data.sourceUrl}
+          />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Menampilkan{" "}
+          <span className="font-mono font-semibold tabular-nums text-foreground">
+            {visibleProducts.length}
+          </span>{" "}
+          varian untuk &ldquo;{data.query}&rdquo;
+        </p>
+      </div>
+
+      {distinctRoutes.length > 1 ? (
+        <div
+          role="group"
+          aria-label="Filter varian rute sediaan merek"
+          className="flex flex-wrap items-center gap-2"
+        >
+          <button
+            type="button"
+            onClick={() => setSelectedRouteFilter("all")}
+            aria-pressed={effectiveFilter === "all"}
+            className={
+              effectiveFilter === "all"
+                ? "inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-brand-primary/40 bg-brand-primary/10 px-3 text-xs font-semibold text-brand-primary transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                : "inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            }
+          >
+            <span>Semua Varian</span>
+            <span className="font-mono tabular-nums">({data.products.length})</span>
+          </button>
+          {distinctRoutes.map((route) => {
+            const count = data.products.filter(
+              (p) => p.routeGroup === route.routeGroup,
+            ).length;
+            const isSelected = effectiveFilter === route.routeGroup;
+            return (
+              <button
+                key={route.routeGroup}
+                type="button"
+                onClick={() => setSelectedRouteFilter(route.routeGroup)}
+                aria-pressed={isSelected}
+                className={
+                  isSelected
+                    ? "inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-brand-primary/40 bg-brand-primary/10 px-3 text-xs font-semibold text-brand-primary transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    : "inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                }
+              >
+                <span>{route.routeLabelId}</span>
+                <span className="font-mono tabular-nums">({count})</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div
+        className={
+          visibleProducts.length > 1
+            ? "grid grid-cols-1 gap-3 md:gap-4 xl:grid-cols-2"
+            : "grid grid-cols-1 gap-3"
+        }
+      >
+        {visibleProducts.map((variant) => (
+          <DiscoveredBrandVariantCard
+            key={variant.product.id}
+            variant={variant}
+            fallbackSourceOrigin={data.sourceOrigin}
+            fallbackSourceUrl={data.sourceUrl}
+            onNavigate={onNavigate}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export interface DrugSearchWorkspaceProps {
   initialMode?: SearchMode;
   initialQuery?: string;
@@ -742,7 +966,8 @@ export function DrugSearchWorkspace({
   initialQuery = "",
 }: DrugSearchWorkspaceProps = {}) {
   const router = useRouter();
-  const { openByokModal, updateFeatureQuota, refreshAccount } = useAccount();
+  const { hasByokKey, openByokModal, updateFeatureQuota, refreshAccount } =
+    useAccount();
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const inputId = React.useId();
 
@@ -766,7 +991,7 @@ export function DrugSearchWorkspace({
   const [discoveredGeneric, setDiscoveredGeneric] =
     React.useState<ActiveIngredientRecord | null>(null);
   const [discoveredBrand, setDiscoveredBrand] =
-    React.useState<DiscoveredBrandPayload | null>(null);
+    React.useState<DiscoveredBrandVariantsPayload | null>(null);
   const [showSuggestBrand, setShowSuggestBrand] = React.useState(false);
   const [genericNotFoundMessage, setGenericNotFoundMessage] = React.useState<
     string | null
@@ -783,7 +1008,11 @@ export function DrugSearchWorkspace({
   );
 
   const handleDiscoverDenied = React.useCallback(
-    (status: number, payload: DiscoverErrorPayload): boolean => {
+    (
+      status: number,
+      payload: DiscoverErrorPayload,
+      contextMode: SearchMode = "generic",
+    ): boolean => {
       if (status === 401 || payload.code === "AUTH_REQUIRED") {
         router.push("/login");
         return true;
@@ -796,8 +1025,10 @@ export function DrugSearchWorkspace({
         setAccessNotice({
           type: "byok_required",
           message:
-            payload.error ??
-            "Akun Free memerlukan Gemini API Key pribadi (BYOK) untuk menarik profil obat baru dari referensi internasional.",
+            payload.code === "BYOK_REQUIRED" && contextMode === "brand"
+              ? "Pencarian merek baru di luar katalog lokal membutuhkan Gemini API Key pribadi pada Akun Free. Pasang kunci gratis dari Google AI Studio, lalu klik Coba Cari Lagi."
+              : payload.error ??
+                "Akun Free memerlukan Gemini API Key pribadi (BYOK) untuk menarik profil obat baru dari referensi internasional.",
         });
         return true;
       }
@@ -818,6 +1049,9 @@ export function DrugSearchWorkspace({
             payload.error ??
             `Kuota harian ${limit}/${limit} untuk fitur Info Obat hari ini telah terpakai dan akan direset otomatis pukul ${resetAt}.`,
         });
+        if (contextMode === "brand") {
+          setShowSuggestBrand(true);
+        }
         return true;
       }
 
@@ -895,36 +1129,36 @@ export function DrugSearchWorkspace({
 
       // Tidak ditemukan di katalog lokal
       if (targetMode === "brand") {
-        setLoadingStageText(
-          "Memeriksa referensi openFDA untuk merek global...",
-        );
-        const discoverResponse = await fetch(
-          `/api/drugs/discover?mode=brand&q=${encodeURIComponent(cleaned)}`,
-          {
-            headers: buildAiRequestHeaders(),
-          },
-        );
+        setLoadingStageText(BRAND_LAZY_DISCOVERY_PROGRESS_TEXT);
+        const discoverResponse = await fetch("/api/drugs/discover-brand", {
+          method: "POST",
+          headers: buildAiRequestHeaders({
+            "Content-Type": "application/json",
+          }),
+          body: JSON.stringify({ query: cleaned }),
+        });
 
         const discoverPayload = (await discoverResponse
           .json()
-          .catch(() => ({}))) as
-          | (BrandDiscoveryResult & { quota?: DailyFeatureQuotaSnapshot | null })
-          | DiscoverErrorPayload;
+          .catch(() => ({}))) as BrandLazyDiscoveryResult | DiscoverErrorPayload;
 
-        if (discoverResponse.ok && "found" in discoverPayload) {
+        if (discoverResponse.ok && "status" in discoverPayload) {
           if (discoverPayload.quota) {
             updateFeatureQuota(discoverPayload.quota);
-          } else if (
-            discoverPayload.found &&
-            discoverPayload.source === "openfda_global"
-          ) {
+          } else if (discoverPayload.aiAccessUsed) {
             void refreshAccount();
           }
 
-          if (discoverPayload.found) {
+          if (
+            discoverPayload.status === "found" &&
+            discoverPayload.products.length > 0
+          ) {
             setDiscoveredBrand({
-              product: discoverPayload.product,
-              ingredients: discoverPayload.ingredients,
+              query: discoverPayload.query,
+              sourceOrigin: discoverPayload.sourceOrigin,
+              sourceUrl: discoverPayload.sourceUrl,
+              fromCache: discoverPayload.fromCache,
+              products: discoverPayload.products,
             });
             return;
           }
@@ -936,6 +1170,7 @@ export function DrugSearchWorkspace({
           handleDiscoverDenied(
             discoverResponse.status,
             discoverPayload as DiscoverErrorPayload,
+            "brand",
           )
         ) {
           return;
@@ -1110,41 +1345,41 @@ export function DrugSearchWorkspace({
           return;
         }
 
-        setLoadingStageText(
-          "Memeriksa referensi openFDA untuk merek global...",
-        );
-        const discoverResponse = await fetch(
-          `/api/drugs/discover?mode=brand&q=${encodeURIComponent(cleaned)}`,
-          {
-            headers: buildAiRequestHeaders(),
-            signal: controller.signal,
-          },
-        );
+        setLoadingStageText(BRAND_LAZY_DISCOVERY_PROGRESS_TEXT);
+        const discoverResponse = await fetch("/api/drugs/discover-brand", {
+          method: "POST",
+          headers: buildAiRequestHeaders({
+            "Content-Type": "application/json",
+          }),
+          body: JSON.stringify({ query: cleaned }),
+          signal: controller.signal,
+        });
 
         if (!isActive) return;
 
         const discoverPayload = (await discoverResponse
           .json()
-          .catch(() => ({}))) as
-          | (BrandDiscoveryResult & { quota?: DailyFeatureQuotaSnapshot | null })
-          | DiscoverErrorPayload;
+          .catch(() => ({}))) as BrandLazyDiscoveryResult | DiscoverErrorPayload;
 
         if (!isActive) return;
 
-        if (discoverResponse.ok && "found" in discoverPayload) {
+        if (discoverResponse.ok && "status" in discoverPayload) {
           if (discoverPayload.quota) {
             updateFeatureQuota(discoverPayload.quota);
-          } else if (
-            discoverPayload.found &&
-            discoverPayload.source === "openfda_global"
-          ) {
+          } else if (discoverPayload.aiAccessUsed) {
             void refreshAccount();
           }
 
-          if (discoverPayload.found) {
+          if (
+            discoverPayload.status === "found" &&
+            discoverPayload.products.length > 0
+          ) {
             setDiscoveredBrand({
-              product: discoverPayload.product,
-              ingredients: discoverPayload.ingredients,
+              query: discoverPayload.query,
+              sourceOrigin: discoverPayload.sourceOrigin,
+              sourceUrl: discoverPayload.sourceUrl,
+              fromCache: discoverPayload.fromCache,
+              products: discoverPayload.products,
             });
             return;
           }
@@ -1152,6 +1387,7 @@ export function DrugSearchWorkspace({
           handleDiscoverDenied(
             discoverResponse.status,
             discoverPayload as DiscoverErrorPayload,
+            "brand",
           )
         ) {
           return;
@@ -1331,7 +1567,7 @@ export function DrugSearchWorkspace({
               <span>
                 {mode === "generic"
                   ? "Profil zat aktif per rute sediaan, dosis, kehamilan TGA, dan LactMed"
-                  : "Katalog merek dagang Indonesia dan referensi global"}
+                  : "Katalog merek dagang Indonesia, KFA Kemenkes, dan profil klinis per rute"}
               </span>
             </p>
           </div>
@@ -1470,14 +1706,37 @@ export function DrugSearchWorkspace({
             </div>
           </div>
 
-          <Button
-            type="button"
-            onClick={() => openByokModal(accessNotice.message)}
-            className="h-11 shrink-0 gap-2 px-4 sm:h-10"
-          >
-            <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
-            <span>Atur API Key (BYOK)</span>
-          </Button>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:shrink-0">
+            <Button
+              type="button"
+              variant={hasByokKey ? "outline" : "default"}
+              onClick={() => openByokModal(accessNotice.message)}
+              className="h-11 shrink-0 gap-2 px-4 sm:h-10"
+            >
+              <KeyRound
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>Atur API Key (BYOK)</span>
+            </Button>
+            {lastSearchedQuery.trim().length >= 2 ? (
+              <Button
+                type="button"
+                variant={hasByokKey ? "default" : "outline"}
+                onClick={() => void executeSearch(mode, lastSearchedQuery)}
+                disabled={isSearching}
+                className="h-11 shrink-0 gap-2 px-4 sm:h-10"
+              >
+                <RefreshCw
+                  className="size-4"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Coba Cari Lagi</span>
+              </Button>
+            ) : null}
+          </div>
         </section>
       ) : null}
 
@@ -1595,20 +1854,12 @@ export function DrugSearchWorkspace({
         </section>
       ) : null}
 
-      {/* Hasil Pencarian Merek Global dari openFDA */}
+      {/* Hasil Pencarian Merek Baru (KFA Kemenkes / Katalog Farmasi Indonesia) */}
       {!isSearching && discoveredBrand ? (
-        <section
-          aria-label="Hasil merek dari referensi global"
-          className="flex flex-col gap-3"
-        >
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-            Ditemukan pada Referensi Global
-          </h2>
-          <DiscoveredBrandCard
-            data={discoveredBrand}
-            onNavigate={navigateToDetail}
-          />
-        </section>
+        <DiscoveredBrandVariantsSection
+          data={discoveredBrand}
+          onNavigate={navigateToDetail}
+        />
       ) : null}
 
       {/* Hasil Pencarian Generik dari Referensi Internasional */}

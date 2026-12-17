@@ -9,6 +9,7 @@ import {
   ChevronRight,
   FileText,
   FlaskConical,
+  Hash,
   Layers,
   Package,
   Pill,
@@ -179,6 +180,15 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           mono: true,
         }
       : null,
+    product.kfa_code
+      ? {
+          id: "kfa_code",
+          label: "Kode KFA",
+          value: product.kfa_code,
+          icon: Hash,
+          mono: true,
+        }
+      : null,
   ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
   const metadataGridColsClass =
@@ -264,7 +274,11 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <CatalogSourceBadge sourceType={product.source_type} />
+            <CatalogSourceBadge
+              sourceType={product.source_type}
+              sourceOrigin={product.source_origin}
+              sourceUrl={product.source_url}
+            />
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
               <span
                 aria-hidden="true"

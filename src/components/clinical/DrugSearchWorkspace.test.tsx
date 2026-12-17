@@ -1,8 +1,13 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { DrugSearchWorkspace } from "@/components/clinical/DrugSearchWorkspace";
+import {
+  DiscoveredBrandVariantsSection,
+  DrugSearchWorkspace,
+  type DiscoveredBrandVariantsPayload,
+} from "@/components/clinical/DrugSearchWorkspace";
 import { GenericDetailView } from "@/components/clinical/GenericDetailView";
+import { CatalogSourceBadge } from "@/components/clinical/SourceCitationBadge";
 import { createEmptyDailyUsageMap } from "@/lib/auth/features";
 import type { GenericDetailData } from "@/lib/services/drug-detail";
 
@@ -159,5 +164,157 @@ describe("DrugSearchWorkspace default tab & route UI", () => {
 
     // Anti-slop: no emojis
     expect(html).not.toMatch(/[💊🚀✨🔥⚠️✅]/u);
+  });
+
+  it("renders multi-route discovered brand variants with KFA Kemenkes external link badge and separated route labels", () => {
+    const kfaUrl = "https://satusehat.kemkes.go.id/kfa-browser/farmasi/93001234";
+    const payload: DiscoveredBrandVariantsPayload = {
+      query: "Nizoral",
+      sourceOrigin: "kfa_lazy_cache",
+      sourceUrl: kfaUrl,
+      fromCache: false,
+      products: [
+        {
+          product: {
+            id: "prod-nizoral-tab",
+            slug: "nizoral-tablet",
+            source_key: "kfa_lazy_cache:nizoral-tablet:111",
+            source_type: "indeks_obat_2021",
+            source_origin: "kfa_lazy_cache",
+            source_url: kfaUrl,
+            kfa_code: "93001234",
+            verified_at: "2026-12-17T00:00:00.000Z",
+            brand_name: "Nizoral Tablet",
+            manufacturer: "Taisho Pharmaceutical",
+            dosage_form: "Tablet",
+            packaging: null,
+            nie_bpom: "DKL1124401210A1",
+            is_generic_branded: false,
+            registration_status: "Aktif",
+          },
+          routeGroup: "oral",
+          routeLabelId: "Oral",
+          ingredients: [
+            {
+              strength_value: 200,
+              strength_unit: "mg",
+              ingredient: {
+                id: "ing-keto-oral",
+                slug: "ketoconazole-oral",
+                base_name_norm: "ketoconazole",
+                route_group: "oral",
+                route_label_id: "Oral",
+                inn_name: "Ketoconazole",
+                usan_name: "Ketoconazole",
+                rxcui: "6135",
+                atc_code: "J02AB02",
+                drug_class: "Antijamur Azol Sistemik",
+                indications: "Infeksi jamur sistemik.",
+                adult_dosing: "200 mg sekali sehari.",
+                pediatric_dosing: "Informasi tidak tersedia pada referensi",
+                renal_hepatic_adjustment: "Pantau fungsi hati.",
+                adverse_effects: null,
+                pregnancy_profile: { source: "TGA Australia", category: "B3" },
+                lactation_profile: { source: "lactmed", status: "caution", safety_level: "Waspada" },
+                raw_openfda_interactions: null,
+                source_citations: [{ source: "openFDA", url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=keto-oral" }],
+                needs_review: false,
+                clinical_synced_at: "2026-12-17T00:00:00.000Z",
+              },
+            },
+          ],
+        },
+        {
+          product: {
+            id: "prod-nizoral-krim",
+            slug: "nizoral-krim",
+            source_key: "kfa_lazy_cache:nizoral-krim:222",
+            source_type: "indeks_obat_2021",
+            source_origin: "kfa_lazy_cache",
+            source_url: kfaUrl,
+            kfa_code: null,
+            verified_at: "2026-12-17T00:00:00.000Z",
+            brand_name: "Nizoral Krim",
+            manufacturer: "Taisho Pharmaceutical",
+            dosage_form: "Krim",
+            packaging: null,
+            nie_bpom: null,
+            is_generic_branded: false,
+            registration_status: "Aktif",
+          },
+          routeGroup: "topical",
+          routeLabelId: "Topikal",
+          ingredients: [
+            {
+              strength_value: 2,
+              strength_unit: "%",
+              ingredient: {
+                id: "ing-keto-topical",
+                slug: "ketoconazole-topical",
+                base_name_norm: "ketoconazole",
+                route_group: "topical",
+                route_label_id: "Topikal",
+                inn_name: "Ketoconazole",
+                usan_name: "Ketoconazole",
+                rxcui: "6135",
+                atc_code: "D01AC08",
+                drug_class: "Antijamur Azol Topikal",
+                indications: "Infeksi jamur kulit superfisial.",
+                adult_dosing: "Oleskan krim 2% sekali sehari.",
+                pediatric_dosing: "Informasi tidak tersedia pada referensi",
+                renal_hepatic_adjustment: "Absorpsi sistemik minimal.",
+                adverse_effects: null,
+                pregnancy_profile: { source: "TGA Australia", category: "B3" },
+                lactation_profile: { source: "lactmed", status: "safe", safety_level: "Aman" },
+                raw_openfda_interactions: null,
+                source_citations: [{ source: "openFDA", url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=keto-top" }],
+                needs_review: false,
+                clinical_synced_at: "2026-12-17T00:00:00.000Z",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      <DiscoveredBrandVariantsSection data={payload} onNavigate={vi.fn()} />,
+    );
+
+    expect(html).toContain("Nizoral Tablet");
+    expect(html).toContain("Nizoral Krim");
+    expect(html).toContain('data-brand-variant-route="oral"');
+    expect(html).toContain('data-brand-variant-route="topical"');
+    expect(html).toContain("Semua Varian");
+    expect(html).toContain("KFA Kemenkes");
+    expect(html).toContain(`href="${kfaUrl}"`);
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain("93001234");
+    expect(html).not.toMatch(/[💊🚀✨🔥⚠️✅]/u);
+  });
+
+  it("renders Katalog Farmasi Indonesia clickable badge for Pass 2 fallback and blocks unsafe URLs", () => {
+    const fallbackHtml = renderToStaticMarkup(
+      <CatalogSourceBadge
+        sourceType="indeks_obat_2021"
+        sourceOrigin="bpom_fallback_cache"
+        sourceUrl="https://cekbpom.pom.go.id/produk/DBL123"
+      />,
+    );
+    expect(fallbackHtml).toContain("Katalog Farmasi Indonesia");
+    expect(fallbackHtml).toContain('href="https://cekbpom.pom.go.id/produk/DBL123"');
+    expect(fallbackHtml).toContain('target="_blank"');
+    expect(fallbackHtml).toContain('rel="noopener noreferrer"');
+
+    const unsafeHtml = renderToStaticMarkup(
+      <CatalogSourceBadge
+        sourceType="indeks_obat_2021"
+        sourceOrigin="kfa_lazy_cache"
+        sourceUrl="javascript:alert(1)"
+      />,
+    );
+    expect(unsafeHtml).toContain("KFA Kemenkes");
+    expect(unsafeHtml).not.toContain("<a ");
   });
 });
