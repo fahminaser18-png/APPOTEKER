@@ -1544,16 +1544,19 @@ describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Ha
 
     expect(batchingHtml).not.toContain("Obat Diperiksa");
     expect(batchingHtml).not.toContain("Ringkasan hasil skrining");
+    expect(batchingHtml).not.toContain("cache instan");
+    expect(batchingHtml).not.toContain("pasangan baru diverifikasi");
+    expect(batchingHtml).not.toContain("Salin Ringkasan Interaksi");
     expect(batchingHtml).toContain("Ubah Daftar Obat");
+    expect(batchingHtml).toContain("Memeriksa interaksi obat");
     expect(batchingHtml).toContain("4/12");
-    expect(batchingHtml).toContain("pasangan baru diverifikasi");
     expect(batchingHtml).toContain("bg-brand-primary");
     expect(batchingHtml).toContain("Hentikan");
     expect(batchingHtml).toContain("min-h-11");
     expect(batchingHtml).toContain("md:min-h-9");
     expect(batchingHtml).toContain("font-mono");
     expect(batchingHtml).toContain("tabular-nums");
-    // Hasil duplikasi & cache instan tetap tampil selama batching berlangsung
+    // Hasil duplikasi & interaksi tersedia tetap tampil selama batching berlangsung
     expect(batchingHtml).toContain('data-card-kind="duplication"');
     expect(batchingHtml).toContain("Paracetamol");
     expect(batchingHtml).toContain("Tidak Ditemukan Interaksi");
@@ -1579,7 +1582,7 @@ describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Ha
       </InteractionSessionProvider>,
     );
     expect(batchingNoDupHtml).toContain("4/12");
-    expect(batchingNoDupHtml).toContain("pasangan baru diverifikasi");
+    expect(batchingNoDupHtml).toContain("Memeriksa interaksi obat");
     expect(batchingNoDupHtml).not.toContain(
       "Tidak Ditemukan Interaksi Klinis Bermakna",
     );
@@ -1630,11 +1633,23 @@ describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Ha
       <ProgressiveBatchStatusCard completed={8} total={16} onStop={vi.fn()} />,
     );
     expect(cardHtml).toContain("8/16");
-    expect(cardHtml).toContain("pasangan baru diverifikasi");
+    expect(cardHtml).toContain("Memeriksa interaksi obat");
+    expect(cardHtml).not.toContain("cache instan");
+    expect(cardHtml).not.toContain("pasangan baru diverifikasi");
     expect(cardHtml).toContain('role="progressbar"');
     expect(cardHtml).toContain('aria-valuenow="8"');
     expect(cardHtml).toContain('aria-valuemax="16"');
     expect(cardHtml).toContain("Hentikan");
+
+    // Saat 0/1 belum ada hasil tampil, tampilkan loading bar indeterminate halus + skeleton kartu tanpa teks teknis
+    const singlePendingHtml = renderToStaticMarkup(
+      <ProgressiveBatchStatusCard completed={0} total={1} onStop={vi.fn()} />,
+    );
+    expect(singlePendingHtml).toContain("Memeriksa interaksi obat");
+    expect(singlePendingHtml).toContain("clinical-indeterminate-bar");
+    expect(singlePendingHtml).toContain("clinical-shimmer-track");
+    expect(singlePendingHtml).not.toContain("0/1");
+    expect(singlePendingHtml).not.toContain("cache instan");
   });
 
   it("mapPrescriptionOcrApiError menjaga pesan khusus OCR untuk 400/413/500 dan merutekan 401/403/429 scan_resep secara akurat", () => {

@@ -9,7 +9,6 @@ import {
   Clock,
   Globe,
   KeyRound,
-  Loader2,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -17,6 +16,8 @@ import {
 } from "lucide-react";
 import {
   CatalogSourceBadge,
+  ClinicalCardSkeleton,
+  ClinicalLoadingCard,
   ClinicalSafetyStrip,
   DrugCombinationTabs,
   SourceCitationList,
@@ -70,7 +71,7 @@ export interface DiscoveredBrandVariantsPayload {
 }
 
 const BRAND_LAZY_DISCOVERY_PROGRESS_TEXT =
-  "Merek belum ada di katalog lokal. Sedang mencari komposisi di KFA Kemenkes dan menyinkronkan profil klinis openFDA, LactMed, & TGA...";
+  "Menelusuri komposisi merek dan profil klinis...";
 
 export interface BrandDiscoveryFallbackNotice {
   title: string;
@@ -143,38 +144,13 @@ interface DiscoverErrorPayload {
 function SearchSkeletonGrid({ statusText }: { statusText: string }) {
   return (
     <div className="flex flex-col gap-4" aria-busy="true">
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm text-text-secondary"
-      >
-        <Loader2
-          className="size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
-          strokeWidth={1.5}
-          aria-hidden="true"
-        />
-        <span>{statusText}</span>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {[0, 1, 2, 3].map((slot) => (
-          <div
-            key={slot}
-            aria-hidden="true"
-            className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="h-5 w-48 rounded bg-muted" />
-              <div className="h-5 w-24 rounded bg-muted" />
-            </div>
-            <div className="h-4 w-64 max-w-full rounded bg-muted" />
-            <div className="flex flex-wrap gap-2">
-              <div className="h-6 w-28 rounded bg-muted" />
-              <div className="h-6 w-24 rounded bg-muted" />
-            </div>
-          </div>
-        ))}
-      </div>
+      <ClinicalLoadingCard
+        compact
+        title="Mencari informasi obat"
+        subtitle={statusText}
+        ariaLabel="Sedang mencari informasi obat"
+      />
+      <ClinicalCardSkeleton variant="search-grid" count={4} />
     </div>
   );
 }
@@ -1228,7 +1204,7 @@ export function DrugSearchWorkspace({
     setAccessNotice(null);
     setGenericNotFoundMessage(null);
     setLoadingStageText(
-      `Menyiapkan monografi ${item.inn_name} (${routeLabel}) dari referensi openFDA & LactMed...`,
+      `Menyiapkan monografi ${item.inn_name} (${routeLabel})...`,
     );
 
     try {
@@ -1284,7 +1260,7 @@ export function DrugSearchWorkspace({
     setErrorMessage(null);
     setAccessNotice(null);
     setGenericNotFoundMessage(null);
-    setLoadingStageText("Memeriksa referensi openFDA & LactMed...");
+    setLoadingStageText("Menyiapkan monografi klinis dari referensi...");
 
     try {
       const response = await fetch(

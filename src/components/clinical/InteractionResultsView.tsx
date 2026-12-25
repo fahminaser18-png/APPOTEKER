@@ -159,7 +159,7 @@ export function InteractionResultsView() {
         </h1>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {!isChecking && result ? (
+          {!isChecking && !isBatching && result ? (
             <Button
               type="button"
               variant="outline"
@@ -291,6 +291,12 @@ export function InteractionResultsView() {
               completed={batchProgress.completed}
               total={batchProgress.total}
               onStop={handleStopBatch}
+              hasVisibleResults={
+                result.duplications.length > 0 ||
+                notableInteractions.length > 0 ||
+                noneInteractions.length > 0
+              }
+              stageText={loadingStageText}
             />
           ) : null}
 

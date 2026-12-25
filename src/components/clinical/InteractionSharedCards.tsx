@@ -1,7 +1,19 @@
 "use client";
 
 import * as React from "react";
-import { Check, Clock, Copy, KeyRound, Loader2, Square, X } from "lucide-react";
+import {
+  Check,
+  Clock,
+  Copy,
+  KeyRound,
+  Loader2,
+  Square,
+  X,
+} from "lucide-react";
+import {
+  ClinicalCardSkeleton,
+  ClinicalLoadingCard,
+} from "@/components/clinical/ClinicalLoadingState";
 import {
   mapInteractionApiError,
   type InteractionApiErrorPayload,
@@ -22,9 +34,9 @@ import type {
 import { cn } from "@/lib/utils";
 
 export const SCREENING_LOADING_STAGES = [
-  "Memeriksa data interaksi tersimpan dan memverifikasi referensi Drugs.com...",
-  "Mengevaluasi mekanisme, dampak klinis, serta rekomendasi manajemen apoteker...",
-  "Menyelesaikan verifikasi referensi klinis pasangan obat baru...",
+  "Memindai komposisi zat aktif...",
+  "Meninjau referensi interaksi klinis...",
+  "Menyiapkan hasil skrining interaksi...",
 ] as const;
 
 export const OCR_GENERIC_ERROR_MESSAGE =
@@ -182,42 +194,70 @@ export interface ProgressiveBatchStatusCardProps {
   completed: number;
   total: number;
   onStop: () => void;
+  hasVisibleResults?: boolean;
+  stageText?: string;
 }
 
 export function ProgressiveBatchStatusCard({
   completed,
   total,
   onStop,
+  hasVisibleResults = false,
+  stageText = SCREENING_LOADING_STAGES[1],
 }: ProgressiveBatchStatusCardProps) {
   const safeTotal = Math.max(1, total);
   const clampedCompleted = Math.min(Math.max(0, completed), safeTotal);
   const ratio = clampedCompleted / safeTotal;
 
+  if (!hasVisibleResults) {
+    return (
+      <div className="flex flex-col gap-4" aria-busy="true">
+        <ClinicalLoadingCard
+          title="Memeriksa interaksi obat"
+          subtitle={stageText}
+          ariaLabel="Sedang memeriksa interaksi obat"
+          progress={{ completed: clampedCompleted, total: safeTotal }}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onStop}
+              className="min-h-11 gap-2 px-4 text-xs font-medium text-text-secondary hover:text-foreground md:min-h-9"
+            >
+              <Square className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
+              <span>Hentikan</span>
+            </Button>
+          }
+        />
+        <ClinicalCardSkeleton variant="interaction-list" count={2} />
+      </div>
+    );
+  }
+
   return (
     <section
       role="status"
       aria-live="polite"
-      aria-label="Progres verifikasi pasangan interaksi obat bertahap"
+      aria-label="Memeriksa interaksi obat"
       className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-3">
+        <div className="flex items-center gap-3">
           <Loader2
-            className="mt-0.5 size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
+            className="size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
             strokeWidth={1.5}
             aria-hidden="true"
           />
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-baseline gap-2">
             <p className="text-sm font-medium text-foreground">
-              <span className="font-mono font-medium tabular-nums text-foreground">
+              Memeriksa interaksi obat
+            </p>
+            {safeTotal > 1 ? (
+              <span className="font-mono text-xs font-medium tabular-nums text-muted-foreground">
                 {clampedCompleted}/{safeTotal}
-              </span>{" "}
-              pasangan baru diverifikasi
-            </p>
-            <p className="text-xs leading-relaxed text-text-secondary">
-              Peringatan duplikasi zat aktif dan interaksi dari cache instan
-              sudah ditampilkan di bawah sembari verifikasi berjalan
-            </p>
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -236,16 +276,20 @@ export function ProgressiveBatchStatusCard({
       {/* GPU-composited scaleX progress bar (zero layout width animation) */}
       <div
         role="progressbar"
-        aria-label="Progres verifikasi pasangan obat"
+        aria-label="Progres pemeriksaan interaksi obat"
         aria-valuemin={0}
         aria-valuemax={safeTotal}
         aria-valuenow={clampedCompleted}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+        className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted"
       >
-        <div
-          className="h-full w-full origin-left rounded-full bg-brand-primary transition-transform duration-300 ease-unslop motion-reduce:transition-none"
-          style={{ transform: `scaleX(${ratio})` }}
-        />
+        {clampedCompleted > 0 ? (
+          <div
+            className="h-full w-full origin-left rounded-full bg-brand-primary transition-transform duration-300 ease-unslop motion-reduce:transition-none"
+            style={{ transform: `scaleX(${ratio})` }}
+          />
+        ) : (
+          <div className="clinical-indeterminate-bar h-full w-[38%] rounded-full bg-brand-primary" />
+        )}
       </div>
     </section>
   );
@@ -566,62 +610,19 @@ export function ScreeningLoadingSkeleton({
   stageText: string;
   drugCount: number;
 }) {
+  void drugCount;
   return (
     <div
       className="flex flex-col gap-4"
       aria-busy="true"
       aria-label="Sedang memeriksa interaksi obat"
     >
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex items-start gap-3 rounded-xl border border-border bg-card p-5"
-      >
-        <Loader2
-          className="mt-0.5 size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
-          strokeWidth={1.5}
-          aria-hidden="true"
-        />
-        <div className="flex flex-col gap-1">
-          <p className="text-sm font-medium text-foreground">{stageText}</p>
-          <p className="max-w-[68ch] text-xs leading-relaxed text-text-secondary">
-            Memeriksa{" "}
-            <span className="font-mono font-medium tabular-nums text-foreground">
-              {drugCount}
-            </span>{" "}
-            obat terpilih. Pasangan yang sudah tersimpan muncul instan,
-            sedangkan verifikasi pasangan baru dari Drugs.com memerlukan
-            beberapa detik.
-          </p>
-        </div>
-      </div>
-
-      <div
-        aria-hidden="true"
-        className="grid grid-cols-2 divide-x divide-border rounded-xl border border-border bg-card sm:grid-cols-5"
-      >
-        {[0, 1, 2, 3, 4].map((slot) => (
-          <div key={slot} className="flex flex-col gap-2 p-5">
-            <div className="h-3 w-14 rounded bg-muted" />
-            <div className="h-7 w-10 rounded bg-muted" />
-          </div>
-        ))}
-      </div>
-
-      {[0, 1].map((cardSlot) => (
-        <div
-          key={cardSlot}
-          aria-hidden="true"
-          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5"
-        >
-          <div className="flex items-center gap-2">
-            <div className="h-5 w-20 rounded bg-muted" />
-            <div className="h-5 w-24 rounded bg-muted" />
-          </div>
-          <div className="h-5 w-64 max-w-full rounded bg-muted" />
-          <div className="h-4 w-full max-w-[52ch] rounded bg-muted" />
-        </div>
-      ))}
+      <ClinicalLoadingCard
+        title="Memeriksa interaksi obat"
+        subtitle={stageText}
+        ariaLabel="Sedang memeriksa interaksi obat"
+      />
+      <ClinicalCardSkeleton variant="interaction-list" count={2} />
     </div>
   );
 }

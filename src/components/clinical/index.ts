@@ -92,6 +92,13 @@ export {
   type IngredientMonographViewProps,
 } from "@/components/clinical/IngredientMonographView";
 export {
+  ClinicalCardSkeleton,
+  ClinicalInlineProgressBar,
+  ClinicalLoadingCard,
+  type ClinicalCardSkeletonVariant,
+  type ClinicalLoadingCardProps,
+} from "@/components/clinical/ClinicalLoadingState";
+export {
   ClinicalNumericText,
   type ClinicalNumericTextProps,
 } from "@/components/clinical/ClinicalNumericText";

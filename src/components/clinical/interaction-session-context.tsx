@@ -200,7 +200,7 @@ export function InteractionSessionProvider({
   }, []);
 
   React.useEffect(() => {
-    if (!isChecking) {
+    if (!isChecking && !isBatching) {
       return;
     }
 
@@ -208,10 +208,10 @@ export function InteractionSessionProvider({
       setLoadingStageIndex(
         (prev) => (prev + 1) % SCREENING_LOADING_STAGES.length,
       );
-    }, 3200);
+    }, 2600);
 
     return () => clearInterval(interval);
-  }, [isChecking]);
+  }, [isChecking, isBatching]);
 
   const existingKeys = React.useMemo(
     () => new Set(items.map((item) => item.key)),

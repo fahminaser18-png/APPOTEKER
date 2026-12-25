@@ -13,6 +13,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import {
+  ClinicalCardSkeleton,
+  ClinicalLoadingCard,
   ClinicalNumericText,
   ClinicalSafetyStrip,
   FDA_UNAVAILABLE_LABEL,
@@ -65,9 +67,9 @@ import type {
 import { cn } from "@/lib/utils";
 
 const LAZY_CACHE_STAGES = [
-  "Memverifikasi identitas zat aktif pada referensi klinis...",
-  "Memeriksa referensi openFDA & LactMed...",
-  "Menyusun ringkasan dosis dan keamanan klinis...",
+  "Memverifikasi identitas zat aktif...",
+  "Meninjau referensi klinis & dosis...",
+  "Menyusun ringkasan monografi klinis...",
 ] as const;
 
 const ALL_MONOGRAPH_CARD_KEYS = [
@@ -369,46 +371,13 @@ function MonographLoadingSkeleton({
       aria-busy="true"
       aria-label={`Memuat profil klinis ${drugName}`}
     >
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-5 py-4 text-sm text-foreground"
-      >
-        <div className="flex items-center gap-3">
-          <Loader2
-            className="size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <span className="font-medium text-foreground">{statusText}</span>
-        </div>
-        <span className="font-mono text-xs tabular-nums text-muted-foreground">
-          Tahap {safeIndex + 1}/{LAZY_CACHE_STAGES.length}
-        </span>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-hidden="true">
-        {[
-          "Indikasi klinis",
-          "Dosis dewasa",
-          "Dosis anak (pediatrik)",
-          "Penyesuaian ginjal & hati",
-        ].map((title) => (
-          <div
-            key={title}
-            className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 md:p-6"
-          >
-            <span className="text-sm font-medium text-muted-foreground">
-              {title}
-            </span>
-            <div className="flex flex-col gap-2">
-              <div className="h-4 w-11/12 rounded bg-muted" />
-              <div className="h-4 w-4/5 rounded bg-muted" />
-              <div className="h-4 w-2/3 rounded bg-muted" />
-            </div>
-          </div>
-        ))}
-      </div>
+      <ClinicalLoadingCard
+        compact
+        title={`Menyiapkan monografi ${drugName}`}
+        subtitle={statusText}
+        ariaLabel={`Memuat profil klinis ${drugName}`}
+      />
+      <ClinicalCardSkeleton variant="monograph-grid" />
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { AlertCircle, ImageUp, Loader2 } from "lucide-react";
+import { ClinicalInlineProgressBar } from "@/components/clinical/ClinicalLoadingState";
 import { Button } from "@/components/ui/button";
 import {
   extractImageFileFromDataTransfer,
@@ -123,67 +124,75 @@ export function PrescriptionDropzone({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={cn(
-          "flex flex-col gap-3 rounded-lg border border-dashed px-4 py-3 transition-colors duration-150 ease-unslop sm:flex-row sm:items-center sm:justify-between",
-          isDragActive
-            ? "border-brand-primary bg-brand-primary/5"
-            : "border-border-strong bg-muted/40 dark:border-border",
-          isBusy && "opacity-75",
+          "flex flex-col gap-3 rounded-lg border border-dashed px-4 py-3 transition-colors duration-150 ease-unslop",
+          isExtracting
+            ? "border-brand-primary/40 bg-card"
+            : isDragActive
+              ? "border-brand-primary bg-brand-primary/5"
+              : "border-border-strong bg-muted/40 dark:border-border",
+          disabled && !isExtracting && "opacity-75",
         )}
       >
-        <div className="flex items-start gap-3">
-          <span className="mt-0.5 text-muted-foreground">
-            {isExtracting ? (
-              <Loader2
-                className="size-4 animate-spin text-brand-primary motion-reduce:animate-none"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-            ) : (
-              <ImageUp className="size-4" strokeWidth={1.5} aria-hidden="true" />
-            )}
-          </span>
-          <div className="flex flex-col gap-1">
-            <p className="text-sm font-medium text-foreground">
-              {isExtracting
-                ? "Membaca daftar obat dari screenshot resep..."
-                : "Impor dari screenshot resep elektronik"}
-            </p>
-            <p className="text-xs leading-relaxed text-text-secondary">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 text-muted-foreground">
               {isExtracting ? (
-                "Daftar hasil bacaan akan ditampilkan untuk Anda konfirmasi terlebih dahulu"
+                <Loader2
+                  className="size-4 animate-spin text-brand-primary motion-reduce:animate-none"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
               ) : (
-                <>
-                  Tekan{" "}
-                  <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
-                    Ctrl+V
-                  </kbd>{" "}
-                  di halaman ini, seret gambar ke sini, atau pilih file
-                </>
+                <ImageUp className="size-4" strokeWidth={1.5} aria-hidden="true" />
               )}
-            </p>
+            </span>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-foreground">
+                {isExtracting
+                  ? "Membaca daftar obat dari screenshot resep..."
+                  : "Impor dari screenshot resep elektronik"}
+              </p>
+              <p className="text-xs leading-relaxed text-text-secondary">
+                {isExtracting ? (
+                  "Daftar hasil bacaan akan ditampilkan untuk Anda konfirmasi terlebih dahulu"
+                ) : (
+                  <>
+                    Tekan{" "}
+                    <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
+                      Ctrl+V
+                    </kbd>{" "}
+                    di halaman ini, seret gambar ke sini, atau pilih file
+                  </>
+                )}
+              </p>
+            </div>
           </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={handleInputChange}
+            disabled={isBusy}
+            className="sr-only"
+            aria-label="Pilih gambar screenshot resep"
+          />
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isBusy}
+            onClick={() => fileInputRef.current?.click()}
+            className="min-h-11 shrink-0 px-3 text-xs font-medium md:min-h-9"
+          >
+            Pilih Gambar
+          </Button>
         </div>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          onChange={handleInputChange}
-          disabled={isBusy}
-          className="sr-only"
-          aria-label="Pilih gambar screenshot resep"
-        />
-
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={isBusy}
-          onClick={() => fileInputRef.current?.click()}
-          className="min-h-11 shrink-0 px-3 text-xs font-medium md:min-h-9"
-        >
-          Pilih Gambar
-        </Button>
+        {isExtracting ? (
+          <ClinicalInlineProgressBar label="Membaca screenshot resep" />
+        ) : null}
       </div>
 
       {displayedError ? (

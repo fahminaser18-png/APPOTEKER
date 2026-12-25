@@ -22,6 +22,7 @@ import {
   formatModerationTimestamp,
   parseOptionalStrengthValue,
 } from "@/components/admin/moderation-helpers";
+import { ClinicalLoadingCard } from "@/components/clinical/ClinicalLoadingState";
 import { extractPregnancyCategory } from "@/components/clinical/clinical-helpers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -761,26 +762,20 @@ export function AdminDrugModerationWorkspace({
 
           {isLoadingQueue ? (
             <div className="flex flex-col gap-3" aria-busy="true">
-              <div
-                role="status"
-                className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-xs text-text-secondary"
-              >
-                <Loader2
-                  className="size-4 animate-spin text-brand-primary motion-reduce:animate-none"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-                <span>Memuat antrean usulan merek...</span>
-              </div>
+              <ClinicalLoadingCard
+                compact
+                title="Memuat antrean moderasi"
+                subtitle="Menyiapkan daftar usulan merek obat..."
+              />
               {[0, 1, 2].map((slot) => (
                 <div
                   key={slot}
                   aria-hidden="true"
                   className="flex flex-col gap-2 rounded-xl border border-border bg-card p-4"
                 >
-                  <div className="h-4 w-40 rounded bg-muted" />
-                  <div className="h-3.5 w-56 rounded bg-muted" />
-                  <div className="h-3 w-28 rounded bg-muted" />
+                  <div className="clinical-shimmer-track h-4 w-40 rounded bg-muted" />
+                  <div className="clinical-shimmer-track h-3.5 w-56 rounded bg-muted/80" />
+                  <div className="clinical-shimmer-track h-3 w-28 rounded bg-muted/70" />
                 </div>
               ))}
             </div>

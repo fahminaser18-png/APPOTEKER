@@ -250,6 +250,55 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Smooth GPU-composited indeterminate progress & calm skeleton shimmer */
+@keyframes clinical-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+@keyframes clinical-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.clinical-indeterminate-bar {
+  animation: clinical-indeterminate 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.clinical-shimmer-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.clinical-shimmer-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(128, 128, 128, 0.14) 50%,
+    transparent 100%
+  );
+  animation: clinical-shimmer 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clinical-indeterminate-bar,
+  .clinical-shimmer-track::after {
+    animation: none;
+  }
+}
+
 @utility ease-unslop {
   transition-timing-function: var(--ease-unslop);
 }
