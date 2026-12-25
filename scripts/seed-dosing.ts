@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   buildRouteSeparatedSlug,
   getRouteLabelId,
+  normalizeBaseIngredientName,
   normalizeRouteGroup,
 } from "@/lib/clinical/route-taxonomy";
 import {
@@ -20,7 +21,7 @@ import {
 interface ExistingIngredientRow {
   id: string;
   slug: string;
-  base_name_norm: string;
+  base_name_norm: string | null;
   route_group: string;
   inn_name: string;
   usan_name: string | null;
@@ -78,7 +79,11 @@ async function ensureIngredientsForDosingRows(
 
   for (const row of existingRows) {
     const routeGroup = normalizeRouteGroup(row.route_group);
-    const baseNorm = row.base_name_norm.trim().toLowerCase();
+    const baseNorm = (
+      row.base_name_norm?.trim() || normalizeBaseIngredientName(row.inn_name)
+    )
+      .trim()
+      .toLowerCase();
     byRouteKey.set(buildRouteKey(baseNorm, routeGroup), row);
     bySlug.set(row.slug, row);
 
@@ -165,7 +170,7 @@ async function ensureIngredientsForDosingRows(
       const { data, error } = await supabase
         .from("active_ingredients")
         .upsert(dbBatch, { onConflict: "base_name_norm,route_group" })
-        .select("id, base_name_norm, route_group");
+        .select("id, base_name_norm, route_group, inn_name");
 
       if (error) {
         throw new Error(
@@ -175,10 +180,14 @@ async function ensureIngredientsForDosingRows(
 
       const returnedByKey = new Map<string, string>();
       for (const row of data ?? []) {
-        const k = buildRouteKey(
-          String(row.base_name_norm),
-          String(row.route_group),
-        );
+        const resolvedBase = (
+          (typeof row.base_name_norm === "string"
+            ? row.base_name_norm.trim()
+            : "") || normalizeBaseIngredientName(String(row.inn_name ?? ""))
+        )
+          .trim()
+          .toLowerCase();
+        const k = buildRouteKey(resolvedBase, String(row.route_group ?? ""));
         returnedByKey.set(k, String(row.id));
       }
 
