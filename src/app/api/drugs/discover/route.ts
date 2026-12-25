@@ -130,8 +130,10 @@ async function handleDiscover(
   let deps: DrugLazyCacheDeps | null = null;
   const upgradeState: {
     matchedCachedIngredient: ActiveIngredientRecord | null;
+    latestQuota: DailyFeatureQuotaSnapshot | null;
   } = {
     matchedCachedIngredient: null,
+    latestQuota: null,
   };
 
   try {
@@ -141,7 +143,6 @@ async function handleDiscover(
     // apabila obat BELUM ada di cache Supabase dan benar-benar membutuhkan ringkasan Gemini.
     let cachedAiPromise: Promise<string> | null = null;
     let cachedPreflightPromise: Promise<void> | null = null;
-    let latestQuota: DailyFeatureQuotaSnapshot | null = null;
 
     // Read-only preflight sebelum v1->v2 upgrade mengambil lock atau memanggil API eksternal/Tavily:
     // memeriksa BYOK & sisa kuota harian tanpa memotong kuota.
@@ -195,7 +196,7 @@ async function handleDiscover(
           if (!access.ok) {
             throw new AiAccessDeniedError(access);
           }
-          latestQuota = access.quota;
+          upgradeState.latestQuota = access.quota;
           return access.apiKey;
         })();
       }
@@ -218,7 +219,9 @@ async function handleDiscover(
         scheduleBackground,
       });
       return NextResponse.json(
-        latestQuota ? { ...result, quota: latestQuota } : result,
+        upgradeState.latestQuota
+          ? { ...result, quota: upgradeState.latestQuota }
+          : result,
         { status: 200, headers: rateHeaders },
       );
     }
@@ -246,7 +249,9 @@ async function handleDiscover(
     }
 
     return NextResponse.json(
-      latestQuota ? { ...result, quota: latestQuota } : result,
+      upgradeState.latestQuota
+        ? { ...result, quota: upgradeState.latestQuota }
+        : result,
       { status: 200, headers: rateHeaders },
     );
   } catch (error: unknown) {
@@ -307,6 +312,9 @@ async function handleDiscover(
               refreshTriggered: false,
               ingredient: cachedFallback,
               upgradeSkippedReason,
+              ...(upgradeState.latestQuota
+                ? { quota: upgradeState.latestQuota }
+                : {}),
             },
             { status: 200, headers: rateHeaders },
           );
@@ -353,6 +361,9 @@ async function handleDiscover(
           source: "cache",
           refreshTriggered: false,
           ingredient: transientCachedFallback,
+          ...(upgradeState.latestQuota
+            ? { quota: upgradeState.latestQuota }
+            : {}),
         },
         { status: 200, headers: rateHeaders },
       );

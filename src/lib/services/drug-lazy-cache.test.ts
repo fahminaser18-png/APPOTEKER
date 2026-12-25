@@ -2744,4 +2744,243 @@ describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 La
       tier: "openfda_dailymed",
     });
   });
+
+  it("preserves existing clinical safety fields and schema v1 without upserting when an already-synced Pass-0 curated drug hits openFDA + LactMed outage", async () => {
+    const v1CuratedCached = makeIngredient({
+      id: "ing-pct-v1-outage",
+      slug: "paracetamol-oral",
+      inn_name: "Paracetamol",
+      usan_name: "Acetaminophen",
+      rxcui: "161",
+      adverse_effects: {
+        common: ["Mual ringan"],
+        serious: ["Hepatotoksisitas pada dosis berlebih"],
+        summary: "Umumnya ditoleransi baik pada dosis terapi.",
+      },
+      pregnancy_profile: {
+        source: "TGA Australia",
+        category: "A",
+        safety_statement: "Digunakan luas pada kehamilan.",
+        openfda_summary: "Studi epidemiologi tidak menemukan risiko pasti.",
+        fda: {
+          format: "pllr",
+          category: null,
+          risk_summary_id: "Studi epidemiologi tidak menemukan risiko pasti.",
+          raw_text: "8.1 Pregnancy Risk Summary...",
+          source_url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=apap-1",
+        },
+      },
+      lactation_profile: {
+        source: "lactmed",
+        status: "safe",
+        safety_level: "Aman",
+        summary: "Kadar pada ASI sangat rendah dan kompatibel untuk menyusui.",
+        infant_monitoring: null,
+        openfda_field: null,
+        raw_text: null,
+        openfda_url: null,
+        accession_id: "NBK501194",
+        lactmed_url: "https://www.ncbi.nlm.nih.gov/books/NBK501194/",
+        url: "https://www.ncbi.nlm.nih.gov/books/NBK501194/",
+      },
+      source_citations: [
+        { source: "openFDA", url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=apap-1" },
+        { source: "NCBI LactMed", url: "https://www.ncbi.nlm.nih.gov/books/NBK501194/" },
+      ],
+      clinical_synced_at: "2026-11-20T00:00:00.000Z",
+      monograph_schema_version: 1,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(v1CuratedCached),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(null),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "curated_local",
+        completeness: "complete",
+        rejectedOpenFdaCombo: false,
+        rejectedOpenFdaReason: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: null,
+        supplementaryDosingEvidence: null,
+        curatedDosing: {
+          profile: {
+            sourceTier: "curated_local",
+            completeness: "complete",
+            adultRegimens: [
+              {
+                indication: "Nyeri & Demam",
+                route: "Oral",
+                dose: "500–1000 mg",
+                interval: "tiap 4–6 jam",
+                maxDose: "4000 mg/hari",
+                notes: null,
+              },
+            ],
+            pediatricRegimens: [],
+            renalHepaticSummary: "Batasi 2000 mg/hari pada gangguan hati kronik.",
+            isCuratedVerified: true,
+            verifiedBy: "apt. Nabila",
+            verifiedAt: "2026-12-20T00:00:00.000Z",
+            rejectedOpenFdaCombo: false,
+          },
+          adultDosingText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+          pediatricDosingText: "10–15 mg/kg tiap 4–6 jam.",
+          renalHepaticText: "Batasi 2000 mg/hari pada gangguan hati kronik.",
+          citations: [
+            {
+              source: "Fornas Kemenkes RI",
+              sectionLabel: "Dosis Terverifikasi Apoteker",
+              url: "https://e-fornas.kemkes.go.id/paracetamol",
+              tier: "curated_local",
+            },
+          ],
+          evidenceSources: [
+            {
+              id: "E0",
+              source: "Fornas Kemenkes RI",
+              sectionLabel: "Dosis Terverifikasi Apoteker",
+              url: "https://e-fornas.kemkes.go.id/paracetamol",
+              tier: "curated_local",
+            },
+          ],
+          sourceText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+        },
+        dosingSourceText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+        evidenceSources: [
+          {
+            id: "E0",
+            source: "Fornas Kemenkes RI",
+            sectionLabel: "Dosis Terverifikasi Apoteker",
+            url: "https://e-fornas.kemkes.go.id/paracetamol",
+            tier: "curated_local",
+          },
+        ],
+      }),
+    });
+
+    const result = await discoverGenericDrug("Paracetamol", deps, {
+      upgradeIfOutdated: true,
+    });
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.source).toBe("cache");
+    expect(result.ingredient.monograph_schema_version).toBe(1);
+    expect(result.ingredient.adverse_effects).toEqual(v1CuratedCached.adverse_effects);
+    expect(result.ingredient.lactation_profile).toEqual(v1CuratedCached.lactation_profile);
+    expect(result.ingredient.pregnancy_profile).toEqual(v1CuratedCached.pregnancy_profile);
+    expect(deps.upsertIngredient).not.toHaveBeenCalled();
+    expect(deps.summarizeWithGemini).not.toHaveBeenCalled();
+    expect(deps.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves existing TGA pregnancy_profile on curated-only discovery without upstream openFDA/LactMed data", async () => {
+    const unsyncedTgaRow = makeIngredient({
+      id: "ing-tga-curated-only",
+      slug: "paracetamol-oral",
+      inn_name: "Paracetamol",
+      usan_name: "Acetaminophen",
+      rxcui: "161",
+      adverse_effects: null,
+      lactation_profile: null,
+      pregnancy_profile: {
+        source: "TGA Australia",
+        category: "A",
+        safety_statement: "Digunakan luas pada kehamilan.",
+      },
+      source_citations: [
+        {
+          source: "TGA Australia",
+          url: "https://www.tga.gov.au/products/medicines/find-information-about-medicine/prescribing-medicines-pregnancy-database",
+        },
+      ],
+      clinical_synced_at: null,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(unsyncedTgaRow),
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "161",
+        canonicalName: "Acetaminophen",
+        synonyms: ["Paracetamol"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(null),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "curated_local",
+        completeness: "complete",
+        rejectedOpenFdaCombo: false,
+        rejectedOpenFdaReason: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: null,
+        supplementaryDosingEvidence: null,
+        curatedDosing: {
+          profile: {
+            sourceTier: "curated_local",
+            completeness: "complete",
+            adultRegimens: [
+              {
+                indication: "Nyeri & Demam",
+                route: "Oral",
+                dose: "500–1000 mg",
+                interval: "tiap 4–6 jam",
+                maxDose: "4000 mg/hari",
+                notes: null,
+              },
+            ],
+            pediatricRegimens: [],
+            renalHepaticSummary: null,
+            isCuratedVerified: true,
+            verifiedBy: "apt. Nabila",
+            verifiedAt: "2026-12-20T00:00:00.000Z",
+            rejectedOpenFdaCombo: false,
+          },
+          adultDosingText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+          pediatricDosingText: null,
+          renalHepaticText: null,
+          citations: [
+            {
+              source: "Fornas Kemenkes RI",
+              sectionLabel: "Dosis Terverifikasi Apoteker",
+              url: "https://e-fornas.kemkes.go.id/paracetamol",
+              tier: "curated_local",
+            },
+          ],
+          evidenceSources: [
+            {
+              id: "E0",
+              source: "Fornas Kemenkes RI",
+              sectionLabel: "Dosis Terverifikasi Apoteker",
+              url: "https://e-fornas.kemkes.go.id/paracetamol",
+              tier: "curated_local",
+            },
+          ],
+          sourceText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+        },
+        dosingSourceText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+        evidenceSources: [
+          {
+            id: "E0",
+            source: "Fornas Kemenkes RI",
+            sectionLabel: "Dosis Terverifikasi Apoteker",
+            url: "https://e-fornas.kemkes.go.id/paracetamol",
+            tier: "curated_local",
+          },
+        ],
+      }),
+    });
+
+    const result = await discoverGenericDrug("Paracetamol", deps);
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.source).toBe("discovered");
+    expect(result.ingredient.dosing_profile?.sourceTier).toBe("curated_local");
+    expect(result.ingredient.pregnancy_profile).toEqual(unsyncedTgaRow.pregnancy_profile);
+    expect(result.ingredient.section_citations?.adult_dosing?.[0]?.tier).toBe("curated_local");
+    expect(result.ingredient.section_citations?.pregnancy_tga?.[0]?.tier).toBe("tga");
+    expect(deps.summarizeWithGemini).not.toHaveBeenCalled();
+  });
 });

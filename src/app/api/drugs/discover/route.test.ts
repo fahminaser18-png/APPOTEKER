@@ -488,4 +488,70 @@ describe("/api/drugs/discover schema v2 auto-upgrade & safe BYOK/quota degradati
     );
     expect(forceRes.status).toBe(500);
   });
+
+  it("includes latestQuota on the degraded HTTP 200 fallback response if a quota credit was consumed before a transient Gemini error", async () => {
+    const cachedV1 = makeCachedV1Ingredient({ id: "ing-quota-before-transient" });
+    const quotaSnapshot = {
+      featureKey: "drug_info" as const,
+      used: 1,
+      remaining: 2,
+      limit: 3,
+      resetAt: "00:00 WIB",
+      resetDate: "2026-12-25",
+    };
+
+    mockResolveAiAccess.mockResolvedValueOnce({
+      ok: true,
+      source: "byok",
+      apiKey: "AIzaSy-test-user-byok-key-12345",
+      userId: "user-free-1",
+      role: "user",
+      tier: "free",
+      featureKey: "drug_info",
+      quota: quotaSnapshot,
+    });
+
+    mockCreateDefaultDrugLazyCacheDeps.mockImplementation(
+      (
+        _admin: unknown,
+        opts?: {
+          resolveAiApiKey?: () => Promise<string>;
+          preflightAiAccess?: () => Promise<void>;
+        },
+      ) => ({
+        findLocalIngredient: vi.fn().mockResolvedValue(cachedV1),
+        resolveAiApiKey: opts?.resolveAiApiKey,
+        preflightAiAccess: opts?.preflightAiAccess,
+      }),
+    );
+
+    mockDiscoverGenericDrug.mockImplementation(
+      async (
+        _q: string,
+        deps: { resolveAiApiKey?: () => Promise<string> },
+        options?: { onCachedRowMatched?: (row: ActiveIngredientRecord) => void },
+      ) => {
+        options?.onCachedRowMatched?.(cachedV1);
+        await deps.resolveAiApiKey?.();
+        throw new Error("Gemini 503 transient outage");
+      },
+    );
+
+    const res = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.found).toBe(true);
+    expect(body.mode).toBe("generic");
+    expect(body.source).toBe("cache");
+    expect(body.refreshTriggered).toBe(false);
+    expect(body.ingredient).toMatchObject({ id: "ing-quota-before-transient" });
+    expect(body.quota).toEqual(quotaSnapshot);
+  });
 });

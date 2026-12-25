@@ -846,6 +846,82 @@ function isPopulatedClinicalText(text: string | null | undefined): boolean {
   return cleaned.toLowerCase() !== MISSING_REFERENCE_FALLBACK.toLowerCase();
 }
 
+function hasUpstreamClinicalSafetyData(
+  ingredient: ActiveIngredientRecord,
+): boolean {
+  if (ingredient.adverse_effects && typeof ingredient.adverse_effects === "object") {
+    const ae = ingredient.adverse_effects;
+    const summaryText = typeof ae.summary === "string" ? ae.summary : null;
+    const hasCommon = Array.isArray(ae.common) && ae.common.length > 0;
+    const hasSerious = Array.isArray(ae.serious) && ae.serious.length > 0;
+    if (isPopulatedClinicalText(summaryText) || hasCommon || hasSerious) {
+      return true;
+    }
+  }
+
+  if (
+    ingredient.lactation_profile &&
+    typeof ingredient.lactation_profile === "object"
+  ) {
+    const lact = ingredient.lactation_profile;
+    const src = typeof lact.source === "string" ? lact.source.toLowerCase() : "";
+    const status =
+      typeof lact.status === "string" ? lact.status.toLowerCase() : "";
+    const summaryText = typeof lact.summary === "string" ? lact.summary : null;
+    if (
+      src === "lactmed" ||
+      src === "openfda" ||
+      status === "safe" ||
+      status === "caution" ||
+      status === "avoid" ||
+      status === "info" ||
+      (src !== "unavailable" && isPopulatedClinicalText(summaryText))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    ingredient.pregnancy_profile &&
+    typeof ingredient.pregnancy_profile === "object"
+  ) {
+    const preg = ingredient.pregnancy_profile;
+    const src = typeof preg.source === "string" ? preg.source.toLowerCase() : "";
+    const openFdaSummary =
+      typeof preg.openfda_summary === "string" ? preg.openfda_summary : null;
+    const fdaObj =
+      preg.fda && typeof preg.fda === "object"
+        ? (preg.fda as Record<string, unknown>)
+        : null;
+    const fdaFormat =
+      typeof fdaObj?.format === "string" ? fdaObj.format.toLowerCase() : null;
+    if (
+      src.includes("openfda") ||
+      isPopulatedClinicalText(openFdaSummary) ||
+      (fdaFormat !== null && fdaFormat !== "unavailable")
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    Array.isArray(ingredient.source_citations) &&
+    ingredient.source_citations.some((item) => {
+      const src =
+        typeof item?.source === "string" ? item.source.toLowerCase() : "";
+      return (
+        src.includes("openfda") ||
+        src.includes("dailymed") ||
+        src.includes("lactmed")
+      );
+    })
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function registeredToSectionCitation(
   entry: RegisteredEvidenceSource | undefined,
 ): SectionCitation | null {
@@ -1644,11 +1720,12 @@ async function fetchAndPersistClinicalProfile(params: {
   );
 
   // Total upstream outage guard: never wipe an already-synced cached row or bump
-  // monograph_schema_version when every clinical/dosing upstream returned empty.
+  // monograph_schema_version when every external clinical upstream returned empty
+  // (including Pass-0 curated rows that already carry upstream-derived safety data).
   if (
     existing?.clinical_synced_at &&
     !shouldCallGemini &&
-    !dosingResolution.curatedDosing
+    (!dosingResolution.curatedDosing || hasUpstreamClinicalSafetyData(existing))
   ) {
     return existing;
   }
@@ -1853,6 +1930,28 @@ async function fetchAndPersistClinicalProfile(params: {
     geminiLactation: summary.lactation_profile,
   });
 
+  // In the curated-only persistence path (no external openFDA/LactMed/Tavily upstream),
+  // preserve any pre-existing safety fields instead of resetting them to empty/unavailable.
+  const isCuratedOnlyNoUpstream =
+    !shouldCallGemini && Boolean(dosingResolution.curatedDosing);
+  const finalAdverseEffects: Record<string, unknown> =
+    isCuratedOnlyNoUpstream && existing?.adverse_effects
+      ? existing.adverse_effects
+      : summary.adverse_effects;
+  const finalLactationProfile: StoredLactationProfile | Record<string, unknown> =
+    isCuratedOnlyNoUpstream && existing?.lactation_profile
+      ? existing.lactation_profile
+      : resolvedLactationProfile;
+  const finalPregnancyProfile: Record<string, unknown> | null =
+    isCuratedOnlyNoUpstream
+      ? basePregnancyProfile
+      : mergePregnancyProfile(
+          basePregnancyProfile,
+          summary.pregnancy_summary_openfda,
+          extractedFdaPregnancy,
+          openFda?.citationUrl ?? null,
+        );
+
   const sectionCitations = buildFinalSectionCitations({
     rawEvidenceIds: summary.section_evidence_ids,
     evidenceRegistry,
@@ -1887,14 +1986,9 @@ async function fetchAndPersistClinicalProfile(params: {
     adult_dosing: finalAdultDosing,
     pediatric_dosing: finalPediatricDosing,
     renal_hepatic_adjustment: finalRenalHepatic,
-    adverse_effects: summary.adverse_effects,
-    pregnancy_profile: mergePregnancyProfile(
-      basePregnancyProfile,
-      summary.pregnancy_summary_openfda,
-      extractedFdaPregnancy,
-      openFda?.citationUrl ?? null,
-    ),
-    lactation_profile: resolvedLactationProfile,
+    adverse_effects: finalAdverseEffects,
+    pregnancy_profile: finalPregnancyProfile,
+    lactation_profile: finalLactationProfile,
     raw_openfda_interactions: openFda?.drugInteractions || existing?.raw_openfda_interactions || null,
     source_citations: mergeCitations(
       mergeCitations(existingClinicalCitations, siblingTgaCitations),
