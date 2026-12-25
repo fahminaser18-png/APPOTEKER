@@ -69,6 +69,17 @@ describe("DrugSearchWorkspace default tab & route UI", () => {
     );
     // Input placeholder default sesuai Mode Generik
     expect(html).toContain("Ketik nama zat aktif generik");
+    // Elemen pengantar & 2 card panduan idle telah dihapus
+    expect(html).not.toContain(
+      "Cari merek lokal, cek keamanan kehamilan dan menyusui",
+    );
+    expect(html).not.toContain(
+      "Mendukung perbedaan ejaan internasional dan sinonim klinis",
+    );
+    expect(html).not.toContain("Alur penelusuran monografi");
+    expect(html).not.toContain("Skrining interaksi resep");
+    expect(html).not.toContain("Buka Cek Interaksi");
+    expect(html).not.toContain("aria-describedby=");
   });
 
   it("supports switching initialMode explicitly to brand via URL query state", () => {

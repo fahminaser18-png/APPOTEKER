@@ -1511,15 +1511,6 @@ export function DrugSearchWorkspace({
     });
   }
 
-  function focusSearchInMode(targetMode: SearchMode) {
-    setMode(targetMode);
-    setValidationMessage(null);
-    resetResults();
-    requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
-  }
-
   const isGenericEmptyPromptVisible =
     !isSearching &&
     searchResult !== null &&
@@ -1534,33 +1525,16 @@ export function DrugSearchWorkspace({
       accessNotice?.type === "byok_required") &&
     query.trim().toLowerCase() === lastSearchedQuery.trim().toLowerCase();
 
-  const isIdleState =
-    !isSearching &&
-    !searchResult &&
-    !discoveredGeneric &&
-    !discoveredBrand &&
-    !showSuggestBrand &&
-    !brandFallbackNotice &&
-    !genericNotFoundMessage &&
-    !accessNotice &&
-    !errorMessage;
-
   return (
     <div className="flex w-full flex-1 flex-col gap-6">
       {/* Header & Search Panel */}
       <section aria-labelledby="pusat-obat-heading" className="flex flex-col gap-5">
-        <div className="flex flex-col gap-2">
-          <h1
-            id="pusat-obat-heading"
-            className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]"
-          >
-            Pusat informasi obat
-          </h1>
-          <p className="max-w-[64ch] text-pretty text-sm leading-relaxed text-text-secondary">
-            Cari merek lokal, cek keamanan kehamilan dan menyusui, serta tinjau
-            monografi dosis klinis dalam satu ruang kerja
-          </p>
-        </div>
+        <h1
+          id="pusat-obat-heading"
+          className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]"
+        >
+          Pusat informasi obat
+        </h1>
 
         {/* Search Surface */}
         <div className="w-full overflow-hidden rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] md:p-6 dark:shadow-none">
@@ -1626,7 +1600,11 @@ export function DrugSearchWorkspace({
                   }
                   aria-invalid={Boolean(validationMessage)}
                   aria-describedby={
-                    validationMessage ? `${inputId}-error` : `${inputId}-hint`
+                    validationMessage
+                      ? `${inputId}-error`
+                      : mode === "brand"
+                        ? `${inputId}-hint`
+                        : undefined
                   }
                   className="h-11 pr-10 pl-10"
                 />
@@ -1676,13 +1654,12 @@ export function DrugSearchWorkspace({
               >
                 {validationMessage}
               </p>
-            ) : (
+            ) : mode === "brand" ? (
               <p id={`${inputId}-hint`} className="text-xs text-muted-foreground">
-                {mode === "brand"
-                  ? "Menampilkan komposisi zat aktif, kekuatan sediaan, industri farmasi, dan pemisahan tab otomatis untuk kombinasi"
-                  : "Mendukung perbedaan ejaan internasional dan sinonim klinis seperti Parasetamol, Acetaminophen, atau PCT"}
+                Menampilkan komposisi zat aktif, kekuatan sediaan, industri
+                farmasi, dan pemisahan tab otomatis untuk kombinasi
               </p>
-            )}
+            ) : null}
           </div>
         </div>
       </section>
@@ -1976,94 +1953,6 @@ export function DrugSearchWorkspace({
             {genericNotFoundMessage}
           </p>
         </div>
-      ) : null}
-
-      {/* Idle State — Asymmetric 2-Column Clinical Index (no 01/02/03 template grid) */}
-      {isIdleState ? (
-        <section
-          aria-label="Panduan cepat ruang kerja klinis"
-          className="grid grid-cols-1 gap-4 lg:grid-cols-12"
-        >
-          {/* Left 7 cols: Hairline Reference Ledger */}
-          <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] lg:col-span-7 dark:shadow-none">
-            <div className="border-b border-border px-5 py-4">
-              <h2 className="text-sm font-medium text-foreground">
-                Alur penelusuran monografi
-              </h2>
-            </div>
-
-            <div className="divide-y divide-border">
-              <button
-                type="button"
-                onClick={() => focusSearchInMode("generic")}
-                className="group flex w-full items-start justify-between gap-4 px-5 py-4 text-left transition-colors duration-150 ease-unslop hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-              >
-                <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium text-foreground transition-colors duration-150 ease-unslop group-hover:text-brand-primary">
-                    Monografi generik per rute sediaan
-                  </span>
-                  <span className="max-w-[54ch] text-xs leading-relaxed text-text-secondary">
-                    Bandingkan dosis, kategori kehamilan TGA/FDA, keamanan
-                    laktasi, dan penyesuaian ginjal atau hati secara terpisah
-                    untuk oral, topikal, injeksi, maupun oftalmik
-                  </span>
-                </div>
-                <ArrowRight
-                  className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-unslop group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transform-none"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => focusSearchInMode("brand")}
-                className="group flex w-full items-start justify-between gap-4 px-5 py-4 text-left transition-colors duration-150 ease-unslop hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-              >
-                <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium text-foreground transition-colors duration-150 ease-unslop group-hover:text-brand-primary">
-                    Katalog merek lokal &amp; kombinasi
-                  </span>
-                  <span className="max-w-[54ch] text-xs leading-relaxed text-text-secondary">
-                    Telusuri merek dagang Indonesia dan KFA Kemenkes untuk
-                    memindai zat aktif penyusun serta kekuatan sediaan
-                  </span>
-                </div>
-                <ArrowRight
-                  className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-unslop group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transform-none"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-              </button>
-            </div>
-          </div>
-
-          {/* Right 5 cols: Dedicated Prescription Screening Jump Card */}
-          <div className="flex flex-col justify-between gap-4 rounded-xl border border-border border-l-2 border-l-brand-primary bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] lg:col-span-5 dark:shadow-none">
-            <div className="flex flex-col gap-2">
-              <span className="font-mono text-xs text-muted-foreground">
-                Polifarmasi &amp; e-resep
-              </span>
-              <h2 className="text-base font-medium text-foreground">
-                Skrining interaksi resep
-              </h2>
-              <p className="text-sm leading-relaxed text-text-secondary">
-                Susun daftar obat pasien atau tempel screenshot e-resep untuk
-                mendeteksi duplikasi zat aktif serta interaksi mayor, moderat,
-                dan minor sebelum penyerahan obat.
-              </p>
-            </div>
-
-            <div className="pt-2">
-              <Button asChild variant="outline" className="h-9 gap-2 px-4">
-                <Link href="/interaksi">
-                  <span>Buka Cek Interaksi</span>
-                  <ArrowRight className="size-4" strokeWidth={1.5} aria-hidden="true" />
-                </Link>
-              </Button>
-            </div>
-          </div>
-        </section>
       ) : null}
     </div>
   );
