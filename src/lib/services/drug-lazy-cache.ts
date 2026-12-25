@@ -340,6 +340,12 @@ export interface DrugLazyCacheDeps {
    * tanpa membebani obat yang sudah ada di cache Supabase.
    */
   resolveAiApiKey?: () => Promise<string>;
+  /**
+   * Hook preflight read-only opsional sebelum upgrade v1->v2 mengambil distributed lock
+   * atau memanggil API eksternal berbayar (openFDA/LactMed/Tavily).
+   * Wajib menolak tanpa memotong kuota harian apabila BYOK tidak tersedia atau kuota sudah habis.
+   */
+  preflightAiAccess?: () => Promise<void>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   pollIntervalMs?: number;
@@ -954,7 +960,10 @@ function buildEvidenceRegistry(params: {
           sectionLabel:
             extractedFdaLactation.openfda_field === "lactation"
               ? "Section 8.2 Lactation"
-              : "Nursing Mothers",
+              : extractedFdaLactation.openfda_field ===
+                  "pregnancy_or_breast_feeding"
+                ? "Pregnancy or Breast-Feeding"
+                : "Nursing Mothers",
           url: dailyMedUrl,
           tier: "openfda_dailymed",
           quoteSnippet: buildShortEvidenceSnippet(extractedFdaLactation.raw_text),
@@ -1355,7 +1364,10 @@ function buildFinalSectionCitations(params: {
     adverseEffects.serious.length > 0;
   if (adversePopulated) {
     if (!verified.adverse_effects || verified.adverse_effects.length === 0) {
-      const fallback = registeredToSectionCitation(evidenceRegistry.E1_AE);
+      const fallback =
+        registeredToSectionCitation(evidenceRegistry.E1_AE) ??
+        registeredToSectionCitation(evidenceRegistry.E3) ??
+        registeredToSectionCitation(evidenceRegistry.E2);
       if (fallback) verified.adverse_effects = [fallback];
     }
   } else {
@@ -1566,7 +1578,7 @@ async function fetchAndPersistClinicalProfile(params: {
       : Promise.resolve(null),
   ]);
 
-  const isSingleIngredientQuery = !/\band\b|\/|\+|&/i.test(canonicalInnName);
+  const isSingleIngredientQuery = !/\band\b|\/|\+|&|,|;/i.test(canonicalInnName);
   const multiPassInput: MultiPassDosingInput = {
     ingredientId: existing?.id ?? null,
     innName: canonicalInnName,
@@ -1630,6 +1642,16 @@ async function fetchAndPersistClinicalProfile(params: {
   const shouldCallGemini = Boolean(
     openFda || lactMed || dosingResolution.dosingEvidence,
   );
+
+  // Total upstream outage guard: never wipe an already-synced cached row or bump
+  // monograph_schema_version when every clinical/dosing upstream returned empty.
+  if (
+    existing?.clinical_synced_at &&
+    !shouldCallGemini &&
+    !dosingResolution.curatedDosing
+  ) {
+    return existing;
+  }
 
   let summary: ClinicalMonographSummary;
   if (shouldCallGemini) {
@@ -1989,6 +2011,13 @@ async function upgradeExistingCachedIngredient(params: {
   deps: DrugLazyCacheDeps;
 }): Promise<GenericDiscoveryResult> {
   const { existing, query, requestedRoute, options, deps } = params;
+
+  // Check read-only AI access BEFORE acquiring distributed locks or calling paid/external APIs
+  // (RxNav, openFDA, LactMed, Tavily).
+  if (deps.preflightAiAccess) {
+    await deps.preflightAiAccess();
+  }
+
   const effectiveRouteGroup: RouteGroup =
     requestedRoute ?? normalizeRouteGroup(existing.route_group);
   const canonical = canonicalizeIngredientName(existing.inn_name);
@@ -2075,10 +2104,15 @@ async function upgradeExistingCachedIngredient(params: {
       deps,
     });
 
+    const wasUnchanged =
+      saved === existing ||
+      (saved.clinical_synced_at === existing.clinical_synced_at &&
+        needsMonographSchemaUpgrade(saved));
+
     return {
       found: true,
       mode: "generic",
-      source: "upgraded",
+      source: wasUnchanged ? "cache" : "upgraded",
       refreshTriggered: false,
       ingredient: saved,
     };
@@ -3540,6 +3574,7 @@ export function createDefaultDrugLazyCacheDeps(
   supabaseAdmin: SupabaseClient,
   options?: {
     resolveAiApiKey?: () => Promise<string>;
+    preflightAiAccess?: () => Promise<void>;
   },
 ): DrugLazyCacheDeps {
   return {
@@ -4012,6 +4047,7 @@ export function createDefaultDrugLazyCacheDeps(
       }),
     summarizeWithGemini: summarizeClinicalMonographWithGemini,
     resolveAiApiKey: options?.resolveAiApiKey,
+    preflightAiAccess: options?.preflightAiAccess,
     sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
   };

@@ -2501,4 +2501,247 @@ describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 La
     expect(prompts.systemPrompt).toContain("section_evidence_ids");
     expect(prompts.systemPrompt).toMatch(/DILARANG KERAS menulis URL/i);
   });
+
+  it("checks preflightAiAccess BEFORE acquiring lock or calling openFDA/LactMed/Tavily during v1->v2 upgrade", async () => {
+    const v1Row = makeIngredient({
+      id: "ing-v1-preflight",
+      slug: "paracetamol",
+      inn_name: "Paracetamol",
+      rxcui: null,
+      clinical_synced_at: "2026-11-20T00:00:00.000Z",
+      monograph_schema_version: 1,
+    });
+
+    const preflightError = new Error("BYOK_REQUIRED_PREFLIGHT");
+    const resolveMultiPassDosing = vi.fn();
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(v1Row),
+      preflightAiAccess: vi.fn().mockRejectedValue(preflightError),
+      resolveMultiPassDosing,
+    });
+
+    await expect(
+      discoverGenericDrug("Paracetamol", deps, { upgradeIfOutdated: true }),
+    ).rejects.toThrow("BYOK_REQUIRED_PREFLIGHT");
+
+    expect(deps.preflightAiAccess).toHaveBeenCalledTimes(1);
+    expect(deps.validateWithRxNav).not.toHaveBeenCalled();
+    expect(deps.acquireLock).not.toHaveBeenCalled();
+    expect(deps.fetchOpenFdaByGeneric).not.toHaveBeenCalled();
+    expect(deps.fetchLactMed).not.toHaveBeenCalled();
+    expect(resolveMultiPassDosing).not.toHaveBeenCalled();
+    expect(deps.summarizeWithGemini).not.toHaveBeenCalled();
+    expect(deps.upsertIngredient).not.toHaveBeenCalled();
+  });
+
+  it("preserves existing v1 adverse_effects, lactation_profile, and schema version without upserting on total upstream outage", async () => {
+    const v1Row = makeIngredient({
+      id: "ing-v1-outage",
+      slug: "domperidone",
+      inn_name: "Domperidone",
+      usan_name: "Domperidone",
+      rxcui: "3626",
+      adverse_effects: {
+        common: ["Mulut kering"],
+        serious: ["Perpanjangan QT"],
+        summary: "Efek samping eksisting yang harus dipertahankan.",
+      },
+      lactation_profile: {
+        source: "lactmed",
+        status: "caution",
+        safety_level: "Waspada",
+        summary: "Data menyusui eksisting yang harus dipertahankan.",
+        infant_monitoring: null,
+      },
+      clinical_synced_at: "2026-11-20T00:00:00.000Z",
+      monograph_schema_version: 1,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(v1Row),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(null),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "unavailable",
+        completeness: "unavailable",
+        rejectedOpenFdaCombo: false,
+        rejectedOpenFdaReason: null,
+        curatedDosing: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: null,
+        supplementaryDosingEvidence: null,
+        dosingSourceText: "",
+        evidenceSources: [],
+      }),
+    });
+
+    const result = await discoverGenericDrug("Domperidone", deps, {
+      upgradeIfOutdated: true,
+    });
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.source).toBe("cache");
+    expect(result.ingredient.monograph_schema_version).toBe(1);
+    expect(result.ingredient.adverse_effects).toEqual(v1Row.adverse_effects);
+    expect(result.ingredient.lactation_profile).toEqual(v1Row.lactation_profile);
+    expect(deps.upsertIngredient).not.toHaveBeenCalled();
+    expect(deps.summarizeWithGemini).not.toHaveBeenCalled();
+    expect(deps.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to E3 (SmPC UK/EMA) for populated adverse_effects when openFDA is null and LLM omits section_evidence_ids.adverse_effects", async () => {
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "3626",
+        canonicalName: "Domperidone",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(null),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "smpc_uk_ema",
+        completeness: "complete",
+        rejectedOpenFdaCombo: false,
+        rejectedOpenFdaReason: null,
+        curatedDosing: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: {
+          tier: "smpc_uk_ema",
+          source: "SmPC UK/EMA",
+          sectionLabel: "Section 4.2 Posology",
+          url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+          text: "4.2 Posology: 10 mg up to three times daily (max 30 mg/day). 4.8 Undesirable effects: Dry mouth, QT prolongation.",
+          completeness: "complete",
+          quoteSnippet: "10 mg up to three times daily (max 30 mg/day).",
+        },
+        supplementaryDosingEvidence: null,
+        dosingSourceText:
+          "4.2 Posology: 10 mg up to three times daily (max 30 mg/day). 4.8 Undesirable effects: Dry mouth, QT prolongation.",
+        evidenceSources: [
+          {
+            id: "E3",
+            source: "SmPC UK/EMA",
+            sectionLabel: "Section 4.2 Posology",
+            url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+            tier: "smpc_uk_ema",
+            quoteSnippet: "10 mg up to three times daily (max 30 mg/day).",
+          },
+        ],
+      }),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Antiemetik",
+        indications: "Mual dan muntah.",
+        adult_dosing: "10 mg hingga 3 kali sehari (maks 30 mg/hari).",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+        adverse_effects: {
+          common: ["Mulut kering"],
+          serious: ["Perpanjangan QT"],
+          summary: "Mulut kering dan risiko perpanjangan interval QT.",
+        },
+        lactation_profile: {
+          safety_level: "Data tidak tersedia",
+          summary: "Informasi tidak tersedia pada referensi",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: null,
+        section_evidence_ids: {
+          indications: ["E3"],
+          adult_dosing: ["E3"],
+          pediatric_dosing: [],
+          renal_hepatic_adjustment: [],
+          adverse_effects: [], // omitted by LLM -> must fall back to E3
+          pregnancy_fda: [],
+          lactation: [],
+        },
+      }),
+    });
+
+    const result = await discoverGenericDrug("Domperidone", deps);
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.ingredient.section_citations?.adverse_effects?.[0]).toMatchObject({
+      source: "SmPC UK/EMA",
+      tier: "smpc_uk_ema",
+      url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+    });
+  });
+
+  it("treats comma/semicolon-separated ingredient names as multi-ingredient queries and labels openFDA pregnancy_or_breast_feeding lactation accurately", async () => {
+    const resolveMultiPassDosing = vi.fn().mockResolvedValue({
+      sourceTier: "openfda_dailymed",
+      completeness: "complete",
+      rejectedOpenFdaCombo: false,
+      rejectedOpenFdaReason: null,
+      curatedDosing: null,
+      openFdaUsableForDosing: true,
+      dosingEvidence: null,
+      supplementaryDosingEvidence: null,
+      dosingSourceText: "500 mg every 6 hours.",
+      evidenceSources: [
+        {
+          id: "E1_DOS",
+          source: "US FDA / DailyMed",
+          sectionLabel: "Dosage and Administration",
+          url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=combo-1",
+          tier: "openfda_dailymed",
+        },
+      ],
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "999111",
+        canonicalName: "Acetaminophen, Caffeine",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "combo-1",
+          citationUrl: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=combo-1",
+          genericNames: ["ACETAMINOPHEN, CAFFEINE"],
+          substanceNames: ["ACETAMINOPHEN", "CAFFEINE"],
+          dosageAndAdministration: "500 mg every 6 hours.",
+          lactation: "",
+          nursingMothers: "",
+          pregnancyOrBreastFeeding:
+            "Excreted in human milk in small amounts; monitor breastfed infants for irritability.",
+        }),
+      ),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      resolveMultiPassDosing,
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Analgesik kombinasi",
+        indications: "Nyeri ringan.",
+        adult_dosing: "500 mg setiap 6 jam.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+        adverse_effects: { common: [], serious: [], summary: "Ringan." },
+        lactation_profile: {
+          safety_level: "Waspada",
+          summary: "Diekskresikan ke ASI dalam jumlah kecil; pantau iritabilitas bayi.",
+          infant_monitoring: "Pantau iritabilitas bayi.",
+        },
+        pregnancy_summary_openfda: null,
+      }),
+    });
+
+    const result = await discoverGenericDrug("Acetaminophen, Caffeine", deps);
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(resolveMultiPassDosing).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isSingleIngredientQuery: false,
+      }),
+    );
+    expect(result.ingredient.section_citations?.lactation?.[0]).toMatchObject({
+      source: "US FDA / DailyMed",
+      sectionLabel: "Pregnancy or Breast-Feeding",
+      tier: "openfda_dailymed",
+    });
+  });
 });

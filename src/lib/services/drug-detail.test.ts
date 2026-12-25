@@ -647,6 +647,66 @@ describe("drug-detail service", () => {
       expect(
         brandDetail?.ingredients[0]?.ingredient.section_citations?.adult_dosing?.[0]?.tier,
       ).toBe("curated_local");
+
+      // Legacy row with null/omitted monograph_schema_version, dosing_profile, and section_citations defaults cleanly
+      const legacySupabase = {
+        from: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: {
+                  id: "prod-legacy",
+                  slug: "legacy-brand",
+                  source_key: "indeks_obat_2021:legacy:1",
+                  source_type: "indeks_obat_2021",
+                  brand_name: "LegacyBrand",
+                  manufacturer: "PT Contoh",
+                  dosage_form: "Tablet",
+                  packaging: null,
+                  nie_bpom: null,
+                  is_generic_branded: false,
+                  registration_status: "Aktif",
+                  product_ingredients: [
+                    {
+                      strength_value: 100,
+                      strength_unit: "mg",
+                      active_ingredients: {
+                        id: "ing-legacy-null",
+                        slug: "legacy-drug",
+                        inn_name: "LegacyDrug",
+                        usan_name: null,
+                        rxcui: null,
+                        atc_code: null,
+                        drug_class: null,
+                        indications: null,
+                        adult_dosing: null,
+                        pediatric_dosing: null,
+                        renal_hepatic_adjustment: null,
+                        adverse_effects: null,
+                        pregnancy_profile: null,
+                        lactation_profile: null,
+                        raw_openfda_interactions: null,
+                        source_citations: [],
+                        dosing_profile: null,
+                        section_citations: null,
+                        monograph_schema_version: null,
+                        needs_review: false,
+                        clinical_synced_at: "2026-01-01T00:00:00.000Z",
+                      },
+                    },
+                  ],
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      } as unknown as SupabaseClient;
+
+      const legacyBrandDetail = await getBrandDetailBySlug("legacy-brand", legacySupabase);
+      expect(legacyBrandDetail?.ingredients[0]?.ingredient.monograph_schema_version).toBe(1);
+      expect(legacyBrandDetail?.ingredients[0]?.ingredient.dosing_profile).toBeNull();
+      expect(legacyBrandDetail?.ingredients[0]?.ingredient.section_citations).toEqual({});
     });
   });
 });

@@ -4,7 +4,12 @@ import {
   createAiAccessErrorResponse,
   resolveAiAccess,
 } from "@/lib/auth/ai-access";
-import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
+import {
+  FREE_DAILY_FEATURE_LIMIT,
+  QUOTA_RESET_AT_LABEL,
+  type DailyFeatureQuotaSnapshot,
+} from "@/lib/auth/features";
+import { loadDailyFeatureUsageSummary } from "@/lib/auth/profile";
 import { canonicalizeIngredientName } from "@/lib/drugs/normalize";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
@@ -123,7 +128,11 @@ async function handleDiscover(
   }
 
   let deps: DrugLazyCacheDeps | null = null;
-  let matchedCachedIngredient: ActiveIngredientRecord | null = null;
+  const upgradeState: {
+    matchedCachedIngredient: ActiveIngredientRecord | null;
+  } = {
+    matchedCachedIngredient: null,
+  };
 
   try {
     const supabaseAdmin = createSupabaseAdminClient();
@@ -131,7 +140,50 @@ async function handleDiscover(
     // Memoized per-request: hanya memanggil resolveAiAccess({ featureKey: "drug_info" })
     // apabila obat BELUM ada di cache Supabase dan benar-benar membutuhkan ringkasan Gemini.
     let cachedAiPromise: Promise<string> | null = null;
+    let cachedPreflightPromise: Promise<void> | null = null;
     let latestQuota: DailyFeatureQuotaSnapshot | null = null;
+
+    // Read-only preflight sebelum v1->v2 upgrade mengambil lock atau memanggil API eksternal/Tavily:
+    // memeriksa BYOK & sisa kuota harian tanpa memotong kuota.
+    const preflightAiAccess = () => {
+      if (!cachedPreflightPromise) {
+        cachedPreflightPromise = (async () => {
+          const access = await resolveAiAccess({
+            featureKey: "drug_info",
+            request,
+            skipQuotaConsumption: true,
+          });
+          if (!access.ok) {
+            throw new AiAccessDeniedError(access);
+          }
+
+          if (access.tier === "free") {
+            const usageSummary = await loadDailyFeatureUsageSummary(
+              access.userId,
+              supabaseAdmin,
+              FREE_DAILY_FEATURE_LIMIT,
+            );
+            const drugInfoQuota = usageSummary.drug_info;
+            if (drugInfoQuota && drugInfoQuota.remaining <= 0) {
+              const resetAt = drugInfoQuota.resetAt || QUOTA_RESET_AT_LABEL;
+              throw new AiAccessDeniedError({
+                ok: false,
+                status: 429,
+                code: "DAILY_FEATURE_QUOTA_EXCEEDED",
+                action: "QUOTA_EXCEEDED",
+                featureKey: "drug_info",
+                limit: drugInfoQuota.limit,
+                resetAt,
+                resetDate: drugInfoQuota.resetDate,
+                error: `Kuota harian ${drugInfoQuota.limit}/${drugInfoQuota.limit} untuk fitur ini hari ini telah terpakai dan akan direset pukul ${resetAt}.`,
+                quota: drugInfoQuota,
+              });
+            }
+          }
+        })();
+      }
+      return cachedPreflightPromise;
+    };
 
     const resolveAiApiKey = () => {
       if (!cachedAiPromise) {
@@ -152,6 +204,7 @@ async function handleDiscover(
 
     deps = createDefaultDrugLazyCacheDeps(supabaseAdmin, {
       resolveAiApiKey,
+      preflightAiAccess,
     });
 
     const scheduleBackground = (task: () => Promise<void>) => {
@@ -176,7 +229,7 @@ async function handleDiscover(
       upgradeIfOutdated: parsed.data.upgradeIfOutdated,
       forceRefresh: parsed.data.forceRefresh,
       onCachedRowMatched: (row) => {
-        matchedCachedIngredient = row;
+        upgradeState.matchedCachedIngredient = row;
       },
     });
 
@@ -209,7 +262,7 @@ async function handleDiscover(
         isDegradableReason
       ) {
         let cachedFallback: ActiveIngredientRecord | null =
-          matchedCachedIngredient;
+          upgradeState.matchedCachedIngredient;
         if (!cachedFallback && deps) {
           try {
             const canonical = canonicalizeIngredientName(parsed.data.q);
@@ -278,6 +331,33 @@ async function handleDiscover(
 
     const message =
       error instanceof Error ? error.message : "Terjadi kesalahan internal.";
+
+    // Degradasi aman pada error upstream sementara (mis. ExternalApiRateLimitError 429)
+    // saat lazy schema upgrade agar monografi v1 yang sudah ter-cache tidak gagal dengan HTTP 500.
+    const transientCachedFallback = upgradeState.matchedCachedIngredient;
+    if (
+      parsed.data.mode === "generic" &&
+      parsed.data.upgradeIfOutdated &&
+      !parsed.data.forceRefresh &&
+      transientCachedFallback &&
+      transientCachedFallback.clinical_synced_at
+    ) {
+      console.warn(
+        "[/api/drugs/discover] Degradasi aman ke cache karena error sementara saat upgrade:",
+        message,
+      );
+      return NextResponse.json(
+        {
+          found: true,
+          mode: "generic",
+          source: "cache",
+          refreshTriggered: false,
+          ingredient: transientCachedFallback,
+        },
+        { status: 200, headers: rateHeaders },
+      );
+    }
+
     console.error("[/api/drugs/discover] Error:", message);
     return NextResponse.json(
       {

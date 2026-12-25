@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiAccessDeniedError } from "@/lib/auth/ai-access";
-import type { ActiveIngredientRecord } from "@/lib/services/drug-lazy-cache";
+import {
+  ExternalApiRateLimitError,
+  type ActiveIngredientRecord,
+} from "@/lib/services/drug-lazy-cache";
 
 const mockGetAuthenticatedUser = vi.fn();
 const mockResolveAiAccess = vi.fn();
+const mockLoadDailyFeatureUsageSummary = vi.fn();
 const mockCreateSupabaseAdminClient = vi.fn();
 const mockCreateDefaultDrugLazyCacheDeps = vi.fn();
 const mockDiscoverGenericDrug = vi.fn();
@@ -35,6 +39,17 @@ vi.mock("@/lib/auth/ai-access", async () => {
   return {
     ...actual,
     resolveAiAccess: (...args: unknown[]) => mockResolveAiAccess(...args),
+  };
+});
+
+vi.mock("@/lib/auth/profile", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/auth/profile")>(
+    "@/lib/auth/profile",
+  );
+  return {
+    ...actual,
+    loadDailyFeatureUsageSummary: (...args: unknown[]) =>
+      mockLoadDailyFeatureUsageSummary(...args),
   };
 });
 
@@ -322,5 +337,155 @@ describe("/api/drugs/discover schema v2 auto-upgrade & safe BYOK/quota degradati
       ingredient: expect.objectContaining({ id: "ing-matched-via-hook" }),
     });
     expect(findLocalIngredientMock).not.toHaveBeenCalled();
+  });
+
+  it("wires read-only preflightAiAccess to reject BYOK_REQUIRED and exhausted Free daily quota without consuming quota", async () => {
+    const cachedV1 = makeCachedV1Ingredient({ id: "ing-preflight-quota" });
+    mockCreateDefaultDrugLazyCacheDeps.mockImplementation(
+      (
+        _admin: unknown,
+        opts?: {
+          resolveAiApiKey?: () => Promise<string>;
+          preflightAiAccess?: () => Promise<void>;
+        },
+      ) => ({
+        findLocalIngredient: vi.fn().mockResolvedValue(cachedV1),
+        resolveAiApiKey: opts?.resolveAiApiKey,
+        preflightAiAccess: opts?.preflightAiAccess,
+      }),
+    );
+
+    mockDiscoverGenericDrug.mockImplementation(
+      async (
+        _q: string,
+        deps: { preflightAiAccess?: () => Promise<void> },
+        options?: { onCachedRowMatched?: (row: ActiveIngredientRecord) => void },
+      ) => {
+        options?.onCachedRowMatched?.(cachedV1);
+        expect(deps.preflightAiAccess).toBeTypeOf("function");
+        await deps.preflightAiAccess?.();
+        return {
+          found: true,
+          mode: "generic",
+          source: "upgraded",
+          refreshTriggered: false,
+          ingredient: cachedV1,
+        };
+      },
+    );
+
+    // Case A: Free user missing BYOK -> resolveAiAccess called with skipQuotaConsumption: true -> HTTP 200 byok_required
+    mockResolveAiAccess.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      code: "BYOK_REQUIRED",
+      action: "OPEN_BYOK_MODAL",
+      featureKey: "drug_info",
+      error: "BYOK wajib.",
+      quota: null,
+    });
+
+    const byokRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+    expect(byokRes.status).toBe(200);
+    expect(await byokRes.json()).toMatchObject({
+      found: true,
+      source: "cache",
+      upgradeSkippedReason: "byok_required",
+    });
+    expect(mockResolveAiAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        featureKey: "drug_info",
+        skipQuotaConsumption: true,
+      }),
+    );
+
+    // Case B: Free user with BYOK but 0/3 remaining daily quota -> read-only summary triggers quota_exceeded -> HTTP 200
+    mockResolveAiAccess.mockResolvedValueOnce({
+      ok: true,
+      source: "byok",
+      apiKey: "AIzaSy-test-user-byok-key-12345",
+      userId: "user-free-1",
+      role: "user",
+      tier: "free",
+      featureKey: "drug_info",
+      quota: null,
+    });
+    mockLoadDailyFeatureUsageSummary.mockResolvedValueOnce({
+      drug_info: {
+        featureKey: "drug_info",
+        used: 3,
+        remaining: 0,
+        limit: 3,
+        resetAt: "00:00 WIB",
+        resetDate: "2026-12-25",
+      },
+    });
+
+    const quotaRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+    expect(quotaRes.status).toBe(200);
+    expect(await quotaRes.json()).toMatchObject({
+      found: true,
+      source: "cache",
+      upgradeSkippedReason: "quota_exceeded",
+    });
+    expect(mockLoadDailyFeatureUsageSummary).toHaveBeenCalledWith(
+      "user-free-1",
+      expect.anything(),
+      3,
+    );
+  });
+
+  it("degrades safely to HTTP 200 cached v1 row on transient upstream errors (e.g. ExternalApiRateLimitError) during lazy upgradeIfOutdated", async () => {
+    const cachedV1 = makeCachedV1Ingredient({ id: "ing-transient-429" });
+    mockDiscoverGenericDrug.mockImplementation(
+      async (
+        _q: string,
+        _deps: unknown,
+        options?: { onCachedRowMatched?: (row: ActiveIngredientRecord) => void },
+      ) => {
+        options?.onCachedRowMatched?.(cachedV1);
+        throw new ExternalApiRateLimitError("https://api.fda.gov/drug/label.json");
+      },
+    );
+
+    const res = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      found: true,
+      mode: "generic",
+      source: "cache",
+      refreshTriggered: false,
+      ingredient: expect.objectContaining({ id: "ing-transient-429" }),
+    });
+
+    // When forceRefresh=true, transient upstream error must NOT be silently swallowed
+    const forceRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+        forceRefresh: true,
+      }),
+    );
+    expect(forceRes.status).toBe(500);
   });
 });
