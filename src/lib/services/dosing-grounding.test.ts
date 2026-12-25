@@ -1,8 +1,16 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildDailyMedSectionUrl,
   extractHtmlTableToClinicalText,
+  extractTargetedDosageChunks,
+  fetchTavilyDrugsComDosage,
+  fetchTavilySmpcDosage,
+  isSpecificDrugsComDosageUrl,
+  isSpecificSmpcUrl,
   isUsableSingleIngredientDosingLabel,
+  loadCuratedLocalDosing,
+  resolveMultiPassDosingEvidence,
 } from "@/lib/services/dosing-grounding";
 import {
   fetchOpenFdaLabelByGeneric,
@@ -164,5 +172,689 @@ describe("dosing-grounding openFDA table parsing & OTC combo purity guard", () =
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+function createMockSupabaseCuratedClient(options: {
+  rows: Record<string, unknown>[] | null;
+  error?: { message: string } | null;
+}) {
+  const eqCalls: Array<[string, unknown]> = [];
+  const notCalls: Array<[string, string, unknown]> = [];
+
+  const queryBuilder = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn((column: string, value: unknown) => {
+      eqCalls.push([column, value]);
+      return queryBuilder;
+    }),
+    not: vi.fn((column: string, operator: string, value: unknown) => {
+      notCalls.push([column, operator, value]);
+      return queryBuilder;
+    }),
+    then: (
+      onFulfilled: (value: {
+        data: Record<string, unknown>[] | null;
+        error: { message: string } | null;
+      }) => unknown,
+    ) =>
+      Promise.resolve({
+        data: options.rows,
+        error: options.error ?? null,
+      }).then(onFulfilled),
+  };
+
+  const client = {
+    from: vi.fn(() => queryBuilder),
+  } as unknown as SupabaseClient;
+
+  return { client, queryBuilder, eqCalls, notCalls };
+}
+
+describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchestration", () => {
+  it("accepts only drug-matched drugs.com /dosage/ or /pro/ URLs and rejects /international/, /mtm/, and unrelated drugs", () => {
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/pro/triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/pro/amoxicillin.html",
+        ["Amoxicillin"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/acetaminophen.html",
+        ["Paracetamol"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/international/triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/mtm/triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/cdi/triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/ibuprofen.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/acetaminophen-and-triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://notdrugs.com/dosage/triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts specific SmPC URLs from medicines.org.uk, ema.europa.eu, and products.mhra.gov.uk and rejects forbidden/unrelated domains", () => {
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/5432/smpc",
+        ["Domperidone"],
+        "Domperidone 10 mg Tablets - Summary of Product Characteristics (SmPC)",
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.ema.europa.eu/en/documents/product-information/x-epar-product-information_en.pdf",
+        ["Domperidone"],
+        "Domperidone EPAR Product Information Section 4.2 Posology",
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificSmpcUrl(
+        "https://products.mhra.gov.uk/substance/?substance=AMBROXOL",
+        ["Ambroxol"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/5432/pil",
+        ["Domperidone"],
+        "Domperidone Patient Information Leaflet",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://pionas.pom.go.id/monografi/domperidon",
+        ["Domperidone"],
+        "Domperidon",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://bnf.nice.org.uk/drugs/domperidone/",
+        ["Domperidone"],
+        "Domperidone BNF",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/9999/smpc",
+        ["Domperidone"],
+        "Ibuprofen 400 mg Tablets - SmPC",
+      ),
+    ).toBe(false);
+  });
+
+  it("extracts Usual Adult, Pediatric, Renal, Liver, 4.2 Posology, Max Dose, and CrCl cutoffs ahead of 30,000-char boilerplate", () => {
+    const filler = "Navigation menu privacy policy cookie banner ".repeat(350);
+    const body = `${filler}\n## Usual Adult Dose for Allergic Rhinitis\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.\n## Usual Pediatric Dose for Allergic Rhinitis\n6 to 11 years: 1.25 mg every 4 to 6 hours.\n## Renal Dose Adjustments\nCrCl < 30 mL/min: reduce dose by 50%.\n## Liver Dose Adjustments\nUse with caution in severe hepatic impairment.\n`;
+    const extracted = extractTargetedDosageChunks(body, 1200);
+    expect(extracted.length).toBeLessThanOrEqual(1200);
+    expect(extracted).toContain("2.5 mg orally every 4 to 6 hours");
+    expect(extracted).toContain("Maximum dose: 10 mg/day");
+    expect(extracted).toContain("1.25 mg every 4 to 6 hours");
+    expect(extracted).toContain("CrCl < 30 mL/min");
+
+    const hugeSmpc = `${"Header menu ".repeat(2600)}\n## 4.2 Posology and method of administration\nAdults and adolescents >= 12 years and >= 35 kg: 10 mg up to three times daily. Maximum dose: 30 mg/day.\n## Renal impairment\nCrCl < 30 mL/min: dosing frequency should be reduced to once or twice daily.\n${"Footer links ".repeat(600)}`;
+    expect(hugeSmpc.length).toBeGreaterThan(30_000);
+    const smpcExtracted = extractTargetedDosageChunks(hugeSmpc, 2000);
+    expect(smpcExtracted.length).toBeLessThanOrEqual(2000);
+    expect(smpcExtracted).toContain("Maximum dose: 30 mg/day");
+    expect(smpcExtracted).toContain("CrCl < 30 mL/min");
+
+    const nestedMarkdown = `${"Site header ".repeat(300)}\n## Usual Adult Dose\n### Allergic Rhinitis\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.\n### Urticaria\n2.5 mg orally every 6 hours.\n## Usual Pediatric Dose\n### Allergic Rhinitis\n6 to 11 years: 1.25 mg every 4 to 6 hours.\n`;
+    const nestedExtracted = extractTargetedDosageChunks(nestedMarkdown, 1200);
+    expect(nestedExtracted).toContain("2.5 mg orally every 4 to 6 hours");
+    expect(nestedExtracted).toContain("2.5 mg orally every 6 hours");
+    expect(nestedExtracted).toContain("1.25 mg every 4 to 6 hours");
+  });
+
+  it("loads curated local dosing deterministically from verified essential_dosing_rules rows (Pass 0)", async () => {
+    const { client, eqCalls, notCalls } = createMockSupabaseCuratedClient({
+      rows: [
+        {
+          id: "rule-adult",
+          ingredient_id: "ing-trip",
+          population: "adult",
+          route_group: "oral",
+          dosing_text_id:
+            "Rinitis alergi: 2.5 mg oral tiap 4–6 jam. Dosis maksimal 10 mg/hari.",
+          regimens: [
+            {
+              indication: "Rinitis alergi",
+              route: "Oral",
+              dose: "2.5 mg",
+              interval: "tiap 4–6 jam",
+              maxDose: "10 mg/hari",
+              notes: "Dapat menyebabkan kantuk.",
+            },
+            { invalid: "entry" },
+          ],
+          renal_hepatic_note: "Hati-hati pada gangguan hati berat.",
+          reference_source: "Kurasi Klinis Apoteker (BPOM & MIMS)",
+          reference_url: "https://www.drugs.com/dosage/triprolidine.html",
+          verified_by: "apt. Rina, M.Farm.Klin",
+          verified_at: "2026-12-20T08:00:00Z",
+        },
+        {
+          id: "rule-ped",
+          ingredient_id: "ing-trip",
+          population: "pediatric",
+          route_group: "oral",
+          dosing_text_id: null,
+          regimens: [
+            {
+              indication: "Rinitis alergi (6–11 tahun)",
+              route: "Oral",
+              dose: "1.25 mg",
+              interval: "tiap 4–6 jam",
+              maxDose: "5 mg/hari",
+              notes: null,
+            },
+          ],
+          renal_hepatic_note: null,
+          reference_source: "Kurasi Klinis Apoteker",
+          reference_url: "javascript:alert(1)",
+          verified_by: "apt. Rina, M.Farm.Klin",
+          verified_at: "2026-12-21T08:00:00Z",
+        },
+      ],
+    });
+
+    const result = await loadCuratedLocalDosing(client, {
+      ingredientId: "ing-trip",
+      routeGroup: "oral",
+    });
+
+    expect(eqCalls).toContainEqual(["ingredient_id", "ing-trip"]);
+    expect(eqCalls).toContainEqual(["route_group", "oral"]);
+    expect(notCalls).toContainEqual(["verified_at", "is", null]);
+
+    expect(result).not.toBeNull();
+    expect(result?.profile.sourceTier).toBe("curated_local");
+    expect(result?.profile.isCuratedVerified).toBe(true);
+    expect(result?.profile.completeness).toBe("complete");
+    expect(result?.profile.verifiedBy).toBe("apt. Rina, M.Farm.Klin");
+    expect(result?.profile.adultRegimens).toHaveLength(1);
+    expect(result?.profile.pediatricRegimens).toHaveLength(1);
+    expect(result?.adultDosingText).toContain("2.5 mg oral tiap 4–6 jam");
+    expect(result?.pediatricDosingText).toContain("1.25 mg");
+    expect(result?.pediatricDosingText).toContain("5 mg/hari");
+    expect(result?.renalHepaticText).toContain("Hati-hati pada gangguan hati berat.");
+    expect(result?.citations).toHaveLength(1);
+    expect(result?.citations[0]?.url).toBe("https://www.drugs.com/dosage/triprolidine.html");
+    expect(result?.evidenceSources).toHaveLength(1);
+    expect(result?.evidenceSources[0]?.id).toBe("E0");
+  });
+
+  it("Pass 0 hit returns curated_local complete and calls neither Pass 2A nor Pass 2B", async () => {
+    const fetchDrugsComSpy = vi.fn();
+    const fetchSmpcSpy = vi.fn();
+
+    const curatedStub = {
+      profile: {
+        sourceTier: "curated_local" as const,
+        completeness: "complete" as const,
+        adultRegimens: [
+          {
+            indication: "Rinitis alergi",
+            route: "Oral",
+            dose: "2.5 mg",
+            interval: "tiap 4–6 jam",
+            maxDose: "10 mg/hari",
+            notes: null,
+          },
+        ],
+        pediatricRegimens: [],
+        renalHepaticSummary: null,
+        isCuratedVerified: true,
+        verifiedBy: "apt. Budi",
+        verifiedAt: "2026-12-20T00:00:00Z",
+        rejectedOpenFdaCombo: false,
+      },
+      adultDosingText: "Rinitis alergi: 2.5 mg tiap 4–6 jam; maks 10 mg/hari.",
+      pediatricDosingText: null,
+      renalHepaticText: null,
+      citations: [
+        {
+          source: "Kurasi Klinis Apoteker",
+          sectionLabel: "Dosis Terverifikasi Apoteker",
+          url: "https://www.drugs.com/dosage/triprolidine.html",
+          tier: "curated_local" as const,
+          verifiedAt: "2026-12-20T00:00:00Z",
+        },
+      ],
+      evidenceSources: [
+        {
+          id: "E0",
+          source: "Kurasi Klinis Apoteker",
+          sectionLabel: "Dosis Terverifikasi Apoteker",
+          url: "https://www.drugs.com/dosage/triprolidine.html",
+          tier: "curated_local" as const,
+          verifiedAt: "2026-12-20T00:00:00Z",
+        },
+      ],
+      sourceText: "Rinitis alergi: 2.5 mg tiap 4–6 jam; maks 10 mg/hari.",
+    };
+
+    const res = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-trip",
+        innName: "Triprolidine",
+        usanName: "Triprolidine",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: null,
+      },
+      {
+        loadCurated: async () => curatedStub,
+        fetchDrugsComDosage: fetchDrugsComSpy,
+        fetchSmpcDosage: fetchSmpcSpy,
+      },
+    );
+
+    expect(res.sourceTier).toBe("curated_local");
+    expect(res.completeness).toBe("complete");
+    expect(res.curatedDosing).toEqual(curatedStub);
+    expect(res.evidenceSources.map((s) => s.id)).toEqual(["E0"]);
+    expect(fetchDrugsComSpy).not.toHaveBeenCalled();
+    expect(fetchSmpcSpy).not.toHaveBeenCalled();
+  });
+
+  it("falls back from rejected openFDA OTC combo to Pass 2A drugs.com/dosage/ and then Pass 2B SmPC", async () => {
+    const rejectedCombo = makeBaseOpenFdaLabel({
+      productType: "HUMAN OTC DRUG",
+      substanceNames: ["ACETAMINOPHEN", "TRIPROLIDINE HYDROCHLORIDE"],
+      dosageAndAdministration: "Take 2 caplets every 4 hours for Day Cold & Flu.",
+    });
+
+    const fetchSmpcSpy = vi.fn().mockResolvedValue(null);
+    const res2A = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-trip",
+        innName: "Triprolidine",
+        usanName: "Triprolidine",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: rejectedCombo,
+      },
+      {
+        loadCurated: async () => null,
+        fetchDrugsComDosage: async () => ({
+          tier: "drugs_com",
+          source: "Drugs.com Dosage",
+          sectionLabel: "Usual Adult & Pediatric Dose",
+          url: "https://www.drugs.com/dosage/triprolidine.html",
+          text: "Usual Adult Dose: 2.5 mg orally every 4 to 6 hours; max 10 mg/day.",
+          completeness: "complete",
+          quoteSnippet: "Usual Adult Dose: 2.5 mg orally every 4 to 6 hours; max 10 mg/day.",
+        }),
+        fetchSmpcDosage: fetchSmpcSpy,
+      },
+    );
+
+    expect(res2A.sourceTier).toBe("drugs_com");
+    expect(res2A.rejectedOpenFdaCombo).toBe(true);
+    expect(res2A.rejectedOpenFdaReason).toBe("multi_ingredient_otc_combination");
+    expect(res2A.openFdaUsableForDosing).toBe(false);
+    expect(res2A.dosingEvidence?.url).toBe(
+      "https://www.drugs.com/dosage/triprolidine.html",
+    );
+    expect(res2A.evidenceSources.some((e) => e.id === "E2")).toBe(true);
+    expect(fetchSmpcSpy).not.toHaveBeenCalled();
+
+    const res2B = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-domp",
+        innName: "Domperidone",
+        usanName: null,
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: null,
+      },
+      {
+        loadCurated: async () => null,
+        fetchDrugsComDosage: async () => null,
+        fetchSmpcDosage: async () => ({
+          tier: "smpc_uk_ema",
+          source: "SmPC UK/EMA",
+          sectionLabel: "Section 4.2 Posology",
+          url: "https://www.medicines.org.uk/emc/product/5432/smpc",
+          text: "4.2 Posology: Adults and adolescents (>=12 years and >=35 kg): 10 mg up to three times daily with a maximum dose of 30 mg per day.",
+          completeness: "complete",
+          quoteSnippet: "Adults and adolescents: 10 mg up to three times daily; max 30 mg/day.",
+        }),
+      },
+    );
+
+    expect(res2B.sourceTier).toBe("smpc_uk_ema");
+    expect(res2B.dosingEvidence?.url).toBe(
+      "https://www.medicines.org.uk/emc/product/5432/smpc",
+    );
+    expect(res2B.evidenceSources.some((e) => e.id === "E3")).toBe(true);
+  });
+
+  it("enriches Pass 1 openFDA with Pass 2A supplementary evidence when openFDA lacks pediatric or renal detail", async () => {
+    const adultOnlyOpenFda = makeBaseOpenFdaLabel({
+      genericNames: ["CETIRIZINE HYDROCHLORIDE"],
+      substanceNames: ["CETIRIZINE HYDROCHLORIDE"],
+      dosageAndAdministration: "Adults: 10 mg once daily.",
+      pediatricUse: "",
+      specificPopulations: "",
+    });
+
+    const res = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-cet",
+        innName: "Cetirizine",
+        usanName: "Cetirizine",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: adultOnlyOpenFda,
+      },
+      {
+        loadCurated: async () => null,
+        fetchDrugsComDosage: async () => ({
+          tier: "drugs_com",
+          source: "Drugs.com Dosage",
+          sectionLabel: "Usual Adult & Pediatric Dose",
+          url: "https://www.drugs.com/dosage/cetirizine.html",
+          text: "Usual Pediatric Dose: 6 years or older: 5 to 10 mg once daily. Renal Dose Adjustments: CrCl 11-31 mL/min: 5 mg once daily.",
+          completeness: "complete",
+          quoteSnippet: "Usual Pediatric Dose: 6 years or older: 5 to 10 mg once daily.",
+        }),
+        fetchSmpcDosage: async () => null,
+      },
+    );
+
+    expect(res.sourceTier).toBe("openfda_dailymed");
+    expect(res.openFdaUsableForDosing).toBe(true);
+    expect(res.supplementaryDosingEvidence?.url).toBe(
+      "https://www.drugs.com/dosage/cetirizine.html",
+    );
+    expect(res.dosingSourceText).toContain("CrCl 11-31 mL/min");
+    expect(res.evidenceSources.map((s) => s.id)).toEqual(["E1_DOS", "E2"]);
+  });
+
+  it("marks completeness as partial when Tavily returns only a short snippet without raw_content", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Triprolidine Dosage Guide - Drugs.com",
+              url: "https://www.drugs.com/dosage/triprolidine.html",
+              content: "Usual Adult Dose for Allergic Rhinitis: 2.5 mg every 4 to 6 hours.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const evidence = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(evidence).not.toBeNull();
+    expect(evidence?.tier).toBe("drugs_com");
+    expect(evidence?.completeness).toBe("partial");
+    expect(evidence?.url).toBe("https://www.drugs.com/dosage/triprolidine.html");
+
+    const smpcFetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Domperidone 10 mg Tablets - SmPC",
+              url: "https://www.medicines.org.uk/emc/product/5432/smpc",
+              content: "4.2 Posology: Adults 10 mg up to three times daily.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const smpcEvidence = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: smpcFetchMock as unknown as typeof fetch,
+    });
+
+    expect(smpcEvidence).not.toBeNull();
+    expect(smpcEvidence?.tier).toBe("smpc_uk_ema");
+    expect(smpcEvidence?.completeness).toBe("partial");
+  });
+
+  it("degrades gracefully without throwing when TAVILY_API_KEY is missing or Tavily returns HTTP 429", async () => {
+    const fetchMock = vi.fn();
+
+    const missingKeyDrugs = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+      env: {},
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const missingKeySmpc = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: {},
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(missingKeyDrugs).toBeNull();
+    expect(missingKeySmpc).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const rateLimitedFetch = vi
+      .fn()
+      .mockResolvedValue(new Response("Too Many Requests", { status: 429 }));
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const rateLimitedDrugs = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+        env: { TAVILY_API_KEY: "tvly-test-key" },
+        fetchImpl: rateLimitedFetch as unknown as typeof fetch,
+      });
+      const rateLimitedSmpc = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+        env: { TAVILY_API_KEY: "tvly-test-key" },
+        fetchImpl: rateLimitedFetch as unknown as typeof fetch,
+      });
+
+      expect(rateLimitedDrugs).toBeNull();
+      expect(rateLimitedSmpc).toBeNull();
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("sends advanced markdown Tavily requests, skips rejected URLs, and marks rich raw_content as complete", async () => {
+    const drugsFetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Triprolidine International Brands",
+              url: "https://www.drugs.com/international/triprolidine.html",
+              content: "International brand list...",
+              raw_content: "Triprolidine is available in Indonesia...",
+            },
+            {
+              title: "Triprolidine Dosage Guide - Drugs.com",
+              url: "https://www.drugs.com/dosage/triprolidine.html",
+              content: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+              raw_content:
+                "## Usual Adult Dose for Allergic Rhinitis\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.\n## Usual Pediatric Dose for Allergic Rhinitis\n6 to 11 years: 1.25 mg orally every 4 to 6 hours. Maximum dose: 5 mg/day.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const drugsRes = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: drugsFetchMock as unknown as typeof fetch,
+    });
+
+    expect(drugsRes).not.toBeNull();
+    expect(drugsRes?.url).toBe("https://www.drugs.com/dosage/triprolidine.html");
+    expect(drugsRes?.completeness).toBe("complete");
+    expect(drugsRes?.text).toContain("Maximum dose: 10 mg/day");
+
+    const [, drugsInit] = drugsFetchMock.mock.calls[0] as [string, RequestInit];
+    const drugsBody = JSON.parse(String(drugsInit.body)) as Record<string, unknown>;
+    expect(drugsBody.search_depth).toBe("advanced");
+    expect(drugsBody.include_raw_content).toBe("markdown");
+    expect(drugsBody.max_results).toBe(4);
+    expect(drugsBody.include_domains).toEqual(["drugs.com"]);
+
+    const smpcFetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Domperidone - BNF",
+              url: "https://bnf.nice.org.uk/drugs/domperidone/",
+              content: "Should be blocked",
+              raw_content: "Should be blocked",
+            },
+            {
+              title: "Domperidone 10 mg Tablets - SmPC",
+              url: "https://www.medicines.org.uk/emc/product/5432/smpc",
+              content: "4.2 Posology: 10 mg up to three times daily.",
+              raw_content:
+                "## 4.2 Posology and method of administration\nAdults and adolescents (12 years of age and older and weighing 35 kg or more): 10 mg up to three times daily with a maximum dose of 30 mg per day.\n## Renal impairment\nDosing frequency should be reduced.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const smpcRes = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: smpcFetchMock as unknown as typeof fetch,
+    });
+
+    expect(smpcRes).not.toBeNull();
+    expect(smpcRes?.url).toBe("https://www.medicines.org.uk/emc/product/5432/smpc");
+    expect(smpcRes?.completeness).toBe("complete");
+    expect(smpcRes?.text).toContain("maximum dose of 30 mg per day");
+
+    const [, smpcInit] = smpcFetchMock.mock.calls[0] as [string, RequestInit];
+    const smpcBody = JSON.parse(String(smpcInit.body)) as Record<string, unknown>;
+    expect(smpcBody.search_depth).toBe("advanced");
+    expect(smpcBody.include_raw_content).toBe("markdown");
+    expect(smpcBody.max_results).toBe(4);
+    expect(smpcBody.include_domains).toEqual([
+      "medicines.org.uk",
+      "ema.europa.eu",
+      "products.mhra.gov.uk",
+    ]);
+  });
+
+  it("returns unavailable cleanly when all 4 passes yield no dosing evidence", async () => {
+    const res = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-unknown",
+        innName: "ObatLangkaX",
+        usanName: null,
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: null,
+      },
+      {
+        loadCurated: async () => null,
+        fetchDrugsComDosage: async () => null,
+        fetchSmpcDosage: async () => null,
+      },
+    );
+
+    expect(res.sourceTier).toBe("unavailable");
+    expect(res.completeness).toBe("unavailable");
+    expect(res.openFdaUsableForDosing).toBe(false);
+    expect(res.dosingEvidence).toBeNull();
+    expect(res.supplementaryDosingEvidence).toBeNull();
+    expect(res.dosingSourceText).toBe("");
+    expect(res.evidenceSources).toEqual([]);
+  });
+
+  it("keeps complete Pass 1 openFDA (adult + pediatric + renal) without calling Pass 2A or Pass 2B", async () => {
+    const fetchDrugsComSpy = vi.fn();
+    const fetchSmpcSpy = vi.fn();
+
+    const completeOpenFda = makeBaseOpenFdaLabel({
+      genericNames: ["AMOXICILLIN"],
+      substanceNames: ["AMOXICILLIN"],
+      dosageAndAdministration:
+        "Adults: 500 mg every 8 hours or 875 mg every 12 hours. Severe renal impairment (GFR 10 to 30 mL/min): 500 mg or 250 mg every 12 hours.",
+      pediatricUse:
+        "Pediatric patients aged 3 months and older: 25 mg/kg/day to 45 mg/kg/day divided every 12 hours.",
+    });
+
+    const res = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-amox",
+        innName: "Amoxicillin",
+        usanName: "Amoxicillin",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: completeOpenFda,
+      },
+      {
+        loadCurated: async () => null,
+        fetchDrugsComDosage: fetchDrugsComSpy,
+        fetchSmpcDosage: fetchSmpcSpy,
+      },
+    );
+
+    expect(res.sourceTier).toBe("openfda_dailymed");
+    expect(res.completeness).toBe("complete");
+    expect(res.openFdaUsableForDosing).toBe(true);
+    expect(res.rejectedOpenFdaCombo).toBe(false);
+    expect(res.supplementaryDosingEvidence).toBeNull();
+    expect(res.evidenceSources.map((s) => s.id)).toEqual(["E1_DOS"]);
+    expect(fetchDrugsComSpy).not.toHaveBeenCalled();
+    expect(fetchSmpcSpy).not.toHaveBeenCalled();
   });
 });
