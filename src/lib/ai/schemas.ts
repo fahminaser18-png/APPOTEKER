@@ -1,6 +1,19 @@
 import { z } from "zod";
+import { dosingRegimenEntrySchema } from "@/lib/clinical/monograph-dosing";
 
 export const MISSING_REFERENCE_FALLBACK = "Informasi tidak tersedia pada referensi";
+
+export const sectionEvidenceIdsSchema = z
+  .object({
+    indications: z.array(z.string().min(1)).default([]),
+    adult_dosing: z.array(z.string().min(1)).default([]),
+    pediatric_dosing: z.array(z.string().min(1)).default([]),
+    renal_hepatic_adjustment: z.array(z.string().min(1)).default([]),
+    adverse_effects: z.array(z.string().min(1)).default([]),
+    pregnancy_fda: z.array(z.string().min(1)).default([]),
+    lactation: z.array(z.string().min(1)).default([]),
+  })
+  .optional();
 
 export const clinicalAdverseEffectsSchema = z.object({
   common: z
@@ -79,6 +92,17 @@ export const clinicalMonographSummarySchema = z.object({
     .describe(
       "Ringkasan profil risiko kehamilan dari teks label resmi openFDA dalam Bahasa Indonesia bila tersedia, atau null. DILARANG mengarang, menebak, atau mengonversi narasi PLLR menjadi huruf kategori kehamilan US FDA (A/B/C/D/X) maupun TGA Australia (A/B1/B2/B3/C/D/X).",
     ),
+  adult_regimens: z
+    .array(dosingRegimenEntrySchema)
+    .optional()
+    .describe("Daftar regimen dosis dewasa terstruktur dari referensi klinis."),
+  pediatric_regimens: z
+    .array(dosingRegimenEntrySchema)
+    .optional()
+    .describe("Daftar regimen dosis pediatrik terstruktur dari referensi klinis."),
+  section_evidence_ids: sectionEvidenceIdsSchema.describe(
+    "Pemetaan ID bukti referensi (E0..E5) yang mendukung setiap bagian monografi; dilarang menulis URL.",
+  ),
 });
 
 export type ClinicalMonographSummary = z.infer<typeof clinicalMonographSummarySchema>;
