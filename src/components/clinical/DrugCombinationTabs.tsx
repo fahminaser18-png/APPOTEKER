@@ -90,7 +90,9 @@ export function DrugCombinationTabs({
                 value={item.id}
                 className={cn(
                   "min-h-11 gap-2 rounded-none px-4 py-2 text-sm font-medium text-text-secondary after:bottom-0 after:h-0.5 data-active:text-foreground",
-                  isEvenFullWidth ? "w-full justify-center" : "flex-none",
+                  isEvenFullWidth
+                    ? "w-full min-w-0 overflow-hidden justify-center"
+                    : "flex-none",
                 )}
               >
                 <span className="truncate">{item.innName}</span>

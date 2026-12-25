@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { MISSING_REFERENCE_FALLBACK } from "@/lib/ai/schemas";
+import { CURRENT_MONOGRAPH_SCHEMA_VERSION } from "@/lib/clinical/monograph-dosing";
 import { canonicalizeIngredientName, slugify } from "@/lib/drugs/normalize";
 import {
   discoverGenericDrug,
@@ -25,7 +26,7 @@ export interface PrewarmBatchOptions {
 export const MAX_CONSECUTIVE_RATE_LIMIT_ERRORS = 3;
 
 export const ACTIVE_INGREDIENT_PREWARM_COLUMNS =
-  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, dosing_profile, section_citations, monograph_schema_version, needs_review, clinical_synced_at";
 
 /**
  * Daftar 75 zat aktif paling sering dicari di apotek, klinik, dan puskesmas Indonesia.
@@ -148,6 +149,7 @@ function isNonEmptySubstantiveText(value: unknown): value is string {
 export type IncompleteReason =
   | "uncached"
   | "stale_180d"
+  | "outdated_schema"
   | "missing_fda_pregnancy"
   | "incomplete_lactation"
   | "otc_boilerplate";
@@ -257,6 +259,14 @@ export function inspectIngredientCompleteness(
 
   if (textsToCheck.some((text) => isIndonesianOrEnglishOtcBoilerplate(text))) {
     reasons.push("otc_boilerplate");
+  }
+
+  // 4. Cek apakah skema monografi masih versi lama (< CURRENT_MONOGRAPH_SCHEMA_VERSION)
+  if (
+    typeof ingredient.monograph_schema_version === "number" &&
+    ingredient.monograph_schema_version < CURRENT_MONOGRAPH_SCHEMA_VERSION
+  ) {
+    reasons.push("outdated_schema");
   }
 
   return {

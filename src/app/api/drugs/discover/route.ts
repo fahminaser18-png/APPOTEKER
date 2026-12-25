@@ -258,7 +258,9 @@ async function handleDiscover(
     if (error instanceof AiAccessDeniedError) {
       const isDegradableReason =
         error.denied.code === "BYOK_REQUIRED" ||
-        error.denied.code === "DAILY_FEATURE_QUOTA_EXCEEDED";
+        error.denied.code === "DAILY_FEATURE_QUOTA_EXCEEDED" ||
+        error.denied.code === "INVALID_BYOK_KEY" ||
+        error.denied.code === "SERVER_AI_UNAVAILABLE";
 
       if (
         parsed.data.mode === "generic" &&
@@ -300,9 +302,9 @@ async function handleDiscover(
 
         if (cachedFallback && cachedFallback.clinical_synced_at) {
           const upgradeSkippedReason =
-            error.denied.code === "BYOK_REQUIRED"
-              ? "byok_required"
-              : "quota_exceeded";
+            error.denied.code === "DAILY_FEATURE_QUOTA_EXCEEDED"
+              ? "quota_exceeded"
+              : "byok_required";
 
           return NextResponse.json(
             {
@@ -325,6 +327,30 @@ async function handleDiscover(
     }
 
     if (isGeminiProviderAuthError(error)) {
+      const authCachedFallback = upgradeState.matchedCachedIngredient;
+      if (
+        parsed.data.mode === "generic" &&
+        parsed.data.upgradeIfOutdated &&
+        !parsed.data.forceRefresh &&
+        authCachedFallback &&
+        authCachedFallback.clinical_synced_at
+      ) {
+        return NextResponse.json(
+          {
+            found: true,
+            mode: "generic",
+            source: "cache",
+            refreshTriggered: false,
+            ingredient: authCachedFallback,
+            upgradeSkippedReason: "byok_required",
+            ...(upgradeState.latestQuota
+              ? { quota: upgradeState.latestQuota }
+              : {}),
+          },
+          { status: 200, headers: rateHeaders },
+        );
+      }
+
       return NextResponse.json(
         {
           code: "INVALID_BYOK_KEY",

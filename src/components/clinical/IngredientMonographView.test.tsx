@@ -85,6 +85,7 @@ describe("Full-width AppShell & DrugCombinationTabs layout", () => {
     expect(html2).not.toContain("group-data-horizontal/tabs:h-9");
     expect(html2).toMatch(/role="tablist"[^>]*class="[^"]*\bgrid w-full grid-cols-2\b/);
     expect(html2).not.toMatch(/role="tablist"[^>]*class="[^"]*\binline-flex\b/);
+    expect(html2).toMatch(/role="tab"[^>]*class="[^"]*\bmin-w-0\b[^"]*\boverflow-hidden\b/);
 
     const html3 = renderToStaticMarkup(
       <DrugCombinationTabs

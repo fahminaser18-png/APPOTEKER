@@ -1675,6 +1675,13 @@ async function fetchAndPersistClinicalProfile(params: {
         fetchSmpcDosage: async () => null,
       });
 
+  const isRejectedMultiIngredientOpenFda =
+    dosingResolution.rejectedOpenFdaReason === "multi_ingredient_otc_combination" ||
+    dosingResolution.rejectedOpenFdaReason === "multi_ingredient_label";
+  const clinicalOpenFda: OpenFdaLabelData | null = isRejectedMultiIngredientOpenFda
+    ? null
+    : openFda;
+
   const siblingTgaCitations = (siblingTga?.source_citations ?? []).filter((item) => {
     const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
     return src.includes("tga");
@@ -1688,14 +1695,14 @@ async function fetchAndPersistClinicalProfile(params: {
   const basePregnancyProfile =
     existing?.pregnancy_profile ?? siblingTga?.pregnancy_profile ?? null;
 
-  const extractedFdaPregnancy = extractFdaPregnancyProfile(openFda);
-  const extractedFdaLactation = openFda
-    ? extractFdaLactationProfile(openFda)
+  const extractedFdaPregnancy = extractFdaPregnancyProfile(clinicalOpenFda);
+  const extractedFdaLactation = clinicalOpenFda
+    ? extractFdaLactationProfile(clinicalOpenFda)
     : null;
 
   const evidenceRegistry = buildEvidenceRegistry({
     dosingResolution,
-    openFda,
+    openFda: clinicalOpenFda,
     lactMed,
     extractedFdaPregnancy,
     extractedFdaLactation,
@@ -1705,7 +1712,7 @@ async function fetchAndPersistClinicalProfile(params: {
 
   const { combinedSourceText, nonDosingSourceText } = buildCombinedSourceText({
     drugName: canonicalInnName,
-    openFda,
+    openFda: clinicalOpenFda,
     lactMed,
     dosingResolution,
     evidenceRegistry,
@@ -1716,7 +1723,7 @@ async function fetchAndPersistClinicalProfile(params: {
   });
 
   const shouldCallGemini = Boolean(
-    openFda || lactMed || dosingResolution.dosingEvidence,
+    clinicalOpenFda || lactMed || dosingResolution.dosingEvidence,
   );
 
   // Total upstream outage guard: never wipe an already-synced cached row or bump
@@ -1878,11 +1885,11 @@ async function fetchAndPersistClinicalProfile(params: {
   }
 
   const citations: SourceCitation[] = [];
-  if (openFda) {
+  if (clinicalOpenFda) {
     citations.push({
       source: "openFDA",
-      url: openFda.citationUrl,
-      note: openFda.setId ? `SPL Set ID: ${openFda.setId}` : "FDA Drug Label API",
+      url: clinicalOpenFda.citationUrl,
+      note: clinicalOpenFda.setId ? `SPL Set ID: ${clinicalOpenFda.setId}` : "FDA Drug Label API",
     });
   }
   if (lactMed) {
@@ -1925,7 +1932,7 @@ async function fetchAndPersistClinicalProfile(params: {
 
   const resolvedLactationProfile = buildLactationProfile({
     lactMed,
-    openFda,
+    openFda: clinicalOpenFda,
     extractedFdaLactation,
     geminiLactation: summary.lactation_profile,
   });
@@ -1949,7 +1956,7 @@ async function fetchAndPersistClinicalProfile(params: {
           basePregnancyProfile,
           summary.pregnancy_summary_openfda,
           extractedFdaPregnancy,
-          openFda?.citationUrl ?? null,
+          clinicalOpenFda?.citationUrl ?? null,
         );
 
   const sectionCitations = buildFinalSectionCitations({
@@ -1957,7 +1964,7 @@ async function fetchAndPersistClinicalProfile(params: {
     evidenceRegistry,
     dosingResolution,
     dosingProfile,
-    openFda,
+    openFda: clinicalOpenFda,
     extractedFdaPregnancy,
     resolvedLactationProfile,
     finalIndications: summary.indications,
@@ -1976,12 +1983,12 @@ async function fetchAndPersistClinicalProfile(params: {
     route_group: effectiveRouteGroup,
     route_label_id: effectiveRouteLabelId,
     inn_name: existing?.inn_name ?? canonicalInnName,
-    usan_name: existing?.usan_name ?? usanName ?? openFda?.genericNames[0] ?? null,
-    rxcui: existing?.rxcui ?? rxcui ?? openFda?.rxcui ?? null,
+    usan_name: existing?.usan_name ?? usanName ?? clinicalOpenFda?.genericNames[0] ?? null,
+    rxcui: existing?.rxcui ?? rxcui ?? clinicalOpenFda?.rxcui ?? null,
     ...(existing?.atc_code || siblingTga?.atc_code
       ? { atc_code: existing?.atc_code ?? siblingTga?.atc_code ?? null }
       : {}),
-    drug_class: summary.drug_class ?? existing?.drug_class ?? openFda?.pharmClass ?? null,
+    drug_class: summary.drug_class ?? existing?.drug_class ?? clinicalOpenFda?.pharmClass ?? null,
     indications: summary.indications,
     adult_dosing: finalAdultDosing,
     pediatric_dosing: finalPediatricDosing,
@@ -1989,7 +1996,8 @@ async function fetchAndPersistClinicalProfile(params: {
     adverse_effects: finalAdverseEffects,
     pregnancy_profile: finalPregnancyProfile,
     lactation_profile: finalLactationProfile,
-    raw_openfda_interactions: openFda?.drugInteractions || existing?.raw_openfda_interactions || null,
+    raw_openfda_interactions:
+      clinicalOpenFda?.drugInteractions || existing?.raw_openfda_interactions || null,
     source_citations: mergeCitations(
       mergeCitations(existingClinicalCitations, siblingTgaCitations),
       citations,
@@ -2006,8 +2014,8 @@ async function fetchAndPersistClinicalProfile(params: {
       query,
       ...(usanName ? [usanName] : []),
       ...extraSynonyms,
-      ...(openFda?.genericNames ?? []),
-      ...(openFda?.substanceNames ?? []),
+      ...(clinicalOpenFda?.genericNames ?? []),
+      ...(clinicalOpenFda?.substanceNames ?? []),
     ],
     saved.inn_name,
   );

@@ -7,6 +7,7 @@ import {
   type OpenFdaLabelData,
 } from "@/lib/services/drug-lazy-cache";
 import {
+  ACTIVE_INGREDIENT_PREWARM_COLUMNS,
   hasExternalClinicalReference,
   inspectIngredientCompleteness,
   isIndonesianOrEnglishOtcBoilerplate,
@@ -303,6 +304,34 @@ describe("inspectIngredientCompleteness", () => {
     expect(
       inspectIngredientCompleteness(otcBoilerplateRow, { nowMs, refreshIncomplete: true }).reasons,
     ).toContain("otc_boilerplate");
+  });
+
+  it("includes v2 schema columns in ACTIVE_INGREDIENT_PREWARM_COLUMNS and flags monograph_schema_version < 2 when refreshIncomplete is true", () => {
+    expect(ACTIVE_INGREDIENT_PREWARM_COLUMNS).toContain("dosing_profile");
+    expect(ACTIVE_INGREDIENT_PREWARM_COLUMNS).toContain("section_citations");
+    expect(ACTIVE_INGREDIENT_PREWARM_COLUMNS).toContain("monograph_schema_version");
+
+    const v1Row = makeCompleteIngredient({ monograph_schema_version: 1 });
+    expect(
+      inspectIngredientCompleteness(v1Row, { nowMs, refreshIncomplete: true }),
+    ).toEqual({
+      complete: false,
+      reasons: ["outdated_schema"],
+    });
+    expect(
+      inspectIngredientCompleteness(v1Row, { nowMs, refreshIncomplete: false }),
+    ).toEqual({
+      complete: true,
+      reasons: [],
+    });
+
+    const v2Row = makeCompleteIngredient({ monograph_schema_version: 2 });
+    expect(
+      inspectIngredientCompleteness(v2Row, { nowMs, refreshIncomplete: true }),
+    ).toEqual({
+      complete: true,
+      reasons: [],
+    });
   });
 
   it("distinguishes OTC boilerplate from professional clinical Indonesian summaries", () => {

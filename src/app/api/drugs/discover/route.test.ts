@@ -554,4 +554,183 @@ describe("/api/drugs/discover schema v2 auto-upgrade & safe BYOK/quota degradati
     expect(body.ingredient).toMatchObject({ id: "ing-quota-before-transient" });
     expect(body.quota).toEqual(quotaSnapshot);
   });
+
+  it("degrades INVALID_BYOK_KEY and SERVER_AI_UNAVAILABLE cleanly to HTTP 200 cache fallback during lazy upgradeIfOutdated (while preserving errors on forceRefresh)", async () => {
+    const cachedV1 = makeCachedV1Ingredient({ id: "ing-degrade-auth" });
+    const quotaSnapshot = {
+      featureKey: "drug_info" as const,
+      used: 1,
+      remaining: 2,
+      limit: 3,
+      resetAt: "00:00 WIB",
+      resetDate: "2026-12-25",
+    };
+
+    // Case 1: AiAccessDeniedError INVALID_BYOK_KEY during lazy upgrade -> HTTP 200
+    mockDiscoverGenericDrug.mockImplementationOnce(
+      async (
+        _q: string,
+        _deps: unknown,
+        options?: { onCachedRowMatched?: (row: ActiveIngredientRecord) => void },
+      ) => {
+        options?.onCachedRowMatched?.(cachedV1);
+        throw new AiAccessDeniedError({
+          ok: false,
+          status: 403,
+          code: "INVALID_BYOK_KEY",
+          action: "OPEN_BYOK_MODAL",
+          featureKey: "drug_info",
+          error: "Format API key BYOK tidak valid.",
+          quota: null,
+        });
+      },
+    );
+
+    const invalidByokRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+    expect(invalidByokRes.status).toBe(200);
+    expect(await invalidByokRes.json()).toMatchObject({
+      found: true,
+      mode: "generic",
+      source: "cache",
+      refreshTriggered: false,
+      upgradeSkippedReason: "byok_required",
+      ingredient: expect.objectContaining({ id: "ing-degrade-auth" }),
+    });
+
+    // Case 2: AiAccessDeniedError SERVER_AI_UNAVAILABLE during lazy upgrade -> HTTP 200
+    mockDiscoverGenericDrug.mockImplementationOnce(
+      async (
+        _q: string,
+        _deps: unknown,
+        options?: { onCachedRowMatched?: (row: ActiveIngredientRecord) => void },
+      ) => {
+        options?.onCachedRowMatched?.(cachedV1);
+        throw new AiAccessDeniedError({
+          ok: false,
+          status: 503,
+          code: "SERVER_AI_UNAVAILABLE",
+          action: "OPEN_BYOK_MODAL",
+          featureKey: "drug_info",
+          error: "Kunci AI server sementara belum tersedia.",
+          quota: null,
+        });
+      },
+    );
+
+    const serverUnavailableRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+    expect(serverUnavailableRes.status).toBe(200);
+    expect(await serverUnavailableRes.json()).toMatchObject({
+      found: true,
+      mode: "generic",
+      source: "cache",
+      refreshTriggered: false,
+      upgradeSkippedReason: "byok_required",
+      ingredient: expect.objectContaining({ id: "ing-degrade-auth" }),
+    });
+
+    // Case 3: Provider 403 auth error (isGeminiProviderAuthError) after quota consumed -> HTTP 200 + quota
+    mockResolveAiAccess.mockResolvedValueOnce({
+      ok: true,
+      source: "byok",
+      apiKey: "AIzaSy-revoked-user-byok-key-12345",
+      userId: "user-free-1",
+      role: "user",
+      tier: "free",
+      featureKey: "drug_info",
+      quota: quotaSnapshot,
+    });
+    mockCreateDefaultDrugLazyCacheDeps.mockImplementation(
+      (
+        _admin: unknown,
+        opts?: {
+          resolveAiApiKey?: () => Promise<string>;
+          preflightAiAccess?: () => Promise<void>;
+        },
+      ) => ({
+        findLocalIngredient: vi.fn().mockResolvedValue(cachedV1),
+        resolveAiApiKey: opts?.resolveAiApiKey,
+        preflightAiAccess: opts?.preflightAiAccess,
+      }),
+    );
+    mockDiscoverGenericDrug.mockImplementationOnce(
+      async (
+        _q: string,
+        deps: { resolveAiApiKey?: () => Promise<string> },
+        options?: { onCachedRowMatched?: (row: ActiveIngredientRecord) => void },
+      ) => {
+        options?.onCachedRowMatched?.(cachedV1);
+        await deps.resolveAiApiKey?.();
+        const providerAuthErr = Object.assign(
+          new Error("API key not valid. Please pass a valid API key."),
+          { statusCode: 403 },
+        );
+        throw providerAuthErr;
+      },
+    );
+
+    const providerAuthRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+      }),
+    );
+    expect(providerAuthRes.status).toBe(200);
+    expect(await providerAuthRes.json()).toMatchObject({
+      found: true,
+      mode: "generic",
+      source: "cache",
+      refreshTriggered: false,
+      upgradeSkippedReason: "byok_required",
+      ingredient: expect.objectContaining({ id: "ing-degrade-auth" }),
+      quota: quotaSnapshot,
+    });
+
+    // Case 4: forceRefresh=true must NOT degrade INVALID_BYOK_KEY / SERVER_AI_UNAVAILABLE to HTTP 200
+    mockDiscoverGenericDrug.mockRejectedValueOnce(
+      new AiAccessDeniedError({
+        ok: false,
+        status: 503,
+        code: "SERVER_AI_UNAVAILABLE",
+        action: "OPEN_BYOK_MODAL",
+        featureKey: "drug_info",
+        error: "Server AI unavailable.",
+        quota: null,
+      }),
+    );
+    const forcedUnavailableRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+        forceRefresh: true,
+      }),
+    );
+    expect(forcedUnavailableRes.status).toBe(503);
+
+    mockDiscoverGenericDrug.mockRejectedValueOnce(
+      Object.assign(new Error("API key not valid"), { statusCode: 403 }),
+    );
+    const forcedProviderAuthRes = await POST(
+      makePostRequest({
+        mode: "generic",
+        q: "Paracetamol",
+        upgradeIfOutdated: true,
+        forceRefresh: true,
+      }),
+    );
+    expect(forcedProviderAuthRes.status).toBe(403);
+  });
 });

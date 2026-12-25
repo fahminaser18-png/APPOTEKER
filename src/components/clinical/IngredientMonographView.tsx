@@ -1326,7 +1326,7 @@ export function IngredientMonographView({
           error instanceof Error ? error.message : String(error),
         );
       } finally {
-        if (isActive) {
+        if (isMountedRef.current) {
           setUpgradingScopeKey((prev) =>
             prev === upgradeScopeKey ? null : prev,
           );

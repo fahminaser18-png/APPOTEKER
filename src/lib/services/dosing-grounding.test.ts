@@ -1088,4 +1088,181 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
     expect(extracted).toContain("Renal impairment");
     expect(extracted).toContain("CrCl < 30 mL/min");
   });
+
+  it("accepts single-ingredient SmPC dosage-form/route slash phrases while still rejecting multi-ingredient SmPC slash combos", () => {
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/6100/smpc",
+        ["Ceftriaxone"],
+        "Ceftriaxone 1 g Powder for Solution for Injection/Infusion - SmPC",
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/6101/smpc",
+        ["Dexamethasone"],
+        "Dexamethasone 0.1% Eye/Ear Drops - SmPC",
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/6102/smpc",
+        ["Triprolidine"],
+        "Pseudoephedrine / Triprolidine 60 mg / 2.5 mg Tablets - SmPC",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/6103/smpc",
+        ["Amoxicillin"],
+        "Amoxicillin / Clavulanic acid 500 mg / 125 mg Tablets - SmPC",
+      ),
+    ).toBe(false);
+  });
+
+  it("stops extractSmpcProductHeader at 4.1 Therapeutic indications when title is empty so co-therapy text cannot spoof identity", async () => {
+    const coTherapyFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "",
+              url: "https://www.medicines.org.uk/emc/product/7777/smpc",
+              content: "Used with amoxicillin for H. pylori eradication.",
+              raw_content:
+                "## 1. Name of the medicinal product\nClarithromycin 500 mg Film-coated Tablets\n## 4.1 Therapeutic indications\nIn combination with amoxicillin and omeprazole for Helicobacter pylori eradication.\n## 4.2 Posology\nAdults: 500 mg twice daily for 7 days.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const rejected = await fetchTavilySmpcDosage(["Amoxicillin"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: coTherapyFetch as unknown as typeof fetch,
+    });
+    expect(rejected).toBeNull();
+  });
+
+  it("matches nested subsection boundaries case-insensitively without letting '4.2 mg' terminate a dosing chunk", () => {
+    const doc = [
+      "Navigation menu ".repeat(260),
+      "## 4.2 Posology and method of administration",
+      "Adults: start with",
+      "4.2 mg twice daily for severe allergic rhinitis; continue maintenance dose of 8.4 mg/day.",
+      `${"Additional clinical administration detail for adult patients. ".repeat(30)}`,
+      "### PAEDIATRIC POPULATION",
+      "Children 6 to 11 years: 1.25 mg every 6 hours.",
+      "### RENAL IMPAIRMENT",
+      "CrCl < 30 mL/min: reduce daily dose by 50%.",
+      "## 4.3 Contraindications",
+      "Hypersensitivity to active substance.",
+    ].join("\n");
+
+    const extracted = extractTargetedDosageChunks(doc, 1200);
+    expect(extracted).toContain("4.2 mg twice daily");
+    expect(extracted).toContain("maintenance dose of 8.4 mg/day");
+    expect(extracted).toContain("PAEDIATRIC POPULATION");
+    expect(extracted).toContain("1.25 mg every 6 hours");
+    expect(extracted).toContain("RENAL IMPAIRMENT");
+    expect(extracted).toContain("CrCl < 30 mL/min");
+  });
+
+  it("prioritizes completeness over exact slug / EMC preference while keeping them as tie-breakers", async () => {
+    // Pass 2A: complete route-qualified slug beats snippet-only partial exact slug
+    const drugsCompletenessFirst = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Triprolidine Dosage Guide",
+              url: "https://www.drugs.com/dosage/triprolidine.html",
+              content: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+              score: 0.99,
+            },
+            {
+              title: "Triprolidine Oral Dosage Guide",
+              url: "https://www.drugs.com/dosage/triprolidine-oral.html",
+              content: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+              raw_content:
+                "## Usual Adult Dose\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.\n## Usual Pediatric Dose\n6 to 11 years: 1.25 mg every 4 to 6 hours.",
+              score: 0.72,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const drugsWinner = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: drugsCompletenessFirst as unknown as typeof fetch,
+    });
+    expect(drugsWinner?.url).toBe("https://www.drugs.com/dosage/triprolidine-oral.html");
+    expect(drugsWinner?.completeness).toBe("complete");
+
+    // Pass 2B: complete EMA EPAR beats snippet-only partial EMC SmPC
+    const smpcCompletenessFirst = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Domperidone 10 mg Tablets - SmPC",
+              url: "https://www.medicines.org.uk/emc/product/5432/smpc",
+              content: "4.2 Posology: Adults 10 mg up to three times daily.",
+              score: 0.99,
+            },
+            {
+              title: "Domperidone EPAR Product Information",
+              url: "https://www.ema.europa.eu/en/documents/product-information/domperidone-epar-product-information_en.pdf",
+              content: "4.2 Posology: Adults 10 mg up to three times daily.",
+              raw_content:
+                "## 4.2 Posology and method of administration\nAdults and adolescents >= 12 years: 10 mg up to three times daily; maximum dose 30 mg/day.\n## Renal impairment\nReduce dosing frequency.",
+              score: 0.75,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const smpcWinner = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: smpcCompletenessFirst as unknown as typeof fetch,
+    });
+    expect(smpcWinner?.url).toContain("ema.europa.eu");
+    expect(smpcWinner?.completeness).toBe("complete");
+
+    // Pass 2B tie-breaker: among equal 'complete' candidates, EMC SmPC beats EMA EPAR
+    const smpcTieBreaker = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Domperidone EPAR Product Information",
+              url: "https://www.ema.europa.eu/en/documents/product-information/domperidone-epar-product-information_en.pdf",
+              raw_content:
+                "## 4.2 Posology\nAdults: 10 mg up to three times daily; maximum dose 30 mg/day.",
+              score: 0.99,
+            },
+            {
+              title: "Domperidone 10 mg Tablets - SmPC",
+              url: "https://www.medicines.org.uk/emc/product/5432/smpc",
+              raw_content:
+                "## 4.2 Posology\nAdults: 10 mg up to three times daily; maximum dose 30 mg/day.",
+              score: 0.75,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const tieWinner = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: smpcTieBreaker as unknown as typeof fetch,
+    });
+    expect(tieWinner?.url).toBe("https://www.medicines.org.uk/emc/product/5432/smpc");
+  });
 });

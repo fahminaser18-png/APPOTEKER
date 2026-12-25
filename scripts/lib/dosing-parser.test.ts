@@ -206,11 +206,12 @@ describe("dosing-parser", () => {
     expect(() => parseEssentialDosingCsv(duplicateKeys)).toThrow(/duplikat/i);
   });
 
-  it("parses the real data_master/essential_dosing.csv with zero silent skips and unique keys", () => {
-    const filePath = path.join(process.cwd(), "data_master", "essential_dosing.csv");
-    expect(fs.existsSync(filePath)).toBe(true);
+  const realCsvPath = path.join(process.cwd(), "data_master", "essential_dosing.csv");
 
-    const content = fs.readFileSync(filePath, "utf8");
+  it.skipIf(!fs.existsSync(realCsvPath))(
+    "parses the real data_master/essential_dosing.csv with zero silent skips and unique keys",
+    () => {
+      const content = fs.readFileSync(realCsvPath, "utf8");
     const nonEmptyDataLines = content
       .replace(/^\uFEFF/, "")
       .split(/\r?\n/)

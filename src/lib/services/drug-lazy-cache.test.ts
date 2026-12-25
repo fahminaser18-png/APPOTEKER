@@ -1982,77 +1982,118 @@ describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 La
     expect(result.ingredient.monograph_schema_version).toBe(2);
   });
 
-  it("blocks rejected OTC Cold & Flu combo openFDA dosage from Gemini prompt and grounds dosing via Pass 2A Drugs.com", async () => {
+  it("blocks BOTH dosing and non-dosing fields from rejected multi-ingredient OTC combo openFDA labels while grounding via Pass 2A + LactMed + TGA", async () => {
+    const existingTgaRow = makeIngredient({
+      id: "ing-trip-tga",
+      slug: "triprolidine",
+      inn_name: "Triprolidine",
+      usan_name: "Triprolidine",
+      rxcui: "10862",
+      pregnancy_profile: {
+        source: "TGA Australia",
+        category: "A",
+        safety_statement: "Digunakan luas pada kehamilan tanpa bukti peningkatan malformasi.",
+      },
+      source_citations: [
+        {
+          source: "TGA Australia",
+          url: "https://www.tga.gov.au/products/medicines/find-information-about-medicine/prescribing-medicines-pregnancy-database",
+        },
+      ],
+      raw_openfda_interactions: null,
+      clinical_synced_at: null,
+    });
+
     const summarizeMock = vi.fn().mockResolvedValue({
-      drug_class: "Analgesik & Antipiretik",
-      indications: "Meredakan demam dan nyeri.",
-      adult_dosing: "500–1000 mg setiap 4–6 jam. Maksimal 4000 mg per hari.",
-      pediatric_dosing: "10–15 mg/kg setiap 4–6 jam.",
-      renal_hepatic_adjustment: "Kurangi dosis pada gangguan hati berat.",
+      drug_class: "Antihistamin H1 generasi pertama",
+      indications: "Meredakan gejala rinitis alergi dan pilek.",
+      adult_dosing: "2,5 mg setiap 4–6 jam. Maksimal 10 mg per hari.",
+      pediatric_dosing: "1,25 mg setiap 4–6 jam pada anak 6–11 tahun.",
+      renal_hepatic_adjustment: "Gunakan dengan hati-hati pada gangguan hati berat.",
       adverse_effects: {
         common: [],
-        serious: ["Hepatotoksisitas"],
-        summary: "Risiko kerusakan hati pada dosis berlebih.",
+        serious: [],
+        summary: "Informasi tidak tersedia pada referensi",
       },
       lactation_profile: {
-        safety_level: "Data tidak tersedia",
-        summary: "Informasi tidak tersedia pada referensi",
-        infant_monitoring: null,
+        safety_level: "Waspada",
+        summary: "Kadar triprolidine pada ASI sangat rendah; pantau kantuk pada bayi.",
+        infant_monitoring: "Pantau kantuk atau iritabilitas pada bayi.",
       },
       pregnancy_summary_openfda: null,
       adult_regimens: [
         {
-          indication: "Nyeri & Demam",
+          indication: "Rinitis alergi",
           route: "Oral",
-          dose: "500–1000 mg",
+          dose: "2,5 mg",
           interval: "tiap 4–6 jam",
-          maxDose: "4000 mg/hari",
+          maxDose: "10 mg/hari",
           notes: null,
         },
       ],
       pediatric_regimens: [
         {
-          indication: "Nyeri & Demam Anak",
+          indication: "Rinitis alergi (6–11 tahun)",
           route: "Oral",
-          dose: "10–15 mg/kg",
+          dose: "1,25 mg",
           interval: "tiap 4–6 jam",
           maxDose: null,
           notes: null,
         },
       ],
       section_evidence_ids: {
-        indications: ["E1_IND"],
+        // Even if the LLM attempts to emit E1_* IDs, they MUST NOT exist in the evidence registry
+        indications: ["E1_IND", "E2"],
         adult_dosing: ["E2"],
         pediatric_dosing: ["E2"],
         renal_hepatic_adjustment: ["E2"],
         adverse_effects: ["E1_AE"],
-        pregnancy_fda: [],
-        lactation: [],
+        pregnancy_fda: ["E1_PREG"],
+        lactation: ["E4", "E1_LACT"],
       },
     });
 
     const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(existingTgaRow),
       validateWithRxNav: vi.fn().mockResolvedValue({
-        rxcui: "161",
-        canonicalName: "Acetaminophen",
-        synonyms: ["Paracetamol"],
+        rxcui: "10862",
+        canonicalName: "Triprolidine",
+        synonyms: ["Triprolidin"],
       }),
       fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
         makeOpenFdaLabel({
           setId: "otc-combo-1",
+          citationUrl: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=otc-combo-1",
           productType: "HUMAN OTC DRUG",
           brandNames: ["DAYQUIL COLD AND FLU"],
-          genericNames: ["ACETAMINOPHEN, DEXTROMETHORPHAN, PHENYLEPHRINE"],
-          substanceNames: ["ACETAMINOPHEN", "DEXTROMETHORPHAN HYDROBROMIDE", "PHENYLEPHRINE"],
+          genericNames: ["ACETAMINOPHEN, DEXTROMETHORPHAN, PHENYLEPHRINE, TRIPROLIDINE"],
+          substanceNames: [
+            "ACETAMINOPHEN",
+            "DEXTROMETHORPHAN HYDROBROMIDE",
+            "PHENYLEPHRINE",
+            "TRIPROLIDINE HYDROCHLORIDE",
+          ],
+          pharmClass: "Multi-Symptom Cough and Cold Combination",
+          indicationsAndUsage: "Temporarily relieves multi-symptom cold and flu cough and fever.",
           dosageAndAdministration:
             "Night Severe Cold & Flu: Take 2 liquicaps with water every 4 hours. Do not take more than 8 liquicaps in 24 hours.",
           dosageAndAdministrationTable: "Age | 2 liquicaps every 4 hours",
           pediatricUse: "Children under 12 years: do not use DayQuil caplets.",
-          adverseReactions: "Liver warning: severe liver damage may occur.",
-          pregnancy: "",
-          nursingMothers: "",
+          adverseReactions: "COMBO_LEAK_LIVER_WARNING: severe acetaminophen hepatotoxicity may occur.",
+          pregnancy: "Pregnancy Category C. COMBO_LEAK_PREGNANCY phenylephrine vasoconstriction in animal studies.",
+          teratogenicEffects: "COMBO_LEAK_TERATOGENIC dextromethorphan animal study.",
+          pregnancyOrBreastFeeding: "COMBO_LEAK_PREG_BF excreted in human milk with phenylephrine.",
+          lactation: "8.2 Lactation: COMBO_LEAK_LACTATION phenylephrine may decrease milk production.",
+          nursingMothers: "COMBO_LEAK_NURSING_MOTHERS dextromethorphan excreted in milk.",
+          drugInteractions: "COMBO_LEAK_INTERACTION: Do not use with MAOIs due to dextromethorphan serotonin syndrome.",
         }),
       ),
+      fetchLactMed: vi.fn().mockResolvedValue({
+        accessionId: "NBK501234",
+        title: "Triprolidine",
+        summaryText: "Small amounts of triprolidine are excreted into breastmilk; monitor infant for drowsiness.",
+        citationUrl: "https://www.ncbi.nlm.nih.gov/books/NBK501234/",
+      }),
       resolveMultiPassDosing: vi.fn().mockResolvedValue({
         sourceTier: "drugs_com",
         completeness: "complete",
@@ -2064,59 +2105,302 @@ describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 La
           tier: "drugs_com",
           source: "Drugs.com Dosage",
           sectionLabel: "Usual Adult & Pediatric Dose",
-          url: "https://www.drugs.com/dosage/acetaminophen.html",
-          text: "Usual Adult Dose: 500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.\nUsual Pediatric Dose: 10 to 15 mg/kg every 4 to 6 hours.\nLiver Dose Adjustments: reduce dose in severe hepatic impairment.",
+          url: "https://www.drugs.com/dosage/triprolidine.html",
+          text: "Usual Adult Dose for Allergic Rhinitis: 2.5 mg every 4 to 6 hours. Maximum 10 mg/day.\nUsual Pediatric Dose (6 to 11 years): 1.25 mg every 4 to 6 hours.\nLiver Dose Adjustments: use with caution in severe hepatic impairment.",
           completeness: "complete",
-          quoteSnippet: "500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.",
+          quoteSnippet: "2.5 mg every 4 to 6 hours. Maximum 10 mg/day.",
         },
         supplementaryDosingEvidence: null,
         dosingSourceText:
-          "Usual Adult Dose: 500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.\nUsual Pediatric Dose: 10 to 15 mg/kg every 4 to 6 hours.\nLiver Dose Adjustments: reduce dose in severe hepatic impairment.",
+          "Usual Adult Dose for Allergic Rhinitis: 2.5 mg every 4 to 6 hours. Maximum 10 mg/day.\nUsual Pediatric Dose (6 to 11 years): 1.25 mg every 4 to 6 hours.\nLiver Dose Adjustments: use with caution in severe hepatic impairment.",
         evidenceSources: [
           {
             id: "E2",
             source: "Drugs.com Dosage",
             sectionLabel: "Usual Adult & Pediatric Dose",
-            url: "https://www.drugs.com/dosage/acetaminophen.html",
+            url: "https://www.drugs.com/dosage/triprolidine.html",
             tier: "drugs_com",
-            quoteSnippet: "500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.",
+            quoteSnippet: "2.5 mg every 4 to 6 hours. Maximum 10 mg/day.",
           },
         ],
       }),
       summarizeWithGemini: summarizeMock,
     });
 
-    const result = await discoverGenericDrug("Paracetamol", deps);
+    const result = await discoverGenericDrug("Triprolidine", deps);
 
     expect(result.found).toBe(true);
     if (!result.found) return;
 
     const combinedText = summarizeMock.mock.calls[0]?.[0]?.combinedSourceText as string;
+    // Neither dosing NOR non-dosing fields from the multi-ingredient combo may enter the Gemini prompt
     expect(combinedText).not.toContain("liquicaps");
     expect(combinedText).not.toContain("Night Severe Cold");
     expect(combinedText).not.toContain("DayQuil caplets");
+    expect(combinedText).not.toContain("multi-symptom cold and flu");
+    expect(combinedText).not.toContain("Multi-Symptom Cough and Cold");
+    expect(combinedText).not.toContain("COMBO_LEAK_LIVER_WARNING");
+    expect(combinedText).not.toContain("COMBO_LEAK_PREGNANCY");
+    expect(combinedText).not.toContain("COMBO_LEAK_TERATOGENIC");
+    expect(combinedText).not.toContain("COMBO_LEAK_PREG_BF");
+    expect(combinedText).not.toContain("COMBO_LEAK_LACTATION");
+    expect(combinedText).not.toContain("COMBO_LEAK_NURSING_MOTHERS");
+    expect(combinedText).not.toContain("E1_IND");
+    expect(combinedText).not.toContain("E1_AE");
+    expect(combinedText).not.toContain("E1_PREG");
+    expect(combinedText).not.toContain("E1_LACT");
+    expect(combinedText).not.toContain("E1_DOS");
+
+    // Pass 2A (E2) and LactMed (E4) ARE cleanly present
     expect(combinedText).toContain("[EVIDENCE ID: E2]");
-    expect(combinedText).toContain("4000 mg/day");
+    expect(combinedText).toContain("10 mg/day");
+    expect(combinedText).toContain("[EVIDENCE ID: E4]");
+    expect(combinedText).toContain("triprolidine are excreted into breastmilk");
+
+    // Multi-ingredient combo drugInteractions, pregnancy, lactation, citations, and synonyms must NOT leak
+    expect(result.ingredient.raw_openfda_interactions).toBeNull();
+    expect(result.ingredient.pregnancy_profile).toMatchObject({
+      source: "TGA Australia",
+      category: "A",
+      fda: {
+        format: "unavailable",
+        category: null,
+        raw_text: null,
+        source_url: null,
+      },
+    });
+    expect(result.ingredient.lactation_profile).toMatchObject({
+      source: "lactmed",
+      accession_id: "NBK501234",
+      openfda_url: null,
+      raw_text: null,
+    });
+    expect(
+      result.ingredient.source_citations.some((c) => c.source.toLowerCase().includes("openfda")),
+    ).toBe(false);
+    expect(result.ingredient.source_citations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "Drugs.com Dosage",
+          url: "https://www.drugs.com/dosage/triprolidine.html",
+        }),
+        expect.objectContaining({
+          source: "NCBI LactMed",
+          url: "https://www.ncbi.nlm.nih.gov/books/NBK501234/",
+        }),
+        expect.objectContaining({
+          source: "TGA Australia",
+        }),
+      ]),
+    );
+
+    const serializedSectionCitations = JSON.stringify(result.ingredient.section_citations ?? {});
+    expect(serializedSectionCitations).not.toContain("otc-combo-1");
+    expect(serializedSectionCitations).not.toContain("openfda_dailymed");
+    expect(result.ingredient.section_citations?.pregnancy_fda).toBeUndefined();
+    expect(result.ingredient.section_citations?.adverse_effects).toBeUndefined();
+    expect(result.ingredient.section_citations?.adult_dosing?.[0]).toMatchObject({
+      source: "Drugs.com Dosage",
+      tier: "drugs_com",
+      url: "https://www.drugs.com/dosage/triprolidine.html",
+    });
+    expect(result.ingredient.section_citations?.lactation?.[0]).toMatchObject({
+      source: "NCBI LactMed",
+      tier: "lactmed",
+      url: "https://www.ncbi.nlm.nih.gov/books/NBK501234/",
+    });
+    expect(result.ingredient.section_citations?.pregnancy_tga?.[0]).toMatchObject({
+      source: "TGA Australia",
+      tier: "tga",
+    });
+
+    // Multi-ingredient co-ingredients must not be persisted as synonyms of Triprolidine
+    const synonymCall = (deps.upsertSynonyms as ReturnType<typeof vi.fn>).mock.calls[0];
+    const savedSynonyms = (synonymCall?.[1] as string[] | undefined) ?? [];
+    expect(savedSynonyms.join(" ").toLowerCase()).not.toContain("dextromethorphan");
+    expect(savedSynonyms.join(" ").toLowerCase()).not.toContain("phenylephrine");
 
     expect(result.ingredient.dosing_profile).toMatchObject({
       sourceTier: "drugs_com",
       completeness: "complete",
       rejectedOpenFdaCombo: true,
     });
-    expect(result.ingredient.section_citations?.adult_dosing?.[0]).toMatchObject({
-      source: "Drugs.com Dosage",
-      tier: "drugs_com",
-      url: "https://www.drugs.com/dosage/acetaminophen.html",
-    });
-    expect(result.ingredient.source_citations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          source: "Drugs.com Dosage",
-          url: "https://www.drugs.com/dosage/acetaminophen.html",
-        }),
-      ]),
-    );
     expect(result.ingredient.needs_review).toBe(false);
+  });
+
+  it("blocks non-dosing fields for rejected Rx multi_ingredient_label while allowing non-dosing fields for single-ingredient otc_unit_only_without_strength", async () => {
+    const rxComboSummarize = vi.fn().mockResolvedValue({
+      drug_class: "Antibakteri",
+      indications: "Infeksi bakteri sensitif.",
+      adult_dosing: "500 mg tiap 8 jam.",
+      pediatric_dosing: "Informasi tidak tersedia pada referensi",
+      renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+      adverse_effects: { common: [], serious: [], summary: "Informasi tidak tersedia pada referensi" },
+      lactation_profile: {
+        safety_level: "Data tidak tersedia",
+        summary: "Informasi tidak tersedia pada referensi",
+        infant_monitoring: null,
+      },
+      pregnancy_summary_openfda: null,
+      adult_regimens: [],
+      pediatric_regimens: [],
+    });
+
+    const rxComboDeps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "723",
+        canonicalName: "Amoxicillin",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "rx-combo-amox-clav",
+          productType: "HUMAN PRESCRIPTION DRUG",
+          genericNames: ["AMOXICILLIN AND CLAVULANATE POTASSIUM"],
+          substanceNames: ["AMOXICILLIN", "CLAVULANATE POTASSIUM"],
+          indicationsAndUsage: "RX_COMBO_LEAK beta-lactamase producing strains.",
+          adverseReactions: "RX_COMBO_LEAK cholestatic jaundice from clavulanate.",
+          drugInteractions: "RX_COMBO_LEAK interaction.",
+        }),
+      ),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "smpc_uk_ema",
+        completeness: "complete",
+        rejectedOpenFdaCombo: true,
+        rejectedOpenFdaReason: "multi_ingredient_label",
+        curatedDosing: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: {
+          tier: "smpc_uk_ema",
+          source: "SmPC UK/EMA",
+          sectionLabel: "Section 4.2 Posology",
+          url: "https://www.medicines.org.uk/emc/product/3333/smpc",
+          text: "4.2 Posology: Adults: 500 mg every 8 hours.",
+          completeness: "complete",
+          quoteSnippet: "Adults: 500 mg every 8 hours.",
+        },
+        supplementaryDosingEvidence: null,
+        dosingSourceText: "4.2 Posology: Adults: 500 mg every 8 hours.",
+        evidenceSources: [
+          {
+            id: "E3",
+            source: "SmPC UK/EMA",
+            sectionLabel: "Section 4.2 Posology",
+            url: "https://www.medicines.org.uk/emc/product/3333/smpc",
+            tier: "smpc_uk_ema",
+            quoteSnippet: "Adults: 500 mg every 8 hours.",
+          },
+        ],
+      }),
+      summarizeWithGemini: rxComboSummarize,
+    });
+
+    const rxComboResult = await discoverGenericDrug("Amoxicillin", rxComboDeps);
+    expect(rxComboResult.found).toBe(true);
+    if (rxComboResult.found) {
+      const rxPrompt = rxComboSummarize.mock.calls[0]?.[0]?.combinedSourceText as string;
+      expect(rxPrompt).not.toContain("RX_COMBO_LEAK");
+      expect(rxComboResult.ingredient.raw_openfda_interactions).toBeNull();
+      expect(
+        rxComboResult.ingredient.source_citations.some((c) =>
+          c.source.toLowerCase().includes("openfda"),
+        ),
+      ).toBe(false);
+    }
+
+    // Single-ingredient otc_unit_only_without_strength blocks ONLY dosing, preserving non-dosing single-ingredient sections
+    const otcSingleSummarize = vi.fn().mockResolvedValue({
+      drug_class: "Antihistamin",
+      indications: "Meredakan gejala alergi.",
+      adult_dosing: "2,5 mg tiap 4–6 jam.",
+      pediatric_dosing: "Informasi tidak tersedia pada referensi",
+      renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+      adverse_effects: { common: ["Kantuk"], serious: [], summary: "Dapat menyebabkan kantuk." },
+      lactation_profile: {
+        safety_level: "Data tidak tersedia",
+        summary: "Informasi tidak tersedia pada referensi",
+        infant_monitoring: null,
+      },
+      pregnancy_summary_openfda: null,
+      adult_regimens: [],
+      pediatric_regimens: [],
+      section_evidence_ids: {
+        indications: ["E1_IND"],
+        adult_dosing: ["E2"],
+        adverse_effects: ["E1_AE"],
+      },
+    });
+
+    const otcSingleDeps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "10862",
+        canonicalName: "Triprolidine",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "otc-single-unit-only",
+          citationUrl: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=otc-single-unit-only",
+          productType: "HUMAN OTC DRUG",
+          brandNames: ["Allergy Relief"],
+          genericNames: ["TRIPROLIDINE HYDROCHLORIDE"],
+          substanceNames: ["TRIPROLIDINE HYDROCHLORIDE"],
+          indicationsAndUsage: "SINGLE_OTC_IND: Temporarily relieves sneezing and runny nose.",
+          dosageAndAdministration: "Adults: take 1 caplet every 6 hours. Do not take more than 4 caplets.",
+          adverseReactions: "SINGLE_OTC_AE: May cause marked drowsiness.",
+          pregnancy: "",
+          nursingMothers: "",
+        }),
+      ),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "drugs_com",
+        completeness: "complete",
+        rejectedOpenFdaCombo: true,
+        rejectedOpenFdaReason: "otc_unit_only_without_strength",
+        curatedDosing: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: {
+          tier: "drugs_com",
+          source: "Drugs.com Dosage",
+          sectionLabel: "Usual Adult & Pediatric Dose",
+          url: "https://www.drugs.com/dosage/triprolidine.html",
+          text: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+          completeness: "complete",
+          quoteSnippet: "2.5 mg every 4 to 6 hours.",
+        },
+        supplementaryDosingEvidence: null,
+        dosingSourceText: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+        evidenceSources: [
+          {
+            id: "E2",
+            source: "Drugs.com Dosage",
+            sectionLabel: "Usual Adult & Pediatric Dose",
+            url: "https://www.drugs.com/dosage/triprolidine.html",
+            tier: "drugs_com",
+            quoteSnippet: "2.5 mg every 4 to 6 hours.",
+          },
+        ],
+      }),
+      summarizeWithGemini: otcSingleSummarize,
+    });
+
+    const otcSingleResult = await discoverGenericDrug("Triprolidine", otcSingleDeps);
+    expect(otcSingleResult.found).toBe(true);
+    if (otcSingleResult.found) {
+      const singlePrompt = otcSingleSummarize.mock.calls[0]?.[0]?.combinedSourceText as string;
+      expect(singlePrompt).not.toContain("1 caplet");
+      expect(singlePrompt).toContain("SINGLE_OTC_IND");
+      expect(singlePrompt).toContain("SINGLE_OTC_AE");
+      expect(otcSingleResult.ingredient.section_citations?.indications?.[0]?.tier).toBe(
+        "openfda_dailymed",
+      );
+      expect(otcSingleResult.ingredient.section_citations?.adverse_effects?.[0]?.tier).toBe(
+        "openfda_dailymed",
+      );
+      expect(otcSingleResult.ingredient.section_citations?.adult_dosing?.[0]?.tier).toBe(
+        "drugs_com",
+      );
+    }
   });
 
   it("flags needs_review = true when Gemini hallucinates a dose inside structured adult_regimens", async () => {

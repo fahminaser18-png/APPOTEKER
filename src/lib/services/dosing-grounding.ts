@@ -522,6 +522,19 @@ const SMPC_NON_DRUG_SLASH_TOKENS = new Set([
   "iv",
   "im",
   "sc",
+  "injection",
+  "infusion",
+  "eye",
+  "ear",
+  "nasal",
+  "topical",
+  "rectal",
+  "vaginal",
+  "solution",
+  "suspension",
+  "cream",
+  "ointment",
+  "gel",
   "adult",
   "adults",
   "pediatric",
@@ -833,13 +846,33 @@ const CHUNK_MARKER_RULES: ReadonlyArray<{
 
 const MAX_SINGLE_SPAN_CHARS = 2_400;
 
+const NAMED_SECTION_BOUNDARY_REGEX = new RegExp(
+  "\\n[ \\t]*(?:#{0,6}[ \\t]*)?(?:\\*{1,3}|_{1,3})?[ \\t]*(?:usual\\s+(?:adult|pediatric)\\s+dose|(?:renal|liver|hepatic)\\s+dose\\s+adjustments?|(?:renal|hepatic)\\s+impairment|(?:paediatric|pediatric)\\s+population|dose\\s+adjustments?|precautions|dialysis|other\\s+comments)\\b",
+  "i",
+);
+
 function buildSectionBoundaryRegex(headingLevel: number): RegExp {
   const headingPattern =
     headingLevel > 0 ? `#{1,${headingLevel}}\\s` : `#{1,6}\\s`;
   const optPrefix = "(?:#{0,6}[ \\t]*)?(?:\\*{1,3}|_{1,3})?[ \\t]*";
+  // Keep numbered SmPC section checks case-sensitive (and 3+ letter titles)
+  // so wrapped dosage lines like "\n4.2 mg" never falsely terminate a chunk.
   return new RegExp(
-    `\\n[ \\t]*(?:${headingPattern}|${optPrefix}(?:4\\.\\d+|5\\.\\d+)\\.?\\s+[A-Z]|${optPrefix}(?:Usual\\s+(?:Adult|Pediatric)\\s+Dose|(?:Renal|Liver|Hepatic)\\s+Dose\\s+Adjustments?|(?:Renal|Hepatic)\\s+impairment|(?:Paediatric|Pediatric)\\s+population|Dose\\s+Adjustments?|Precautions|Dialysis|Other\\s+Comments)\\b)`,
+    `\\n[ \\t]*(?:${headingPattern}|${optPrefix}(?:4\\.\\d+|5\\.\\d+)\\.?\\s+[A-Z][A-Za-z]{2,})`,
   );
+}
+
+function findNextSectionBoundaryIndex(
+  rest: string,
+  headingLevel: number,
+): number | null {
+  const structuralMatch = buildSectionBoundaryRegex(headingLevel).exec(rest);
+  const namedMatch = NAMED_SECTION_BOUNDARY_REGEX.exec(rest);
+
+  if (structuralMatch && namedMatch) {
+    return Math.min(structuralMatch.index, namedMatch.index);
+  }
+  return structuralMatch?.index ?? namedMatch?.index ?? null;
 }
 
 interface TextSpan {
@@ -894,10 +927,11 @@ export function extractTargetedDosageChunks(
         afterHeaderPos,
         Math.min(cleaned.length, lineStart + MAX_SINGLE_SPAN_CHARS),
       );
-      const boundaryMatch = buildSectionBoundaryRegex(headingLevel).exec(rest);
-      const spanEnd = boundaryMatch
-        ? afterHeaderPos + boundaryMatch.index
-        : Math.min(cleaned.length, lineStart + MAX_SINGLE_SPAN_CHARS);
+      const boundaryIndex = findNextSectionBoundaryIndex(rest, headingLevel);
+      const spanEnd =
+        boundaryIndex !== null
+          ? afterHeaderPos + boundaryIndex
+          : Math.min(cleaned.length, lineStart + MAX_SINGLE_SPAN_CHARS);
 
       if (spanEnd > lineStart) {
         rawSpans.push({
@@ -1459,7 +1493,7 @@ function extractSmpcProductHeader(rawContent: string): string {
   if (!trimmed) return "";
   const head = trimmed.slice(0, 350);
   const stopIdx = head.search(
-    /\n[ \t]*(?:#{0,6}[ \t]*)?(?:\*{1,3}|_{1,3})?[ \t]*(?:4\.[2-9]\b|contraindications|interaction\s+with\s+other\s+medicinal)/i,
+    /\n[ \t]*(?:#{0,6}[ \t]*)?(?:\*{1,3}|_{1,3})?[ \t]*(?:4\.[1-9]\b|therapeutic\s+indications|contraindications|interaction\s+with\s+other\s+medicinal)/i,
   );
   return stopIdx >= 0 ? head.slice(0, stopIdx).trim() : head.trim();
 }
@@ -1499,7 +1533,6 @@ export async function fetchTavilyDrugsComDosage(
     url: string;
     isExactSlugMatch: boolean;
     isDosagePath: boolean;
-    hasRawContent: boolean;
     score: number;
     text: string;
     completeness: DosingCompleteness;
@@ -1544,7 +1577,6 @@ export async function fetchTavilyDrugsComDosage(
       url,
       isExactSlugMatch,
       isDosagePath,
-      hasRawContent,
       score,
       text,
       completeness,
@@ -1554,11 +1586,11 @@ export async function fetchTavilyDrugsComDosage(
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
-    if (a.isExactSlugMatch !== b.isExactSlugMatch) {
-      return a.isExactSlugMatch ? -1 : 1;
-    }
     if (a.completeness !== b.completeness) {
       return COMPLETENESS_RANK[a.completeness] - COMPLETENESS_RANK[b.completeness];
+    }
+    if (a.isExactSlugMatch !== b.isExactSlugMatch) {
+      return a.isExactSlugMatch ? -1 : 1;
     }
     if (b.score !== a.score) return b.score - a.score;
     if (a.isDosagePath !== b.isDosagePath) return a.isDosagePath ? -1 : 1;
@@ -1662,6 +1694,9 @@ export async function fetchTavilySmpcDosage(
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
+    if (a.completeness !== b.completeness) {
+      return COMPLETENESS_RANK[a.completeness] - COMPLETENESS_RANK[b.completeness];
+    }
     if (a.isEmcSmpc !== b.isEmcSmpc) return a.isEmcSmpc ? -1 : 1;
     if (a.hasRawContent !== b.hasRawContent) return a.hasRawContent ? -1 : 1;
     if (a.hasPosologyMarker !== b.hasPosologyMarker) {

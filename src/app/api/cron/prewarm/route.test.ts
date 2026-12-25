@@ -795,4 +795,48 @@ describe("Smart candidate priority ordering: linked -> popular -> remaining (TGA
     expect(albendazoleIdx).toBeGreaterThan(metforminIdx);
     expect(candidates[albendazoleIdx]?.tier).toBe("remaining");
   });
+
+  it("queues synced monograph_schema_version=1 rows for schema v2 upgrade when refreshIncomplete is true", async () => {
+    const v1Row = makeIngredient({
+      id: "ing-v1-schema",
+      slug: "paracetamol-oral",
+      inn_name: "Paracetamol",
+      monograph_schema_version: 1,
+    });
+    const v2Row = makeIngredient({
+      id: "ing-v2-schema",
+      slug: "amoxicillin-oral",
+      inn_name: "Amoxicillin",
+      monograph_schema_version: 2,
+    });
+
+    const lazyDeps = createMockLazyCacheDeps();
+    const res = await handleCronPrewarmPost(
+      makeCronRequest({
+        authorization: `Bearer ${TEST_CRON_SECRET}`,
+        body: { limit: 2, priority: "all", refreshIncomplete: true },
+      }),
+      {
+        getCronSecret: () => TEST_CRON_SECRET,
+        getGeminiApiKey: () => "server-gemini-test-key",
+        loadCandidates: vi.fn().mockResolvedValue([
+          { queryName: "Amoxicillin", existing: v2Row, tier: "linked" },
+          { queryName: "Paracetamol", existing: v1Row, tier: "linked" },
+        ]),
+        createLazyCacheDeps: () => lazyDeps,
+        delayMs: 0,
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.status).toBe("completed");
+    expect(json.processed).toBe(1);
+    expect(json.results).toHaveLength(1);
+    expect(json.results[0]).toMatchObject({
+      drug: "Paracetamol",
+      outcome: "succeeded",
+      reasons: ["outdated_schema"],
+    });
+  });
 });
