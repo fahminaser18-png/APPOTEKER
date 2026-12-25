@@ -58,7 +58,6 @@ import {
   extractHtmlTableToClinicalText,
   fetchTavilyDrugsComDosage,
   fetchTavilySmpcDosage,
-  loadCuratedLocalDosing,
   resolveMultiPassDosingEvidence,
   type MultiPassDosingInput,
   type MultiPassDosingResolution,
@@ -4140,8 +4139,6 @@ export function createDefaultDrugLazyCacheDeps(
     fetchLactMed: fetchNcbiLactMed,
     resolveMultiPassDosing: (input) =>
       resolveMultiPassDosingEvidence(input, {
-        supabaseAdmin,
-        loadCurated: (params) => loadCuratedLocalDosing(supabaseAdmin, params),
         fetchDrugsComDosage: (drugNames, routeGroup) =>
           fetchTavilyDrugsComDosage(drugNames, routeGroup),
         fetchSmpcDosage: (drugNames, routeGroup) =>

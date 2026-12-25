@@ -331,7 +331,9 @@ describe("SectionCitationFooter & MonographAccordionCard primitives", () => {
     expect(html).toContain('href="https://www.drugs.com/dosage/acetaminophen.html"');
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
-    expect(html).toContain("500 to 1000 mg every 4 to 6 hours.");
+    expect(html).not.toContain("500 to 1000 mg every 4 to 6 hours.");
+    expect(html).not.toMatch(/<p[\s>]/i);
+    expect(html).not.toContain("“");
     expect(html).not.toContain("javascript:");
     expect(html).not.toContain("Malicious Source");
     expect(html).not.toContain("Data URI Source");

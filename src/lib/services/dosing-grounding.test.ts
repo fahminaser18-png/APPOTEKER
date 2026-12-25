@@ -428,24 +428,12 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
     expect(result?.evidenceSources[0]?.id).toBe("E0");
   });
 
-  it("Pass 0 hit returns curated_local complete and calls neither Pass 2A nor Pass 2B", async () => {
-    const fetchDrugsComSpy = vi.fn();
-    const fetchSmpcSpy = vi.fn();
-
-    const curatedStub = {
+  it("skips Pass 0 curated_local completely and proceeds straight to Pass 1/2A/2B (zero curated override)", async () => {
+    const loadCuratedSpy = vi.fn().mockResolvedValue({
       profile: {
         sourceTier: "curated_local" as const,
         completeness: "complete" as const,
-        adultRegimens: [
-          {
-            indication: "Rinitis alergi",
-            route: "Oral",
-            dose: "2.5 mg",
-            interval: "tiap 4–6 jam",
-            maxDose: "10 mg/hari",
-            notes: null,
-          },
-        ],
+        adultRegimens: [],
         pediatricRegimens: [],
         renalHepaticSummary: null,
         isCuratedVerified: true,
@@ -453,30 +441,23 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
         verifiedAt: "2026-12-20T00:00:00Z",
         rejectedOpenFdaCombo: false,
       },
-      adultDosingText: "Rinitis alergi: 2.5 mg tiap 4–6 jam; maks 10 mg/hari.",
+      adultDosingText: "Override lokal tidak boleh dipakai.",
       pediatricDosingText: null,
       renalHepaticText: null,
-      citations: [
-        {
-          source: "Kurasi Klinis Apoteker",
-          sectionLabel: "Dosis Terverifikasi Apoteker",
-          url: "https://www.drugs.com/dosage/triprolidine.html",
-          tier: "curated_local" as const,
-          verifiedAt: "2026-12-20T00:00:00Z",
-        },
-      ],
-      evidenceSources: [
-        {
-          id: "E0",
-          source: "Kurasi Klinis Apoteker",
-          sectionLabel: "Dosis Terverifikasi Apoteker",
-          url: "https://www.drugs.com/dosage/triprolidine.html",
-          tier: "curated_local" as const,
-          verifiedAt: "2026-12-20T00:00:00Z",
-        },
-      ],
-      sourceText: "Rinitis alergi: 2.5 mg tiap 4–6 jam; maks 10 mg/hari.",
-    };
+      citations: [],
+      evidenceSources: [],
+      sourceText: "Override lokal tidak boleh dipakai.",
+    });
+    const fetchDrugsComSpy = vi.fn().mockResolvedValue({
+      tier: "drugs_com" as const,
+      source: "Drugs.com Dosage",
+      sectionLabel: "Usual Adult Dose",
+      url: "https://www.drugs.com/dosage/triprolidine.html",
+      text: "Usual Adult Dose: 2.5 mg orally every 4 to 6 hours; max 10 mg/day.",
+      completeness: "complete" as const,
+      quoteSnippet: "2.5 mg orally every 4 to 6 hours.",
+    });
+    const fetchSmpcSpy = vi.fn();
 
     const res = await resolveMultiPassDosingEvidence(
       {
@@ -488,17 +469,19 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
         openFda: null,
       },
       {
-        loadCurated: async () => curatedStub,
+        loadCurated: loadCuratedSpy,
         fetchDrugsComDosage: fetchDrugsComSpy,
         fetchSmpcDosage: fetchSmpcSpy,
       },
     );
 
-    expect(res.sourceTier).toBe("curated_local");
-    expect(res.completeness).toBe("complete");
-    expect(res.curatedDosing).toEqual(curatedStub);
-    expect(res.evidenceSources.map((s) => s.id)).toEqual(["E0"]);
-    expect(fetchDrugsComSpy).not.toHaveBeenCalled();
+    expect(loadCuratedSpy).not.toHaveBeenCalled();
+    expect(res.sourceTier).toBe("drugs_com");
+    expect(res.curatedDosing).toBeNull();
+    expect(res.dosingEvidence?.url).toBe(
+      "https://www.drugs.com/dosage/triprolidine.html",
+    );
+    expect(fetchDrugsComSpy).toHaveBeenCalledTimes(1);
     expect(fetchSmpcSpy).not.toHaveBeenCalled();
   });
 

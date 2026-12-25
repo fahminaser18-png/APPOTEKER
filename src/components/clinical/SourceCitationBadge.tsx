@@ -199,36 +199,24 @@ export function SectionCitationFooter({
     );
   }
 
-  const primarySnippet =
-    verifiedCitations.find((c) => Boolean(c.quoteSnippet))?.quoteSnippet ?? null;
-
   return (
     <footer
       className={cn(
-        "flex flex-col gap-2 border-t border-border bg-muted/25 px-5 py-3 md:px-6",
+        "flex flex-wrap items-center gap-2 border-t border-border bg-muted/25 px-5 py-3 md:px-6",
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-muted-foreground">
-          Sumber terverifikasi:
-        </span>
-        {verifiedCitations.map((citation, index) => (
-          <SourceCitationBadge
-            key={`${citation.source}-${citation.sectionLabel}-${citation.url}-${index}`}
-            source={citation.source}
-            sectionLabel={citation.sectionLabel || null}
-            url={citation.url}
-            note={citation.quoteSnippet ?? null}
-          />
-        ))}
-      </div>
-
-      {primarySnippet ? (
-        <p className="max-w-[68ch] text-xs leading-relaxed text-muted-foreground">
-          “{primarySnippet}”
-        </p>
-      ) : null}
+      <span className="text-xs font-medium text-muted-foreground">
+        Sumber terverifikasi:
+      </span>
+      {verifiedCitations.map((citation, index) => (
+        <SourceCitationBadge
+          key={`${citation.source}-${citation.sectionLabel}-${citation.url}-${index}`}
+          source={citation.source}
+          sectionLabel={citation.sectionLabel || null}
+          url={citation.url}
+        />
+      ))}
     </footer>
   );
 }

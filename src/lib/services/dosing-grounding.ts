@@ -1798,8 +1798,7 @@ function toRegisteredExternalEvidence(
 }
 
 /**
- * Resolves clinical dosing evidence across the 4-pass hierarchy:
- * - Pass 0: Verified curated local rules (`essential_dosing_rules`, deterministic)
+ * Resolves clinical dosing evidence across the 3-pass hierarchy:
  * - Pass 1: openFDA / DailyMed SPL (with HTML table extraction & anti-OTC-combo guard)
  * - Pass 2A: Drugs.com `/dosage/` or `/pro/` (fallback or pediatric/renal enrichment)
  * - Pass 2B: UK/EMA SmPC (`medicines.org.uk`, `ema.europa.eu`, `products.mhra.gov.uk`)
@@ -1822,13 +1821,6 @@ export async function resolveMultiPassDosingEvidence(
     input.usanName,
     ...(input.extraDrugNames ?? []),
   ]);
-
-  const loadCuratedFn =
-    deps.loadCurated ??
-    (deps.supabaseAdmin
-      ? (params: LoadCuratedLocalDosingParams) =>
-          loadCuratedLocalDosing(deps.supabaseAdmin!, params)
-      : async () => null);
 
   const fetchDrugsComFn =
     deps.fetchDrugsComDosage ??
@@ -1859,35 +1851,6 @@ export async function resolveMultiPassDosingEvidence(
   const openFdaUsableForDosing = Boolean(
     input.openFda && openFdaCheck.usable && openFdaHasDosingContent,
   );
-
-  // --- Pass 0: Curated Local Verified Rules ---
-  if (input.ingredientId?.trim()) {
-    try {
-      const curated = await loadCuratedFn({
-        ingredientId: input.ingredientId.trim(),
-        routeGroup,
-      });
-      if (curated) {
-        return {
-          sourceTier: "curated_local",
-          completeness: curated.profile.completeness,
-          rejectedOpenFdaCombo,
-          rejectedOpenFdaReason,
-          curatedDosing: curated,
-          openFdaUsableForDosing,
-          dosingEvidence: null,
-          supplementaryDosingEvidence: null,
-          dosingSourceText: curated.sourceText,
-          evidenceSources: curated.evidenceSources,
-        };
-      }
-    } catch (error) {
-      console.warn(
-        `[dosing-grounding] Pass 0 kurasi lokal gagal untuk ${input.innName}:`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  }
 
   // --- Pass 1: openFDA / DailyMed SPL ---
   if (openFdaUsableForDosing && input.openFda) {
