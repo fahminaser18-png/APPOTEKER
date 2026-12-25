@@ -229,6 +229,11 @@ export interface MultiPassDosingResolution {
   supplementaryDosingEvidence: ExternalDosingEvidence | null;
   dosingSourceText: string;
   evidenceSources: RegisteredEvidenceSource[];
+  /**
+   * Terisi bila monografi jatuh ke Pass 3 (label resmi Rx Fixed-Dose Combination)
+   * karena zat aktif tidak memiliki monografi tunggal (mis. Sacubitril -> "Sacubitril / Valsartan").
+   */
+  rxFdcCombinationLabel?: string | null;
 }
 
 interface RawCuratedDosingRow {
@@ -280,6 +285,30 @@ function toSpaceNormalized(input: string): string {
     .trim();
 }
 
+const MULTI_COMPONENT_SPLIT_REGEX = /\s*(?:\/|\+|&)\s*|\s+\band\b\s+/i;
+
+function buildComponentSlugVariants(component: string): string[] {
+  const variants = new Set<string>();
+  const addSlug = (value: string | null | undefined) => {
+    if (!value) return;
+    const slug = toSlugToken(value);
+    if (slug.length >= 2) variants.add(slug);
+  };
+
+  addSlug(component);
+  const stripped = stripPharmaceuticalSalts(component);
+  if (stripped) addSlug(stripped);
+
+  const normalized = normalizeDrugIngredient(component);
+  if (normalized) {
+    addSlug(normalized.usanName);
+    addSlug(normalized.norm);
+    addSlug(normalized.displayName);
+  }
+
+  return Array.from(variants).slice(0, 4);
+}
+
 function buildNormalizedDrugCandidates(drugNames: string[]): {
   slugs: string[];
   phrases: string[];
@@ -301,6 +330,42 @@ function buildNormalizedDrugCandidates(drugNames: string[]): {
     if (!trimmed) continue;
 
     pushCandidate(trimmed);
+
+    const comboParts = MULTI_COMPONENT_SPLIT_REGEX.test(trimmed)
+      ? trimmed
+          .split(MULTI_COMPONENT_SPLIT_REGEX)
+          .map((part) => normalizeWhitespace(part))
+          .filter((part) => part.length >= 2)
+      : [];
+
+    if (comboParts.length >= 2) {
+      const partVariantLists = comboParts.map(buildComponentSlugVariants);
+      const emitAndJoined = (orderedLists: string[][]) => {
+        let combos: string[] = [""];
+        for (const variants of orderedLists) {
+          if (variants.length === 0) return;
+          const next: string[] = [];
+          for (const prefix of combos) {
+            for (const variant of variants) {
+              next.push(prefix ? `${prefix}-and-${variant}` : variant);
+              if (next.length >= 24) break;
+            }
+            if (next.length >= 24) break;
+          }
+          combos = next;
+        }
+        for (const joinedSlug of combos) {
+          slugSet.add(joinedSlug);
+          phraseSet.add(joinedSlug.replace(/-/g, " "));
+        }
+      };
+
+      emitAndJoined(partVariantLists);
+      if (partVariantLists.length === 2) {
+        emitAndJoined([partVariantLists[1]!, partVariantLists[0]!]);
+      }
+      continue;
+    }
 
     const stripped = stripPharmaceuticalSalts(trimmed);
     if (stripped) {
@@ -1421,6 +1486,23 @@ function pickPrimaryDrugQueryName(
   if (cleaned.length === 0) return null;
 
   const first = cleaned[0]!;
+  if (MULTI_COMPONENT_SPLIT_REGEX.test(first)) {
+    const parts = first
+      .split(MULTI_COMPONENT_SPLIT_REGEX)
+      .map((part) => normalizeWhitespace(part))
+      .filter((part) => part.length >= 2);
+    if (parts.length >= 2) {
+      const normalizedParts = parts.map((part) => {
+        const norm = normalizeDrugIngredient(part);
+        if (norm) {
+          return preferUsan ? norm.usanName : norm.displayName;
+        }
+        return stripPharmaceuticalSalts(part) || part;
+      });
+      return normalizedParts.join("/");
+    }
+  }
+
   const normalized = normalizeDrugIngredient(first);
   if (normalized) {
     return preferUsan ? normalized.usanName : normalized.displayName;
@@ -1818,6 +1900,34 @@ function openFdaNeedsPediatricOrRenalEnrichment(
   return !hasPediatricDetail || !hasRenalDetail;
 }
 
+function toTitleCaseClinicalName(raw: string): string {
+  return normalizeWhitespace(raw)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function formatRxFdcCombinationLabel(label: OpenFdaLabelData): string {
+  const genericCandidate = label.genericNames.find((name) =>
+    /\s+\band\b\s+|\/|\+|,|;/i.test(name),
+  );
+  const rawComponents = genericCandidate
+    ? genericCandidate.split(/\s+\band\b\s+|\s*[\/+,;]\s*/i)
+    : label.substanceNames;
+
+  const formatted = dedupeDrugNameList(
+    rawComponents
+      .map((part) => toTitleCaseClinicalName(part))
+      .filter((part) => part.length >= 2),
+  );
+
+  if (formatted.length > 0) {
+    return formatted.join(" / ");
+  }
+  return toTitleCaseClinicalName(label.genericNames[0] ?? label.brandNames[0] ?? "Kombinasi Tetap");
+}
+
 function toRegisteredExternalEvidence(
   id: "E2" | "E3",
   evidence: ExternalDosingEvidence,
@@ -1953,6 +2063,7 @@ export async function resolveMultiPassDosingEvidence(
       supplementaryDosingEvidence,
       dosingSourceText: combinedDosingSourceText,
       evidenceSources,
+      rxFdcCombinationLabel: null,
     };
   }
 
@@ -1972,6 +2083,7 @@ export async function resolveMultiPassDosingEvidence(
         supplementaryDosingEvidence: null,
         dosingSourceText: pass2A.text,
         evidenceSources: registered ? [registered] : [],
+        rxFdcCombinationLabel: null,
       };
     }
   } catch (error) {
@@ -1997,6 +2109,7 @@ export async function resolveMultiPassDosingEvidence(
         supplementaryDosingEvidence: null,
         dosingSourceText: pass2B.text,
         evidenceSources: registered ? [registered] : [],
+        rxFdcCombinationLabel: null,
       };
     }
   } catch (error) {
@@ -2004,6 +2117,89 @@ export async function resolveMultiPassDosingEvidence(
       `[dosing-grounding] Pass 2B SmPC UK/EMA gagal untuk ${input.innName}:`,
       error instanceof Error ? error.message : String(error),
     );
+  }
+
+  // --- Pass 3: Official Rx Fixed-Dose Combination Fallback ---
+  // Aktif HANYA bila zat aktif tidak memiliki monografi tunggal di openFDA (Pass 1),
+  // Drugs.com (Pass 2A), maupun SmPC UK/EMA (Pass 2B) — mis. Sacubitril (Sacubitril / Valsartan),
+  // Clavulanic acid, Tazobactam, Carbidopa. TETAP memblokir 100% kombinasi OTC.
+  const isEligibleRxFdcFallback = Boolean(
+    input.openFda &&
+      rejectedOpenFdaReason === "multi_ingredient_label" &&
+      !(input.openFda.productType ?? "").toUpperCase().includes("OTC") &&
+      openFdaHasDosingContent,
+  );
+
+  if (isEligibleRxFdcFallback && input.openFda) {
+    const rxFdcCombinationLabel = formatRxFdcCombinationLabel(input.openFda);
+    const openFdaDosingText = buildOpenFdaDosingText(input.openFda);
+    const dailyMedUrl = buildDailyMedSectionUrl(
+      input.openFda.setId,
+      input.openFda.citationUrl,
+    );
+    const evidenceSources: RegisteredEvidenceSource[] = [];
+
+    if (isVerifiedHttpUrl(dailyMedUrl)) {
+      evidenceSources.push({
+        id: "E1_DOS",
+        source: "US FDA / DailyMed",
+        sectionLabel: "Dosage and Administration",
+        url: dailyMedUrl,
+        tier: "openfda_dailymed",
+        quoteSnippet: buildQuoteSnippet(
+          input.openFda.dosageAndAdministration ||
+            input.openFda.dosageAndAdministrationTable ||
+            openFdaDosingText,
+        ),
+      });
+    }
+
+    let supplementaryDosingEvidence: ExternalDosingEvidence | null = null;
+    let combinedDosingSourceText = openFdaDosingText;
+
+    if (openFdaNeedsPediatricOrRenalEnrichment(input.openFda, openFdaDosingText)) {
+      const fdcQueryNames = dedupeDrugNameList([
+        rxFdcCombinationLabel.replace(/\s*\/\s*/g, "/"),
+        rxFdcCombinationLabel.replace(/\s*\/\s*/g, " and "),
+      ]);
+      if (fdcQueryNames.length > 0) {
+        try {
+          const enrichment = await fetchDrugsComFn(fdcQueryNames, routeGroup);
+          if (enrichment) {
+            supplementaryDosingEvidence = enrichment;
+            combinedDosingSourceText = `${openFdaDosingText}\n\n[Supplementary Drugs.com Dosage]\n${enrichment.text}`;
+            const registeredSupp = toRegisteredExternalEvidence("E2", enrichment);
+            if (registeredSupp) {
+              evidenceSources.push(registeredSupp);
+            }
+          }
+        } catch (error) {
+          console.warn(
+            `[dosing-grounding] Pass 3 pengayaan Drugs.com FDC gagal untuk ${rxFdcCombinationLabel}:`,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+    }
+
+    const completeness: DosingCompleteness =
+      openFdaDosingText.length < 60 && !supplementaryDosingEvidence
+        ? "partial"
+        : "complete";
+
+    return {
+      sourceTier: "openfda_dailymed",
+      completeness,
+      rejectedOpenFdaCombo: false,
+      rejectedOpenFdaReason: null,
+      curatedDosing: null,
+      openFdaUsableForDosing: true,
+      dosingEvidence: null,
+      supplementaryDosingEvidence,
+      dosingSourceText: combinedDosingSourceText,
+      evidenceSources,
+      rxFdcCombinationLabel,
+    };
   }
 
   // --- Fallback: Unavailable ---
@@ -2018,5 +2214,6 @@ export async function resolveMultiPassDosingEvidence(
     supplementaryDosingEvidence: null,
     dosingSourceText: "",
     evidenceSources: [],
+    rxFdcCombinationLabel: null,
   };
 }

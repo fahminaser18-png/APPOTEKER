@@ -3281,4 +3281,153 @@ describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 La
     expect(systemPrompt).toMatch(/E2/);
     expect(systemPrompt).toMatch(/Bahasa Indonesia/i);
   });
+
+  it("adds explicit Rx FDC disclosure rule to system prompt when rxFdcCombinationLabel is provided and normalizes slash combo queries for openFDA", async () => {
+    const { systemPrompt } = buildClinicalMonographPrompts({
+      drugName: "Sacubitril",
+      combinedSourceText: "ENTRESTO (sacubitril and valsartan)",
+      routeGroup: "oral",
+      routeLabelId: "Oral",
+      rxFdcCombinationLabel: "Sacubitril / Valsartan",
+    });
+
+    expect(systemPrompt).toMatch(/kombinasi tetap/i);
+    expect(systemPrompt).toContain("Sacubitril / Valsartan");
+
+    const seenUrls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seenUrls.push(url);
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              set_id: "000dc81d-ab91-450c-8eae-8eb74e72296f",
+              openfda: {
+                product_type: ["HUMAN PRESCRIPTION DRUG"],
+                brand_name: ["ENTRESTO"],
+                generic_name: ["SACUBITRIL AND VALSARTAN"],
+                substance_name: ["SACUBITRIL", "VALSARTAN"],
+                route: ["ORAL"],
+              },
+              dosage_and_administration: ["49/51 mg twice daily."],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const label = await fetchOpenFdaLabelByGeneric("sacubitril/valsartan", {
+        routeGroup: "oral",
+      });
+      expect(label?.setId).toBe("000dc81d-ab91-450c-8eae-8eb74e72296f");
+      expect(
+        seenUrls.some((u) =>
+          decodeURIComponent(u).toLowerCase().includes("sacubitril and valsartan"),
+        ),
+      ).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("uses Pass 3 Rx FDC fallback end-to-end for Sacubitril without leaking partner drug synonyms or combo RxCUI", async () => {
+    const savedSynonyms: string[] = [];
+    const summarizeSpy = vi.fn().mockResolvedValue({
+      drug_class: "Neprilysin Inhibitor (dalam kombinasi ARNI)",
+      indications:
+        "Gagal jantung kronis (kombinasi tetap Sacubitril / Valsartan) untuk menurunkan risiko kematian kardiovaskular dan rawat inap.",
+      adult_dosing:
+        "Kombinasi tetap Sacubitril / Valsartan: dosis awal 49/51 mg oral dua kali sehari, dititrasi menjadi 97/103 mg dua kali sehari.",
+      pediatric_dosing:
+        "Kombinasi tetap Sacubitril / Valsartan pada anak ≥1 tahun: 1,6 mg/kg dua kali sehari hingga 3,1 mg/kg dua kali sehari.",
+      renal_hepatic_adjustment:
+        "Gangguan ginjal berat (eGFR < 30 mL/min/1.73 m2): mulai 24/26 mg dua kali sehari.",
+      adverse_effects: {
+        common: ["Hipotensi", "Hiperkalemia"],
+        serious: ["Angioedema"],
+        summary: "Hipotensi dan angioedema pada kombinasi tetap Sacubitril / Valsartan.",
+      },
+      lactation_profile: {
+        safety_level: "Waspada" as const,
+        summary: "Data terbatas pada ASI; pantau bayi.",
+        infant_monitoring: "Pantau tekanan darah dan tanda intoleransi bayi.",
+      },
+      pregnancy_summary_openfda:
+        "Obat yang bekerja pada sistem renin-angiotensin dapat menyebabkan toksisitas janin pada kombinasi tetap Sacubitril / Valsartan.",
+      adult_regimens: [
+        {
+          indication: "Gagal jantung kronis (kombinasi tetap Sacubitril / Valsartan)",
+          route: "Oral",
+          dose: "49/51 mg dua kali sehari (target 97/103 mg dua kali sehari)",
+          frequency: "Tiap 12 jam",
+          maxDose: "97/103 mg dua kali sehari",
+          notes: "Berlaku pada kombinasi tetap Sacubitril / Valsartan",
+        },
+      ],
+      pediatric_regimens: [],
+      section_evidence_ids: {
+        indications: ["E1_IND"],
+        adult_dosing: ["E1_DOS"],
+        pediatric_dosing: ["E1_DOS"],
+        renal_hepatic_adjustment: ["E1_DOS"],
+        adverse_effects: ["E1_AE"],
+        pregnancy_fda: ["E1_PREG"],
+        lactation: ["E4"],
+      },
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "1656328",
+        canonicalName: "Sacubitril",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "000dc81d-ab91-450c-8eae-8eb74e72296f",
+          productType: "HUMAN PRESCRIPTION DRUG",
+          brandNames: ["ENTRESTO"],
+          genericNames: ["SACUBITRIL AND VALSARTAN"],
+          substanceNames: ["SACUBITRIL", "VALSARTAN"],
+          rxcui: "1656354",
+          indicationsAndUsage:
+            "ENTRESTO (sacubitril and valsartan) is indicated to reduce the risk of cardiovascular death and hospitalization for heart failure.",
+          dosageAndAdministration:
+            "Starting dose 49/51 mg orally twice daily; target maintenance dose 97/103 mg twice daily.",
+          pediatricUse:
+            "Pediatric patients 1 year and older: 1.6 mg/kg twice daily up to 3.1 mg/kg twice daily.",
+          specificPopulations:
+            "Severe renal impairment (eGFR < 30 mL/min/1.73 m2): start at 24/26 mg twice daily.",
+          pregnancy:
+            "Drugs that act directly on the renin-angiotensin system can cause fetal toxicity.",
+        }),
+      ),
+      upsertSynonyms: vi.fn().mockImplementation(async (_id: string, terms: string[]) => {
+        savedSynonyms.push(...terms);
+      }),
+      summarizeWithGemini: summarizeSpy,
+    });
+
+    const result = await discoverGenericDrug("Sacubitril", deps);
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(summarizeSpy).toHaveBeenCalledTimes(1);
+      const summarizeArg = summarizeSpy.mock.calls[0]?.[0];
+      expect(summarizeArg?.rxFdcCombinationLabel).toBe("Sacubitril / Valsartan");
+      expect(summarizeArg?.combinedSourceText).toContain("KONTEKS LABEL KOMBINASI TETAP");
+
+      expect(result.ingredient.rxcui).toBe("1656328");
+      expect(result.ingredient.usan_name?.toLowerCase()).not.toContain("valsartan");
+      expect(result.ingredient.dosing_profile).toMatchObject({
+        sourceTier: "openfda_dailymed",
+        rejectedOpenFdaCombo: false,
+      });
+      expect(result.ingredient.indications).toContain("Gagal jantung kronis");
+      expect(savedSynonyms.join(" ").toLowerCase()).not.toContain("valsartan");
+    }
+  });
 });

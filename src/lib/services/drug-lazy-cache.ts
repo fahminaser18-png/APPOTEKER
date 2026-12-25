@@ -330,6 +330,7 @@ export interface DrugLazyCacheDeps {
     combinedSourceText: string;
     routeGroup?: RouteGroup;
     routeLabelId?: string;
+    rxFdcCombinationLabel?: string | null;
     apiKey?: string | null;
     deprioritizeModelIds?: readonly string[];
     attemptTimeoutMs?: number;
@@ -1137,6 +1138,13 @@ function buildCombinedSourceText(params: {
     );
   }
 
+  // --- Rx Fixed-Dose Combination Fallback Context (Pass 3) ---
+  if (dosingResolution.rxFdcCombinationLabel) {
+    const fdcNote = `KONTEKS LABEL KOMBINASI TETAP (Rx FDC): Zat aktif "${drugName}" tidak memiliki monografi dosis tunggal terpisah; referensi US FDA / DailyMed di bawah ini berasal dari produk kombinasi tetap resmi "${dosingResolution.rxFdcCombinationLabel}". Jelaskan secara eksplisit pada ringkasan klinis bahwa indikasi, dosis, dan profil keamanan berlaku pada kombinasi tetap tersebut.`;
+    sections.push(fdcNote);
+    nonDosingSections.push(fdcNote);
+  }
+
   // --- Indications & Pharmacologic Class (openFDA) ---
   if (openFda) {
     if (openFda.pharmClass) {
@@ -1747,6 +1755,9 @@ async function fetchAndPersistClinicalProfile(params: {
       combinedSourceText,
       routeGroup: effectiveRouteGroup,
       routeLabelId: effectiveRouteLabelId,
+      ...(dosingResolution.rxFdcCombinationLabel
+        ? { rxFdcCombinationLabel: dosingResolution.rxFdcCombinationLabel }
+        : {}),
       apiKey: resolvedApiKey,
       ...(deprioritizeModelIds?.length ? { deprioritizeModelIds } : {}),
       ...(attemptTimeoutMs ? { attemptTimeoutMs } : {}),
@@ -1976,6 +1987,8 @@ async function fetchAndPersistClinicalProfile(params: {
 
   const syncedAtIso = new Date(deps.now()).toISOString();
 
+  const isRxFdcFallback = Boolean(dosingResolution.rxFdcCombinationLabel);
+
   const saved = await deps.upsertIngredient({
     id: existing?.id,
     slug: effectiveSlug,
@@ -1983,8 +1996,14 @@ async function fetchAndPersistClinicalProfile(params: {
     route_group: effectiveRouteGroup,
     route_label_id: effectiveRouteLabelId,
     inn_name: existing?.inn_name ?? canonicalInnName,
-    usan_name: existing?.usan_name ?? usanName ?? clinicalOpenFda?.genericNames[0] ?? null,
-    rxcui: existing?.rxcui ?? rxcui ?? clinicalOpenFda?.rxcui ?? null,
+    usan_name:
+      existing?.usan_name ??
+      usanName ??
+      (isRxFdcFallback ? null : clinicalOpenFda?.genericNames[0] ?? null),
+    rxcui:
+      existing?.rxcui ??
+      rxcui ??
+      (isRxFdcFallback ? null : clinicalOpenFda?.rxcui ?? null),
     ...(existing?.atc_code || siblingTga?.atc_code
       ? { atc_code: existing?.atc_code ?? siblingTga?.atc_code ?? null }
       : {}),
@@ -2014,8 +2033,8 @@ async function fetchAndPersistClinicalProfile(params: {
       query,
       ...(usanName ? [usanName] : []),
       ...extraSynonyms,
-      ...(clinicalOpenFda?.genericNames ?? []),
-      ...(clinicalOpenFda?.substanceNames ?? []),
+      ...(!isRxFdcFallback ? (clinicalOpenFda?.genericNames ?? []) : []),
+      ...(!isRxFdcFallback ? (clinicalOpenFda?.substanceNames ?? []) : []),
     ],
     saved.inn_name,
   );
@@ -2936,7 +2955,16 @@ export async function fetchOpenFdaLabelByGeneric(
   const safe = sanitizeOpenFdaTerm(term);
   if (safe.length < 2) return null;
 
-  const isMultiComponentQuery = /\band\b|\/|\+/i.test(safe);
+  const isMultiComponentQuery = /\band\b|\/|\+|&/i.test(safe);
+  const openFdaSearchTerm = isMultiComponentQuery
+    ? normalizeWhitespace(safe.replace(/\s*(?:\/|\+|&)\s*/g, " and "))
+    : safe;
+  const comboQueryParts = isMultiComponentQuery
+    ? openFdaSearchTerm
+        .split(/\s+\band\b\s+/i)
+        .map((part) => normalizeWhitespace(part))
+        .filter((part) => part.length >= 2)
+    : [];
   const preferSingleIngredient = !isMultiComponentQuery;
   const requestedRoute = isSpecificRouteGroup(options?.routeGroup)
     ? options.routeGroup
@@ -2951,12 +2979,17 @@ export async function fetchOpenFdaLabelByGeneric(
       : items;
 
     return options?.strictNameValidation
-      ? routeFiltered.filter((item) =>
-          matchesTermStrictly(
-            [...(item.openfda?.generic_name ?? []), ...(item.openfda?.substance_name ?? [])],
-            safe,
-          ),
-        )
+      ? routeFiltered.filter((item) => {
+          const haystack = [
+            ...(item.openfda?.generic_name ?? []),
+            ...(item.openfda?.substance_name ?? []),
+          ];
+          if (matchesTermStrictly(haystack, openFdaSearchTerm)) return true;
+          if (comboQueryParts.length >= 2) {
+            return comboQueryParts.every((part) => matchesTermStrictly(haystack, part));
+          }
+          return false;
+        })
       : routeFiltered;
   };
 
@@ -2973,7 +3006,7 @@ export async function fetchOpenFdaLabelByGeneric(
   };
 
   // Prioritas 1a: Label profesional (HUMAN PRESCRIPTION DRUG) kecocokan persis nama generik + filter rute ketat
-  const exactRxBase = `openfda.generic_name.exact:"${safe.toUpperCase()}" AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+  const exactRxBase = `openfda.generic_name.exact:"${openFdaSearchTerm.toUpperCase()}" AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
   const exactRxClause = routeClause ? `${exactRxBase} AND ${routeClause}` : exactRxBase;
   const exactRxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
     buildOpenFdaUrl(exactRxClause, 5),
@@ -2989,7 +3022,7 @@ export async function fetchOpenFdaLabelByGeneric(
   // Prioritas 1b: Query Rx lebih luas (untuk bentuk garam seperti Cetirizine -> Cetirizine Hydrochloride) bila 1a kosong atau belum kaya data klinis
   const hasRichExactRx = rxCandidates.some(hasRichClinicalLabel);
   if (!hasRichExactRx) {
-    const broadRxBase = `(openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
+    const broadRxBase = `(openfda.generic_name:"${openFdaSearchTerm}" OR openfda.substance_name:"${openFdaSearchTerm}") AND openfda.product_type:"HUMAN PRESCRIPTION DRUG"`;
     const broadRxClause = routeClause ? `${broadRxBase} AND ${routeClause}` : broadRxBase;
     const broadRxJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
       buildOpenFdaUrl(broadRxClause, 5),
@@ -3017,10 +3050,10 @@ export async function fetchOpenFdaLabelByGeneric(
 
   // Prioritas 2: Fallback ke label non-Rx / OTC hanya jika benar-benar tidak ada label Rx zat tunggal
   // WAJIB tetap mempertahankan filter rute agar label oral dan topikal tidak pernah saling menimpa!
-  const fallbackBase = `(openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}")`;
+  const fallbackBase = `(openfda.generic_name:"${openFdaSearchTerm}" OR openfda.substance_name:"${openFdaSearchTerm}")`;
   const fallbackClause = routeClause
     ? `${fallbackBase} AND ${routeClause}`
-    : `openfda.generic_name:"${safe}" OR openfda.substance_name:"${safe}"`;
+    : `openfda.generic_name:"${openFdaSearchTerm}" OR openfda.substance_name:"${openFdaSearchTerm}"`;
   const fallbackJson = await fetchJsonSafe<{ results?: RawOpenFdaResult[] }>(
     buildOpenFdaUrl(fallbackClause, 5),
   );
@@ -3561,6 +3594,7 @@ export function buildClinicalMonographPrompts(input: {
   combinedSourceText: string;
   routeGroup?: RouteGroup;
   routeLabelId?: string;
+  rxFdcCombinationLabel?: string | null;
 }): { systemPrompt: string; userPrompt: string } {
   const effectiveRouteGroup = normalizeRouteGroup(input.routeGroup);
   const hasSpecificRoute = isSpecificRouteGroup(effectiveRouteGroup);
@@ -3581,6 +3615,16 @@ export function buildClinicalMonographPrompts(input: {
       ]
     : [];
 
+  const rxFdcLabel = input.rxFdcCombinationLabel?.trim() || "";
+  const rxFdcRuleNumber = hasSpecificRoute ? 10 : 9;
+  const rxFdcSafetyRules = rxFdcLabel
+    ? [
+        `${rxFdcRuleNumber}. KONTEKS KOMBINASI TETAP RESEP (Rx FDC: ${rxFdcLabel}):`,
+        `   - Zat aktif "${input.drugName}" tidak memiliki monografi monoterapi terpisah; teks referensi resmi berasal dari label kombinasi tetap ${rxFdcLabel}.`,
+        `   - Tetap ekstrak seluruh indikasi, dosis dewasa, dosis pediatrik, penyesuaian ginjal/hati, efek samping, dan profil kehamilan secara lengkap sesuai referensi, DAN nyatakan secara eksplisit dalam Bahasa Indonesia bahwa dosis/profil klinis tersebut berlaku pada kombinasi tetap ${rxFdcLabel} (bukan monoterapi).`,
+      ]
+    : [];
+
   const systemPrompt = [
     "Anda adalah apoteker klinis senior yang menyusun ringkasan monografi obat untuk sistem pendukung keputusan klinis (CDSS) dalam Bahasa Indonesia baku kefarmasian.",
     "AUDIENS & GAYA BAHASA PROFESIONAL (WAJIB):",
@@ -3597,6 +3641,7 @@ export function buildClinicalMonographPrompts(input: {
     "7. REGIMEN DOSIS TERSTRUKTUR LENGKAP (adult_regimens & pediatric_regimens): Bila referensi memuat dosis dewasa atau pediatrik, WAJIB ekstrak SEMUA indikasi/regimen dosis yang tersedia tanpa membatasi jumlahnya dan tanpa menghapus indikasi sekunder (mis. bila ada 8–15 indikasi di Drugs.com, masukkan semuanya ke dalam array). Pertahankan SEMUA angka, rentang, interval, dan satuan klinis secara persis tanpa menghitung ulang. Kembalikan array kosong [] hanya bila sama sekali tidak ada data dosis pada seluruh sumber. Apabila bagian PEDIATRIC USE (E1_DOS / openFDA) hanya memuat disclaimer seperti 'have not been conducted' / 'has not been established' tanpa angka dosis, tetapi SUPPLEMENTARY DOSING (E2 / Drugs.com) memuat dosis pediatrik konkret, WAJIB gunakan dosis pediatrik dari E2 untuk pediatric_dosing & pediatric_regimens dan petakan section_evidence_ids.pediatric_dosing ke ['E2'] (bukan E1_DOS). Seluruh ringkasan teks klinis (adult_dosing, pediatric_dosing, renal_hepatic_adjustment) WAJIB ditulis dalam Bahasa Indonesia — dilarang menyalin kalimat bahasa Inggris mentah.",
     "8. SITASI BERBASIS EVIDENCE ID (section_evidence_ids — ZERO URL HALLUCINATION): Untuk setiap bagian (indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_fda, lactation), pilih HANYA kode ID bukti yang tertulis pada tag [EVIDENCE ID: ...] di dalam <REFERENCE_DATA> (mis. E0, E1_IND, E1_DOS, E1_AE, E1_PREG, E1_LACT, E2, E3, E4). DILARANG KERAS menulis URL, tautan, atau ID yang tidak ada pada <REFERENCE_DATA>. Kosongkan array [] bila bagian tersebut tidak tersedia pada referensi.",
     ...routeSafetyRules,
+    ...rxFdcSafetyRules,
   ].join("\n");
 
   const routeHeaderLine = hasSpecificRoute
@@ -3613,6 +3658,7 @@ export async function summarizeClinicalMonographWithGemini(input: {
   combinedSourceText: string;
   routeGroup?: RouteGroup;
   routeLabelId?: string;
+  rxFdcCombinationLabel?: string | null;
   apiKey?: string | null;
   deprioritizeModelIds?: readonly string[];
   attemptTimeoutMs?: number;

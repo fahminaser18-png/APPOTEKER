@@ -1317,4 +1317,103 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
       "https://www.drugs.com/dosage/ibuprofen.html",
     );
   });
+
+  it("matches Drugs.com '-and-' combination dosage URLs when queried with slash/plus names like 'sacubitril/valsartan'", () => {
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/sacubitril-and-valsartan.html",
+        ["sacubitril/valsartan"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/sacubitril-and-valsartan.html",
+        ["valsartan/sacubitril"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/acetaminophen-and-tramadol.html",
+        ["paracetamol/tramadol"],
+      ),
+    ).toBe(true);
+    // Single-ingredient query still strictly rejects '-and-' combo URLs
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/sacubitril-and-valsartan.html",
+        ["sacubitril"],
+      ),
+    ).toBe(false);
+  });
+
+  it("falls back to Rx Fixed-Dose Combination openFDA label (Pass 3) ONLY when Pass 2A & 2B find no standalone monograph, while still blocking OTC combos", async () => {
+    const entrestoRxFdc = makeBaseOpenFdaLabel({
+      setId: "000dc81d-ab91-450c-8eae-8eb74e72296f",
+      productType: "HUMAN PRESCRIPTION DRUG",
+      brandNames: ["ENTRESTO"],
+      genericNames: ["SACUBITRIL AND VALSARTAN"],
+      substanceNames: ["SACUBITRIL", "VALSARTAN"],
+      dosageAndAdministration:
+        "Adult Heart Failure: Starting dose 49/51 mg orally twice daily; double after 2 to 4 weeks to target maintenance dose 97/103 mg twice daily.",
+      pediatricUse:
+        "Pediatric patients 1 year and older: 1.6 mg/kg twice daily up to 3.1 mg/kg twice daily.",
+      specificPopulations:
+        "Severe renal impairment (eGFR < 30 mL/min/1.73 m2): start at 24/26 mg twice daily.",
+    });
+
+    const fetchDrugsComSpy = vi.fn().mockResolvedValue(null);
+    const fetchSmpcSpy = vi.fn().mockResolvedValue(null);
+
+    const fdcRes = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-sacubitril",
+        innName: "Sacubitril",
+        usanName: "Sacubitril",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: entrestoRxFdc,
+      },
+      {
+        fetchDrugsComDosage: fetchDrugsComSpy,
+        fetchSmpcDosage: fetchSmpcSpy,
+      },
+    );
+
+    expect(fdcRes.sourceTier).toBe("openfda_dailymed");
+    expect(fdcRes.openFdaUsableForDosing).toBe(true);
+    expect(fdcRes.rejectedOpenFdaCombo).toBe(false);
+    expect(fdcRes.rejectedOpenFdaReason).toBeNull();
+    expect(fdcRes.rxFdcCombinationLabel).toBe("Sacubitril / Valsartan");
+    expect(fdcRes.evidenceSources.some((e) => e.id === "E1_DOS")).toBe(true);
+
+    // OTC combo must NEVER fall back to Pass 3 even when Pass 2A & 2B return null
+    const otcCombo = makeBaseOpenFdaLabel({
+      productType: "HUMAN OTC DRUG",
+      brandNames: ["Night Severe Cold & Flu"],
+      genericNames: ["ACETAMINOPHEN, DEXTROMETHORPHAN, TRIPROLIDINE"],
+      substanceNames: ["ACETAMINOPHEN", "TRIPROLIDINE HYDROCHLORIDE"],
+      dosageAndAdministration: "Take 2 caplets every 4 hours for Day Cold & Flu.",
+    });
+
+    const otcRes = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-trip",
+        innName: "Triprolidine",
+        usanName: "Triprolidine",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: otcCombo,
+      },
+      {
+        fetchDrugsComDosage: vi.fn().mockResolvedValue(null),
+        fetchSmpcDosage: vi.fn().mockResolvedValue(null),
+      },
+    );
+
+    expect(otcRes.sourceTier).toBe("unavailable");
+    expect(otcRes.openFdaUsableForDosing).toBe(false);
+    expect(otcRes.rejectedOpenFdaCombo).toBe(true);
+    expect(otcRes.rejectedOpenFdaReason).toBe("multi_ingredient_otc_combination");
+    expect(otcRes.rxFdcCombinationLabel).toBeNull();
+  });
 });
