@@ -51,6 +51,16 @@ export function DrugCombinationTabs({
     );
   }
 
+  const isEvenFullWidth = ingredients.length <= 4;
+  const evenColsClass =
+    ingredients.length === 2
+      ? "grid-cols-2"
+      : ingredients.length === 3
+        ? "grid-cols-3"
+        : ingredients.length === 4
+          ? "grid-cols-2 sm:grid-cols-4"
+          : "grid-cols-1";
+
   return (
     <Tabs
       value={value}
@@ -62,7 +72,12 @@ export function DrugCombinationTabs({
         <TabsList
           variant="line"
           aria-label="Daftar zat aktif penyusun obat kombinasi"
-          className="h-auto w-max min-w-full justify-start gap-2 rounded-none bg-transparent p-0"
+          className={cn(
+            "h-auto group-data-horizontal/tabs:h-auto rounded-none bg-transparent p-0",
+            isEvenFullWidth
+              ? `grid w-full ${evenColsClass}`
+              : "flex w-max min-w-full justify-start gap-2",
+          )}
         >
           {ingredients.map((item) => {
             const strength =
@@ -73,11 +88,14 @@ export function DrugCombinationTabs({
               <TabsTrigger
                 key={item.id}
                 value={item.id}
-                className="min-h-10 flex-none gap-2 rounded-none px-3 py-2 text-sm font-medium text-text-secondary after:bottom-0 after:h-0.5 data-active:text-foreground"
+                className={cn(
+                  "min-h-11 gap-2 rounded-none px-4 py-2 text-sm font-medium text-text-secondary after:bottom-0 after:h-0.5 data-active:text-foreground",
+                  isEvenFullWidth ? "w-full justify-center" : "flex-none",
+                )}
               >
-                <span>{item.innName}</span>
+                <span className="truncate">{item.innName}</span>
                 {strength ? (
-                  <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">
+                  <span className="shrink-0 font-mono text-xs font-normal tabular-nums text-muted-foreground">
                     {strength}
                   </span>
                 ) : null}

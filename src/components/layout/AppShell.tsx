@@ -54,17 +54,17 @@ export function AppShell({
 
         {/* Quiet full-width desktop context bar aligned to sidebar header h-14 */}
         <header className="sticky top-0 z-20 hidden h-14 w-full shrink-0 items-center border-b border-border bg-background md:flex">
-          <div className="mx-auto flex w-full max-w-[1440px] items-center px-4 sm:px-6 md:px-8">
+          <div className="flex w-full items-center px-4 sm:px-6 md:px-8">
             {topBarContent ?? <DesktopContextBar />}
           </div>
         </header>
 
-        {/* Fluid clinical workspace capped at 1440px */}
+        {/* Full-width clinical workspace */}
         <main
           id="main-content"
           tabIndex={-1}
           className={cn(
-            "mx-auto flex w-full max-w-[1440px] flex-1 flex-col px-4 pt-6 pb-24 outline-none sm:px-6 md:px-8 md:py-8",
+            "flex w-full flex-1 flex-col px-4 pt-6 pb-24 outline-none sm:px-6 md:px-8 md:py-8",
             mainClassName,
           )}
         >
