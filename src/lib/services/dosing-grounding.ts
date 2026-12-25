@@ -312,6 +312,9 @@ function buildNormalizedDrugCandidates(drugNames: string[]): {
       pushCandidate(normalized.norm);
       pushCandidate(normalized.displayName);
       pushCandidate(normalized.usanName);
+      for (const term of normalized.searchTerms) {
+        pushCandidate(term);
+      }
     }
   }
 
@@ -319,6 +322,331 @@ function buildNormalizedDrugCandidates(drugNames: string[]): {
     slugs: Array.from(slugSet),
     phrases: Array.from(phraseSet),
   };
+}
+
+const ALLOWED_SINGLE_INGREDIENT_SLUG_QUALIFIERS = new Set([
+  // Pharmaceutical salts / esters / hydrates
+  "hcl",
+  "hydrochloride",
+  "sodium",
+  "potassium",
+  "calcium",
+  "magnesium",
+  "maleate",
+  "tartrate",
+  "citrate",
+  "sulfate",
+  "sulphate",
+  "phosphate",
+  "besylate",
+  "besilate",
+  "fumarate",
+  "succinate",
+  "mesylate",
+  "mesilate",
+  "acetate",
+  "nitrate",
+  "dipropionate",
+  "propionate",
+  "furoate",
+  "valerate",
+  "butyrate",
+  "bromide",
+  "hydrobromide",
+  "chloride",
+  "gluconate",
+  "lactate",
+  "carbonate",
+  "bicarbonate",
+  "benzoate",
+  "oxalate",
+  "stearate",
+  "palmitate",
+  "trihydrate",
+  "dihydrate",
+  "monohydrate",
+  "hydrate",
+  "anhydrous",
+  "tromethamine",
+  "trometamol",
+  "olamine",
+  "ethanolamine",
+  "diethanolamine",
+  "meglumine",
+  "arginine",
+  "lysine",
+  "pamoate",
+  "tosylate",
+  "estolate",
+  "ethylsuccinate",
+  "lactobionate",
+  "axetil",
+  "proxetil",
+  "medoxomil",
+  "pivoxil",
+  "disoproxil",
+  "alafenamide",
+  "cilexetil",
+  "teoclate",
+  // Routes
+  "oral",
+  "topical",
+  "ophthalmic",
+  "otic",
+  "nasal",
+  "intranasal",
+  "rectal",
+  "vaginal",
+  "inhalation",
+  "inhaled",
+  "injection",
+  "injectable",
+  "intravenous",
+  "intramuscular",
+  "subcutaneous",
+  "iv",
+  "im",
+  "sc",
+  "sq",
+  "sublingual",
+  "buccal",
+  "transdermal",
+  "parenteral",
+  "systemic",
+  "intraarticular",
+  "epidural",
+  "intrathecal",
+  "nebulizer",
+  "nebulization",
+  // Dosage forms
+  "tablet",
+  "tablets",
+  "capsule",
+  "capsules",
+  "caplet",
+  "caplets",
+  "syrup",
+  "solution",
+  "suspension",
+  "elixir",
+  "liquid",
+  "powder",
+  "granules",
+  "cream",
+  "ointment",
+  "gel",
+  "lotion",
+  "foam",
+  "shampoo",
+  "drops",
+  "drop",
+  "spray",
+  "inhaler",
+  "patch",
+  "suppository",
+  "enema",
+  "lozenge",
+  "lozenges",
+  "chewable",
+  "effervescent",
+  "film",
+  "strip",
+  // Release modifiers & populations
+  "er",
+  "xr",
+  "sr",
+  "cr",
+  "dr",
+  "ir",
+  "xl",
+  "la",
+  "cd",
+  "mr",
+  "ec",
+  "odt",
+  "extended",
+  "release",
+  "delayed",
+  "sustained",
+  "controlled",
+  "modified",
+  "immediate",
+  "long",
+  "acting",
+  "pediatric",
+  "paediatric",
+  "adult",
+  "adults",
+  "children",
+  "infant",
+  "infants",
+  "neonatal",
+]);
+
+const SMPC_NON_DRUG_SLASH_TOKENS = new Set([
+  "w",
+  "v",
+  "mg",
+  "mcg",
+  "ug",
+  "ml",
+  "dl",
+  "kg",
+  "iu",
+  "dose",
+  "doses",
+  "puff",
+  "puffs",
+  "spray",
+  "sprays",
+  "actuation",
+  "actuations",
+  "drop",
+  "drops",
+  "tablet",
+  "tablets",
+  "capsule",
+  "capsules",
+  "sachet",
+  "vial",
+  "ampoule",
+  "smpc",
+  "pil",
+  "epar",
+  "mhra",
+  "emc",
+  "uk",
+  "eu",
+  "ema",
+  "oral",
+  "iv",
+  "im",
+  "sc",
+  "adult",
+  "adults",
+  "pediatric",
+  "paediatric",
+  "day",
+  "night",
+  "hour",
+  "hr",
+  "and",
+  "or",
+]);
+
+const BP_CO_COMBO_PREFIX_REGEX =
+  /\bco-(?:amoxiclav|trimoxazole|codamol|dydramol|careldopa|beneldopa|fluampicil|amilozide|amilofruse|triamterzide|tenidone|zidocapt|magaldox|danthramer|danthrusate|proxamol|cyprindiol|simalcite)\b/i;
+
+const MASS_RATIO_COMBO_REGEX =
+  /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|IU)\s*[/+]\s*\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|IU)\b/i;
+
+function isMultiIngredientQuery(drugNames: string[]): boolean {
+  return drugNames.some((name) => /\band\b|\/|\+|&/i.test(name));
+}
+
+function matchDrugsComSlug(
+  slug: string,
+  candidateSlugs: string[],
+  multiIngredientQuery: boolean,
+): { matched: boolean; exact: boolean } {
+  if (!multiIngredientQuery && slug.includes("-and-")) {
+    return { matched: false, exact: false };
+  }
+
+  for (const candidate of candidateSlugs) {
+    if (slug === candidate) {
+      return { matched: true, exact: true };
+    }
+  }
+
+  const slugTokens = slug.split("-").filter(Boolean);
+  for (const candidate of candidateSlugs) {
+    if (candidate.length < 3) continue;
+    const candTokens = candidate.split("-").filter(Boolean);
+    if (candTokens.length === 0 || candTokens.length > slugTokens.length) {
+      continue;
+    }
+
+    for (let i = 0; i <= slugTokens.length - candTokens.length; i += 1) {
+      let segmentMatches = true;
+      for (let j = 0; j < candTokens.length; j += 1) {
+        if (slugTokens[i + j] !== candTokens[j]) {
+          segmentMatches = false;
+          break;
+        }
+      }
+      if (!segmentMatches) continue;
+
+      if (multiIngredientQuery) {
+        return { matched: true, exact: false };
+      }
+
+      const remainingTokens = [
+        ...slugTokens.slice(0, i),
+        ...slugTokens.slice(i + candTokens.length),
+      ];
+      if (
+        remainingTokens.length > 0 &&
+        remainingTokens.every((tok) =>
+          ALLOWED_SINGLE_INGREDIENT_SLUG_QUALIFIERS.has(tok),
+        )
+      ) {
+        return { matched: true, exact: false };
+      }
+    }
+  }
+
+  return { matched: false, exact: false };
+}
+
+function isMultiIngredientSmpcHeader(
+  titleOrHeader: string | undefined,
+  drugNames: string[],
+): boolean {
+  if (!titleOrHeader?.trim()) return false;
+  if (isMultiIngredientQuery(drugNames)) return false;
+
+  // Inspect only the product-name portion before trailing SmPC boilerplate.
+  const productHeader = titleOrHeader
+    .replace(
+      /\s*[-–—]\s*(?:summary\s+of\s+product\s+characteristics|smpc|emc|epar).*$/i,
+      "",
+    )
+    .trim();
+  if (!productHeader) return false;
+
+  if (MASS_RATIO_COMBO_REGEX.test(productHeader)) {
+    return true;
+  }
+
+  const queryExplicitlyCoCombo = drugNames.some((name) =>
+    /\bco-[a-z]{4,}\b/i.test(name),
+  );
+  if (!queryExplicitlyCoCombo && BP_CO_COMBO_PREFIX_REGEX.test(productHeader)) {
+    return true;
+  }
+
+  if (/[a-z]{3,}\s*\+\s*[a-z]{3,}/i.test(productHeader)) {
+    return true;
+  }
+
+  const slashPairs = productHeader.matchAll(
+    /\b([a-z]{3,})\s*\/\s*([a-z]{3,})\b/gi,
+  );
+  for (const pair of slashPairs) {
+    const left = (pair[1] ?? "").toLowerCase();
+    const right = (pair[2] ?? "").toLowerCase();
+    if (
+      left &&
+      right &&
+      !SMPC_NON_DRUG_SLASH_TOKENS.has(left) &&
+      !SMPC_NON_DRUG_SLASH_TOKENS.has(right)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function hostMatchesDomain(hostname: string, domain: string): boolean {
@@ -329,7 +657,8 @@ function hostMatchesDomain(hostname: string, domain: string): boolean {
 
 /**
  * Validates that a URL points to a drug-matched Drugs.com /dosage/ or /pro/ monograph
- * and rejects /international/, /mtm/, /cdi/, /sfx/, /answers/, /news/, and unrelated drugs.
+ * and rejects /international/, /mtm/, /cdi/, /sfx/, /answers/, /news/, multi-drug combo slugs,
+ * and unrelated drugs.
  */
 export function isSpecificDrugsComDosageUrl(
   url: string,
@@ -361,33 +690,18 @@ export function isSpecificDrugsComDosageUrl(
   }
 
   const slug = match[1].toLowerCase();
-  const queryLooksMultiIngredient = drugNames.some((name) =>
-    /\band\b|\/|\+|&/i.test(name),
-  );
-  if (!queryLooksMultiIngredient && slug.includes("-and-")) {
-    return false;
-  }
-
   const { slugs } = buildNormalizedDrugCandidates(drugNames);
   if (slugs.length === 0) return false;
 
-  return slugs.some((candidate) => {
-    if (candidate.length < 3) {
-      return slug === candidate;
-    }
-    return (
-      slug === candidate ||
-      slug.startsWith(`${candidate}-`) ||
-      slug.endsWith(`-${candidate}`) ||
-      slug.includes(`-${candidate}-`)
-    );
-  });
+  return matchDrugsComSlug(slug, slugs, isMultiIngredientQuery(drugNames))
+    .matched;
 }
 
 /**
  * Validates that a URL points to an authorized UK/EMA SmPC reference
- * (medicines.org.uk/emc/.../smpc, ema.europa.eu, or products.mhra.gov.uk)
- * and matches at least one normalized drug name token in the URL, title, or content.
+ * (medicines.org.uk/emc/.../smpc, ema.europa.eu, or products.mhra.gov.uk),
+ * matches at least one normalized drug name token in the URL or title/product header,
+ * and rejects multi-ingredient SmPC titles for single-ingredient queries.
  */
 export function isSpecificSmpcUrl(
   url: string,
@@ -418,6 +732,10 @@ export function isSpecificSmpcUrl(
   }
 
   if (!domainAccepted) return false;
+
+  if (isMultiIngredientSmpcHeader(titleOrContent, drugNames)) {
+    return false;
+  }
 
   const { phrases } = buildNormalizedDrugCandidates(drugNames);
   if (phrases.length === 0) return false;
@@ -464,34 +782,38 @@ const CHUNK_MARKER_RULES: ReadonlyArray<{
 }> = [
   {
     category: "adult_posology",
-    pattern: /(?:^|\n)[ \t]*#{0,6}[ \t]*usual\s+adult\s+dose[^\n]*/gi,
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*usual\s+adult\s+dose[^\n]*/gi,
   },
   {
     category: "adult_posology",
     pattern:
-      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:4\.2\.?\s+posology|posology\s+and\s+method\s+of\s+administration)[^\n]*/gi,
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:4\.2\.?\s+posology|posology\s+and\s+method\s+of\s+administration)[^\n]*/gi,
   },
   {
     category: "pediatric",
-    pattern: /(?:^|\n)[ \t]*#{0,6}[ \t]*usual\s+pediatric\s+dose[^\n]*/gi,
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*usual\s+pediatric\s+dose[^\n]*/gi,
   },
   {
     category: "pediatric",
-    pattern: /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:paediatric|pediatric)\s+population[^\n]*/gi,
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:paediatric|pediatric)\s+population[^\n]*/gi,
   },
   {
     category: "renal_hepatic_max",
     pattern:
-      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:renal\s+dose\s+adjustments?|renal\s+impairment)[^\n]*/gi,
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:renal\s+dose\s+adjustments?|renal\s+impairment)[^\n]*/gi,
   },
   {
     category: "renal_hepatic_max",
     pattern:
-      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:liver\s+dose\s+adjustments?|hepatic\s+dose\s+adjustments?|hepatic\s+impairment)[^\n]*/gi,
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:liver\s+dose\s+adjustments?|hepatic\s+dose\s+adjustments?|hepatic\s+impairment)[^\n]*/gi,
   },
   {
     category: "renal_hepatic_max",
-    pattern: /(?:^|\n)[ \t]*#{0,6}[ \t]*dose\s+adjustments?[^\n]*/gi,
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*dose\s+adjustments?[^\n]*/gi,
   },
   {
     category: "renal_hepatic_max",
@@ -499,11 +821,13 @@ const CHUNK_MARKER_RULES: ReadonlyArray<{
   },
   {
     category: "supplementary",
-    pattern: /(?:^|\n)[ \t]*#{0,6}[ \t]*4\.1\.?\s+therapeutic\s+indications?[^\n]*/gi,
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*4\.1\.?\s+therapeutic\s+indications?[^\n]*/gi,
   },
   {
     category: "supplementary",
-    pattern: /(?:^|\n)[ \t]*#{0,6}[ \t]*4\.8\.?\s+undesirable\s+effects?[^\n]*/gi,
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*4\.8\.?\s+undesirable\s+effects?[^\n]*/gi,
   },
 ];
 
@@ -512,8 +836,9 @@ const MAX_SINGLE_SPAN_CHARS = 2_400;
 function buildSectionBoundaryRegex(headingLevel: number): RegExp {
   const headingPattern =
     headingLevel > 0 ? `#{1,${headingLevel}}\\s` : `#{1,6}\\s`;
+  const optPrefix = "(?:#{0,6}[ \\t]*)?(?:\\*{1,3}|_{1,3})?[ \\t]*";
   return new RegExp(
-    `\\n[ \\t]*(?:${headingPattern}|(?:4\\.\\d+|5\\.\\d+)\\.?\\s+[A-Z]|(?:Usual\\s+(?:Adult|Pediatric)\\s+Dose|(?:Renal|Liver|Hepatic)\\s+Dose\\s+Adjustments?|(?:Renal|Hepatic)\\s+impairment|(?:Paediatric|Pediatric)\\s+population|Dose\\s+Adjustments?|Precautions|Dialysis|Other\\s+Comments)\\b)`,
+    `\\n[ \\t]*(?:${headingPattern}|${optPrefix}(?:4\\.\\d+|5\\.\\d+)\\.?\\s+[A-Z]|${optPrefix}(?:Usual\\s+(?:Adult|Pediatric)\\s+Dose|(?:Renal|Liver|Hepatic)\\s+Dose\\s+Adjustments?|(?:Renal|Hepatic)\\s+impairment|(?:Paediatric|Pediatric)\\s+population|Dose\\s+Adjustments?|Precautions|Dialysis|Other\\s+Comments)\\b)`,
   );
 }
 
@@ -1005,17 +1330,20 @@ const ROUTE_QUERY_HINT: Readonly<Record<RouteGroup, string>> = {
   unspecified: "",
 };
 
+const CLINICAL_DOSE_VALUE_REGEX =
+  /\b\d+(?:\.\d+)?\s*(?:(?:mg|mcg|µg|ug|g|mL|IU|drops?|puffs?|sprays?|units?)\b|%)/i;
+
 function buildQuoteSnippet(text: string): string {
   const lines = text
     .split(/\n+/)
-    .map((line) => normalizeWhitespace(line.replace(/^#+\s*/, "")))
+    .map((line) =>
+      normalizeWhitespace(
+        line.replace(/^#+\s*/, "").replace(/\*{1,3}|_{1,3}/g, ""),
+      ),
+    )
     .filter((line) => line.length >= 12);
 
-  const preferred = lines.find((line) =>
-    /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|mL|IU|%|drops?|puffs?|sprays?|units?)\b/i.test(
-      line,
-    ),
-  );
+  const preferred = lines.find((line) => CLINICAL_DOSE_VALUE_REGEX.test(line));
   const candidate = preferred ?? lines[0] ?? normalizeWhitespace(text);
   return truncateCleanly(candidate, MAX_QUOTE_SNIPPET_CHARS);
 }
@@ -1032,10 +1360,7 @@ function assessDosingTextCompleteness(
     /\b(?:usual\s+adult\s+dose|adults?\b|4\.2\.?\s*posology|posology|recommended\s+dose|initial\s+dose|maintenance\s+dose)\b/i.test(
       trimmed,
     );
-  const hasClinicalNumber =
-    /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|mL|IU|%|drops?|puffs?|sprays?|units?)\b/i.test(
-      trimmed,
-    );
+  const hasClinicalNumber = CLINICAL_DOSE_VALUE_REGEX.test(trimmed);
   const hasMaxOrIntervalMarker =
     /\b(?:max(?:imum)?|not\s+exceed|every\s+\d+|once\s+daily|twice\s+daily|three\s+times|four\s+times|daily|per\s+day|\/day|q\d+h|hours?)\b/i.test(
       trimmed,
@@ -1123,6 +1448,22 @@ async function executeTavilySearch(params: {
   }
 }
 
+const COMPLETENESS_RANK: Readonly<Record<DosingCompleteness, number>> = {
+  complete: 0,
+  partial: 1,
+  unavailable: 2,
+};
+
+function extractSmpcProductHeader(rawContent: string): string {
+  const trimmed = rawContent.trim();
+  if (!trimmed) return "";
+  const head = trimmed.slice(0, 350);
+  const stopIdx = head.search(
+    /\n[ \t]*(?:#{0,6}[ \t]*)?(?:\*{1,3}|_{1,3})?[ \t]*(?:4\.[2-9]\b|contraindications|interaction\s+with\s+other\s+medicinal)/i,
+  );
+  return stopIdx >= 0 ? head.slice(0, stopIdx).trim() : head.trim();
+}
+
 /**
  * Pass 2A: Queries Tavily restricted to `drugs.com` (filtered strictly to `/dosage/` or `/pro/`)
  * and extracts targeted adult/pediatric/renal/max-dose chunks. Never throws.
@@ -1151,9 +1492,12 @@ export async function fetchTavilyDrugsComDosage(
   if (!rawResults || rawResults.length === 0) return null;
 
   const maxChars = options?.maxChars ?? DEFAULT_TARGETED_MAX_CHARS;
+  const { slugs: candidateSlugs } = buildNormalizedDrugCandidates(drugNames);
+  const multiIngredient = isMultiIngredientQuery(drugNames);
 
   interface Candidate {
     url: string;
+    isExactSlugMatch: boolean;
     isDosagePath: boolean;
     hasRawContent: boolean;
     score: number;
@@ -1165,6 +1509,21 @@ export async function fetchTavilyDrugsComDosage(
   for (const item of rawResults) {
     const url = typeof item.url === "string" ? item.url.trim() : "";
     if (!url || !isSpecificDrugsComDosageUrl(url, drugNames)) continue;
+
+    let isExactSlugMatch = false;
+    try {
+      const parsed = new URL(url);
+      const slugMatch = DRUGS_COM_DOSAGE_PATH_REGEX.exec(parsed.pathname);
+      if (slugMatch?.[1]) {
+        isExactSlugMatch = matchDrugsComSlug(
+          slugMatch[1].toLowerCase(),
+          candidateSlugs,
+          multiIngredient,
+        ).exact;
+      }
+    } catch {
+      isExactSlugMatch = false;
+    }
 
     const rawContent =
       typeof item.raw_content === "string" ? item.raw_content.trim() : "";
@@ -1183,6 +1542,7 @@ export async function fetchTavilyDrugsComDosage(
 
     candidates.push({
       url,
+      isExactSlugMatch,
       isDosagePath,
       hasRawContent,
       score,
@@ -1194,9 +1554,15 @@ export async function fetchTavilyDrugsComDosage(
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
+    if (a.isExactSlugMatch !== b.isExactSlugMatch) {
+      return a.isExactSlugMatch ? -1 : 1;
+    }
+    if (a.completeness !== b.completeness) {
+      return COMPLETENESS_RANK[a.completeness] - COMPLETENESS_RANK[b.completeness];
+    }
+    if (b.score !== a.score) return b.score - a.score;
     if (a.isDosagePath !== b.isDosagePath) return a.isDosagePath ? -1 : 1;
-    if (a.hasRawContent !== b.hasRawContent) return a.hasRawContent ? -1 : 1;
-    return b.score - a.score;
+    return 0;
   });
 
   const best = candidates[0]!;
@@ -1264,8 +1630,11 @@ export async function fetchTavilySmpcDosage(
     const rawContent =
       typeof item.raw_content === "string" ? item.raw_content.trim() : "";
 
-    const matchContext = `${title} ${snippet} ${rawContent.slice(0, 1_200)}`;
-    if (!url || !isSpecificSmpcUrl(url, drugNames, matchContext)) continue;
+    // Strictly validate SmPC identity against URL + title (or top Section 1 product header
+    // only when title is empty). Never pass arbitrary body snippets to prevent interaction
+    // mentions of the target drug inside another drug's SmPC from bypassing the gate.
+    const identityContext = title || extractSmpcProductHeader(rawContent);
+    if (!url || !isSpecificSmpcUrl(url, drugNames, identityContext)) continue;
 
     const hasRawContent = rawContent.length > 0;
     const text = hasRawContent

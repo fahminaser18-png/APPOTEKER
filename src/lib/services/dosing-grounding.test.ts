@@ -857,4 +857,235 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
     expect(fetchDrugsComSpy).not.toHaveBeenCalled();
     expect(fetchSmpcSpy).not.toHaveBeenCalled();
   });
+
+  it("rejects hyphen-joined multi-drug drugs.com slugs while allowing single-ingredient salt/route qualifiers and ranking exact slugs first", async () => {
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/pseudoephedrine-triprolidine.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/acetaminophen-hydrocodone.html",
+        ["Paracetamol"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/triprolidine-oral.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/triprolidine-hydrochloride.html",
+        ["Triprolidine"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComDosageUrl(
+        "https://www.drugs.com/dosage/dipyrone.html",
+        ["Metamizole"],
+      ),
+    ).toBe(true);
+
+    const rankingFetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Pseudoephedrine and Triprolidine Dosage",
+              url: "https://www.drugs.com/dosage/pseudoephedrine-triprolidine.html",
+              content: "Usual Adult Dose: 60 mg / 2.5 mg every 4 to 6 hours.",
+              raw_content:
+                "## Usual Adult Dose\n60 mg pseudoephedrine / 2.5 mg triprolidine every 4 to 6 hours; max 4 doses/day.",
+              score: 0.99,
+            },
+            {
+              title: "Triprolidine Oral Dosage",
+              url: "https://www.drugs.com/dosage/triprolidine-oral.html",
+              content: "Usual Adult Dose: 2.5 mg orally every 4 to 6 hours.",
+              raw_content:
+                "## Usual Adult Dose\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.",
+              score: 0.96,
+            },
+            {
+              title: "Triprolidine Dosage Guide",
+              url: "https://www.drugs.com/dosage/triprolidine.html",
+              content: "Usual Adult Dose: 2.5 mg orally every 4 to 6 hours.",
+              raw_content:
+                "## Usual Adult Dose\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.",
+              score: 0.82,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const exactWinner = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: rankingFetchMock as unknown as typeof fetch,
+    });
+    expect(exactWinner?.url).toBe("https://www.drugs.com/dosage/triprolidine.html");
+
+    const completenessFetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Triprolidine Dosage",
+              url: "https://www.drugs.com/dosage/triprolidine.html",
+              content: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+              score: 0.98,
+            },
+            {
+              title: "Triprolidine Professional Monograph",
+              url: "https://www.drugs.com/pro/triprolidine.html",
+              content: "Usual Adult Dose: 2.5 mg every 4 to 6 hours.",
+              raw_content:
+                "## Usual Adult Dose\n2.5 mg orally every 4 to 6 hours. Maximum dose: 10 mg/day.",
+              score: 0.75,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const completeWinner = await fetchTavilyDrugsComDosage(["Triprolidine"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: completenessFetchMock as unknown as typeof fetch,
+    });
+    expect(completeWinner?.url).toBe("https://www.drugs.com/pro/triprolidine.html");
+    expect(completeWinner?.completeness).toBe("complete");
+  });
+
+  it("rejects unrelated SmPCs mentioning the target drug only in snippet/interactions and rejects multi-ingredient SmPC titles", async () => {
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/1111/smpc",
+        ["Amoxicillin"],
+        "Co-amoxiclav (Amoxicillin / Clavulanic acid) 500 mg / 125 mg Film-coated Tablets - Summary of Product Characteristics (SmPC)",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/1112/smpc",
+        ["Amoxicillin"],
+        "Amoxicillin + Clavulanic acid 500 mg / 125 mg Tablets - SmPC",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/2222/smpc",
+        ["Triprolidine"],
+        "Pseudoephedrine / Triprolidine 60 mg / 2.5 mg Tablets - SmPC",
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/3333/smpc",
+        ["Amoxicillin"],
+        "Amoxicillin 250 mg/5 ml Oral Suspension - Summary of Product Characteristics (SmPC)",
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificSmpcUrl(
+        "https://www.medicines.org.uk/emc/product/4444/smpc",
+        ["Metamizole"],
+        "Dipyrone 500 mg Tablets - Summary of Product Characteristics (SmPC)",
+      ),
+    ).toBe(true);
+
+    const wrongDrugSmpcFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Ketoconazole 200 mg Tablets - Summary of Product Characteristics (SmPC)",
+              url: "https://www.medicines.org.uk/emc/product/8888/smpc",
+              content:
+                "4.3 Contraindications: Concomitant administration with domperidone is contraindicated due to QT prolongation.",
+              raw_content:
+                "## 1. Name of the medicinal product\nKetoconazole 200 mg Tablets\n## 4.2 Posology\nAdults: 200 mg once daily; maximum dose 400 mg/day.\n## 4.3 Contraindications\nConcomitant administration with domperidone is contraindicated.",
+              score: 0.95,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const rejected = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: wrongDrugSmpcFetch as unknown as typeof fetch,
+    });
+    expect(rejected).toBeNull();
+
+    const emptyTitleWrongDrugFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "",
+              url: "https://www.medicines.org.uk/emc/product/8889/smpc",
+              content: "domperidone contraindicated in 4.3",
+              raw_content:
+                `## 1. Name of the medicinal product\nKetoconazole 200 mg Tablets\n${"Clinical details ".repeat(35)}\n## 4.3 Contraindications\nDomperidone is contraindicated.`,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const rejectedEmptyTitle = await fetchTavilySmpcDosage(["Domperidone"], "oral", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: emptyTitleWrongDrugFetch as unknown as typeof fetch,
+    });
+    expect(rejectedEmptyTitle).toBeNull();
+  });
+
+  it("recognizes topical percentage concentrations (e.g. 1% cream, 2% gel) as complete dosing and extracts bold/nested SmPC subsections", async () => {
+    const topicalFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Hydrocortisone Topical Dosage",
+              url: "https://www.drugs.com/dosage/hydrocortisone-topical.html",
+              content: "Usual Adult Dose: Apply 1% cream twice daily.",
+              raw_content:
+                "**Usual Adult Dose for Dermatitis**\nApply 1% cream thinly to affected area twice daily. Maximum duration: 7 days.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const topicalRes = await fetchTavilyDrugsComDosage(
+      ["Hydrocortisone"],
+      "topical",
+      {
+        env: { TAVILY_API_KEY: "tvly-test-key" },
+        fetchImpl: topicalFetch as unknown as typeof fetch,
+      },
+    );
+
+    expect(topicalRes).not.toBeNull();
+    expect(topicalRes?.completeness).toBe("complete");
+    expect(topicalRes?.quoteSnippet).toContain("1% cream");
+
+    const boldAndNestedSmpc = `${"Navigation links ".repeat(250)}\n### **4.2 Posology and method of administration**\nAdults: ${"Standard adult dosing instructions for severe nausea and vomiting. ".repeat(28)} Maximum dose: 30 mg/day.\n### Paediatric population\nChildren < 12 years and < 35 kg: safety and efficacy not established; use 0.25 mg/kg only when indicated.\n### Renal impairment\nCrCl < 30 mL/min: reduce dosing frequency to once or twice daily.\n## 4.3 Contraindications\nHypersensitivity.\n`;
+    const extracted = extractTargetedDosageChunks(boldAndNestedSmpc, 1200);
+    expect(extracted.length).toBeLessThanOrEqual(1200);
+    expect(extracted).toContain("4.2 Posology");
+    expect(extracted).toContain("Paediatric population");
+    expect(extracted).toContain("0.25 mg/kg");
+    expect(extracted).toContain("Renal impairment");
+    expect(extracted).toContain("CrCl < 30 mL/min");
+  });
 });
