@@ -104,11 +104,7 @@ export function InteractionCard({
     [interaction.referenceLinks],
   );
 
-  const initialOpen =
-    severityMeta.isAlwaysExpanded ||
-    (defaultExpanded !== undefined
-      ? defaultExpanded
-      : interaction.verificationStatus === "unverified");
+  const initialOpen = severityMeta.isAlwaysExpanded || (defaultExpanded ?? false);
 
   const [expanded, setExpanded] = React.useState(initialOpen);
   const contentId = React.useId();
@@ -225,12 +221,6 @@ export function InteractionCard({
               </span>
             ) : null}
           </div>
-        ) : null}
-
-        {!isExpanded && interaction.summaryId ? (
-          <p className="line-clamp-2 max-w-[68ch] pt-1 text-sm leading-relaxed text-text-secondary">
-            <ClinicalNumericText text={interaction.summaryId} />
-          </p>
         ) : null}
       </div>
     </div>

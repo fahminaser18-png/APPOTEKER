@@ -15,7 +15,6 @@ import {
 import {
   MAX_INTERACTION_DRUGS,
   MIN_INTERACTION_DRUGS,
-  QUICK_INTERACTION_PRESETS,
 } from "@/components/clinical/interaction-helpers";
 import { useInteractionSession } from "@/components/clinical/interaction-session-context";
 import { InteractionDrugPicker } from "@/components/clinical/InteractionDrugPicker";
@@ -54,7 +53,6 @@ export function InteractionInputView() {
     handleAddItem,
     handleRemoveItem,
     handleClearList,
-    handleApplyPreset,
     handlePrescriptionImageFile,
     handleRunCheck,
   } = useInteractionSession();
@@ -75,16 +73,9 @@ export function InteractionInputView() {
     <div className="flex w-full flex-1 flex-col gap-6">
       {/* Page Header */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-2">
-          <h1 className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]">
-            Cek Interaksi Obat
-          </h1>
-          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-text-secondary">
-            Susun daftar obat pasien (termasuk resep polifarmasi) atau tempel
-            screenshot e-resep untuk mendeteksi duplikasi zat aktif serta
-            interaksi mayor, moderat, dan minor
-          </p>
-        </div>
+        <h1 className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]">
+          Cek Interaksi Obat
+        </h1>
 
         {/* Quiet Inline Quota Meta */}
         {isFree ? (
@@ -313,57 +304,18 @@ export function InteractionInputView() {
               ))}
             </ul>
           ) : (
-            <div className="flex flex-col gap-5">
-              <div className="flex flex-col gap-1 py-2">
-                <p className="text-sm font-medium text-foreground">
-                  Belum ada obat dipilih
-                </p>
-                <p className="max-w-[60ch] text-xs leading-relaxed text-text-secondary">
-                  Tambahkan minimal{" "}
-                  <span className="font-mono font-medium tabular-nums text-foreground">
-                    {MIN_INTERACTION_DRUGS}
-                  </span>{" "}
-                  obat lewat pencarian di atas, tempel screenshot e-resep
-                  (Ctrl+V), atau pilih contoh pasangan klinis di bawah
-                </p>
-              </div>
-
-              {/* Clean Hairline Preset List (replaces 3 nested rounded-xl cards) */}
-              <div className="flex flex-col gap-2">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="text-xs font-medium text-muted-foreground">
-                    Contoh cepat
-                  </h3>
-                  <span className="text-xs text-muted-foreground">
-                    Merek kombinasi otomatis dipecah ke zat aktif penyusunnya
-                  </span>
-                </div>
-
-                <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-                  {QUICK_INTERACTION_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => handleApplyPreset(preset)}
-                      className="group flex min-h-11 w-full items-center justify-between gap-4 bg-background/50 px-4 py-3 text-left transition-colors duration-150 ease-unslop outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/40"
-                    >
-                      <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
-                        <span className="text-sm font-medium text-foreground transition-colors duration-150 ease-unslop group-hover:text-brand-primary">
-                          {preset.label}
-                        </span>
-                        <span className="text-xs text-text-secondary">
-                          {preset.description}
-                        </span>
-                      </div>
-                      <ArrowRight
-                        className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-unslop group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transform-none"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="flex flex-col gap-1 py-2">
+              <p className="text-sm font-medium text-foreground">
+                Belum ada obat dipilih
+              </p>
+              <p className="max-w-[60ch] text-xs leading-relaxed text-text-secondary">
+                Tambahkan minimal{" "}
+                <span className="font-mono font-medium tabular-nums text-foreground">
+                  {MIN_INTERACTION_DRUGS}
+                </span>{" "}
+                obat lewat pencarian di atas atau tempel screenshot e-resep
+                (Ctrl+V)
+              </p>
             </div>
           )}
         </div>

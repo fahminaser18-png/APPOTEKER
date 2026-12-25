@@ -450,7 +450,7 @@ export function getSeverityDisplayMeta(
           "border-clinical-danger-border bg-clinical-danger-bg text-clinical-danger-foreground",
         cardBorderClassName:
           "border-clinical-danger-border border-l-4 border-l-clinical-danger bg-card",
-        isAlwaysExpanded: true,
+        isAlwaysExpanded: false,
       };
     case "moderate":
       return {

@@ -5,8 +5,10 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowLeftRight,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Info,
   RefreshCw,
   ShieldAlert,
@@ -17,7 +19,6 @@ import { useInteractionSession } from "@/components/clinical/interaction-session
 import { InteractionCard } from "@/components/clinical/InteractionCard";
 import {
   InteractionByokGateNotice,
-  InteractionMetricBar,
   InteractionQuotaExceededNotice,
   ProgressiveBatchStatusCard,
   ScreeningLoadingSkeleton,
@@ -151,19 +152,38 @@ export function InteractionResultsView() {
 
   return (
     <div className="flex w-full flex-1 flex-col gap-6">
-      {/* Header & Single Clean Edit Action (duplicate link removed) */}
+      {/* Header & Clean Actions */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-2">
-          <h1 className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]">
-            Hasil skrining interaksi
-          </h1>
-          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-text-secondary">
-            Temuan diurutkan mulai dari duplikasi zat aktif, interaksi Major,
-            Moderate, hingga Minor
-          </p>
-        </div>
+        <h1 className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]">
+          Hasil skrining interaksi
+        </h1>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {!isChecking && result ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void handleCopySummary()}
+              className="min-h-11 gap-2 px-4 text-xs font-medium md:min-h-9"
+            >
+              {copiedSummary ? (
+                <>
+                  <Check
+                    className="size-4 text-clinical-safe-foreground"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <span>Ringkasan tersalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Salin Ringkasan Interaksi</span>
+                </>
+              )}
+            </Button>
+          ) : null}
+
           <Button
             asChild
             variant="outline"
@@ -189,32 +209,6 @@ export function InteractionResultsView() {
           ) : null}
         </div>
       </header>
-
-      {/* Checked Drug Strip */}
-      {items.length > 0 ? (
-        <section
-          aria-label="Daftar obat yang sedang diperiksa"
-          className="flex flex-wrap items-center gap-2 border-b border-border pb-4"
-        >
-          <span className="text-xs font-medium text-muted-foreground">
-            Obat Diperiksa (
-            <span className="font-mono tabular-nums text-foreground">
-              {items.length}
-            </span>
-            )
-          </span>
-          <ul className="flex flex-wrap items-center gap-2">
-            {items.map((item) => (
-              <li
-                key={item.key}
-                className="inline-flex items-center rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground"
-              >
-                {item.label}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
 
       {/* BYOK Restored */}
       {isByokRestored ? (
@@ -292,13 +286,6 @@ export function InteractionResultsView() {
 
       {!isChecking && result ? (
         <div className="flex flex-col gap-5">
-          {/* Moment 2 — Interaction Triage Bar */}
-          <InteractionMetricBar
-            result={result}
-            copiedSummary={copiedSummary}
-            onCopySummary={() => void handleCopySummary()}
-          />
-
           {isBatching && batchProgress ? (
             <ProgressiveBatchStatusCard
               completed={batchProgress.completed}
@@ -436,12 +423,7 @@ export function InteractionResultsView() {
                   <InteractionCard
                     key={interaction.pairKey}
                     interaction={interaction}
-                    defaultExpanded={
-                      interaction.severity === "major" ||
-                      interaction.verificationStatus === "unverified" ||
-                      (interaction.severity === "moderate" &&
-                        notableInteractions.length <= 2)
-                    }
+                    defaultExpanded={false}
                     onRetryUnverified={(item) =>
                       void handleRetryUnverifiedPair(item)
                     }

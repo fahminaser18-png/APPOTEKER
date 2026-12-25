@@ -573,7 +573,7 @@ describe("DuplicationAlertCard & InteractionCard rendering", () => {
     expect(html).not.toContain("animate-bounce");
   });
 
-  it("merender InteractionCard Major terbuka permanen dengan prioritas tautan Drugs.com memakai resolvedUrl", () => {
+  it("merender InteractionCard Major tertutup secara default (dropdown) dan menampilkan detail lengkap dengan prioritas Drugs.com saat dibuka", () => {
     const sorted = sortReferenceLinksForDisplay(
       sampleMajorDrugsCom.referenceLinks,
     );
@@ -582,31 +582,44 @@ describe("DuplicationAlertCard & InteractionCard rendering", () => {
       "https://www.drugs.com/drug-interactions/captopril-with-trimethoprim-498-0-2247-0.html",
     );
 
-    const html = renderToStaticMarkup(
+    const collapsedHtml = renderToStaticMarkup(
       <InteractionCard interaction={sampleMajorDrugsCom} />,
     );
 
-    expect(html).toContain('data-severity="major"');
-    expect(html).toContain("border-l-4 border-l-clinical-danger");
-    expect(html).toContain('data-source-tier="drugs_com"');
-    expect(html).toContain("Drugs.com");
-    expect(html).toContain("Tensicap");
-    expect(html).toContain("Bactrim");
-    expect(html).toContain("Ringkasan Klinis");
-    expect(html).toContain("Mekanisme");
-    expect(html).toContain("Dampak Klinis");
-    expect(html).toContain("Rekomendasi Manajemen Apoteker");
-    expect(html).toContain("Parameter Monitoring");
-    expect(html).toContain("Kalium serum");
-    expect(html).toContain(
+    expect(collapsedHtml).toContain('data-severity="major"');
+    expect(collapsedHtml).toContain("border-l-4 border-l-clinical-danger");
+    expect(collapsedHtml).toContain('data-source-tier="drugs_com"');
+    expect(collapsedHtml).toContain("Drugs.com");
+    expect(collapsedHtml).toContain("Captopril");
+    expect(collapsedHtml).toContain("Trimethoprim");
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).toContain("Lihat detail");
+    expect(collapsedHtml).not.toContain("Ringkasan Klinis");
+    expect(collapsedHtml).not.toContain("Rekomendasi Manajemen Apoteker");
+    expect(collapsedHtml).not.toContain(sampleMajorDrugsCom.summaryId);
+
+    const expandedHtml = renderToStaticMarkup(
+      <InteractionCard interaction={sampleMajorDrugsCom} defaultExpanded />,
+    );
+
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain("Tensicap");
+    expect(expandedHtml).toContain("Bactrim");
+    expect(expandedHtml).toContain("Ringkasan Klinis");
+    expect(expandedHtml).toContain("Mekanisme");
+    expect(expandedHtml).toContain("Dampak Klinis");
+    expect(expandedHtml).toContain("Rekomendasi Manajemen Apoteker");
+    expect(expandedHtml).toContain("Parameter Monitoring");
+    expect(expandedHtml).toContain("Kalium serum");
+    expect(expandedHtml).toContain(
       'href="https://www.drugs.com/drug-interactions/captopril-with-trimethoprim-498-0-2247-0.html"',
     );
-    expect(html).toContain('data-reference-primary="drugs_com"');
-    expect(html).toContain('target="_blank"');
-    expect(html).toContain('rel="noopener noreferrer"');
+    expect(expandedHtml).toContain('data-reference-primary="drugs_com"');
+    expect(expandedHtml).toContain('target="_blank"');
+    expect(expandedHtml).toContain('rel="noopener noreferrer"');
     // Drugs.com harus muncul sebelum tautan FDA
-    expect(html.indexOf("drugs.com/drug-interactions")).toBeLessThan(
-      html.indexOf("fda.gov/drugs/example-acei"),
+    expect(expandedHtml.indexOf("drugs.com/drug-interactions")).toBeLessThan(
+      expandedHtml.indexOf("fda.gov/drugs/example-acei"),
     );
   });
 
@@ -622,11 +635,24 @@ describe("DuplicationAlertCard & InteractionCard rendering", () => {
     expect(html).toContain('href="https://bnf.nice.org.uk/interactions/warfarin/"');
   });
 
-  it("merender InteractionCard unverified secara jujur tanpa tautan palsu dan menampilkan tombol Coba Verifikasi Ulang", () => {
+  it("merender InteractionCard unverified tertutup default dan saat dibuka menampilkan tombol Coba Verifikasi Ulang tanpa tautan palsu", () => {
     const onRetry = vi.fn();
+    const collapsedHtml = renderToStaticMarkup(
+      <InteractionCard
+        interaction={sampleUnverified}
+        onRetryUnverified={onRetry}
+      />,
+    );
+    expect(collapsedHtml).toContain('data-verification-status="unverified"');
+    expect(collapsedHtml).toContain("border-dashed");
+    expect(collapsedHtml).toContain("Belum Terverifikasi");
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).not.toContain("Jangan Dianggap Aman");
+
     const html = renderToStaticMarkup(
       <InteractionCard
         interaction={sampleUnverified}
+        defaultExpanded
         onRetryUnverified={onRetry}
       />,
     );
@@ -782,29 +808,42 @@ describe("BYOK & Quota Gatekeeper UI (Zero Developer Copy Leakage)", () => {
 });
 
 describe("Workspace, Clipboard SOAP Summary, Retry Merge & Sidebar Quota Sync", () => {
-  it("merender state awal ruang kerja /interaksi dengan contoh cepat preset dan counter 0 obat", () => {
+  it("merender state awal ruang kerja /interaksi yang ringkas tanpa subjudul panjang dan tanpa contoh cepat preset", () => {
     const html = renderToStaticMarkup(<InteractionCheckerWorkspace />);
 
     expect(html).toContain("Cek Interaksi Obat");
+    expect(html).not.toContain(
+      "Susun daftar obat pasien (termasuk resep polifarmasi)",
+    );
     expect(html).toContain('data-drug-count="0"');
     expect(html).toContain("0 obat");
     expect(html).not.toContain("/30 obat");
     expect(html).not.toContain("/6 obat");
-    expect(html).toContain("Cotrimoxazole + Captopril");
-    expect(html).toContain("Paracetamol + Warfarin");
+    expect(html).not.toContain("Contoh cepat");
+    expect(html).not.toContain(
+      "Merek kombinasi otomatis dipecah ke zat aktif penyusunnya",
+    );
+    expect(html).not.toContain("Cotrimoxazole + Captopril");
+    expect(html).not.toContain("Paracetamol + Warfarin");
+    expect(html).not.toContain("Simvastatin + Clarithromycin");
     expect(html).toContain("Periksa Interaksi");
     expect(html).toContain("Kuota Cek Interaksi");
     expect(html).toContain("2/3 hari ini");
   });
 
-  it("merender hasil lengkap dengan urutan Duplikasi -> Major -> Moderate -> Unverified -> Collapsible None", () => {
+  it("merender hasil lengkap ringkas tanpa panel metrik/subjudul dengan seluruh kartu interaksi tertutup default dan urutan Duplikasi -> Major -> Moderate -> Unverified -> Collapsible None", () => {
     const html = renderToStaticMarkup(
       <InteractionCheckerWorkspace initialResult={sampleFullResponse} />,
     );
 
     expect(html).toContain("Salin Ringkasan Interaksi");
-    expect(html).toContain("pasangan dari cache instan");
-    expect(html).toContain("pasangan baru diverifikasi");
+    expect(html).not.toContain("Temuan diurutkan mulai dari duplikasi zat aktif");
+    expect(html).not.toContain("Obat Diperiksa");
+    expect(html).not.toContain("Ringkasan hasil skrining");
+    expect(html).not.toContain("pasangan dari cache instan");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('aria-expanded="true"');
+    expect(html).not.toContain("Ringkasan Klinis");
     expect(html).toContain("Tidak Ditemukan Interaksi");
 
     const dupIdx = html.indexOf('data-card-kind="duplication"');
@@ -1329,7 +1368,7 @@ describe("PrescriptionDropzone & ConfirmationDrugList (HITL)", () => {
 });
 
 describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Hasil Skrining)", () => {
-  it("Halaman 1 (/interaksi — InteractionInputView) merender penghitung tanpa batas 6 obat, strip Ctrl+V, preset, dan tanpa panel split-pane hasil", () => {
+  it("Halaman 1 (/interaksi — InteractionInputView) merender penghitung tanpa batas 6 obat, strip Ctrl+V, tanpa subjudul/preset, dan tanpa panel split-pane hasil", () => {
     mockPathname = "/interaksi";
     const html = renderToStaticMarkup(
       <InteractionSessionProvider>
@@ -1340,10 +1379,11 @@ describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Ha
     expect(html).not.toContain("/6 obat");
     expect(html).not.toContain("2 hingga 6 obat");
     expect(html).not.toContain("Susun 2–6 Obat");
-    expect(html).toContain("daftar obat pasien (termasuk resep polifarmasi)");
+    expect(html).not.toContain("daftar obat pasien (termasuk resep polifarmasi)");
     expect(html).toContain("Tambah Obat ke Daftar");
     expect(html).toContain("Ctrl+V");
-    expect(html).toContain("Cotrimoxazole + Captopril");
+    expect(html).not.toContain("Contoh cepat");
+    expect(html).not.toContain("Cotrimoxazole + Captopril");
     expect(html).not.toContain("Ringkasan Hasil Skrining");
     expect(html.toLowerCase()).not.toContain("uu pdp");
     expect((html.match(/data-variant="default"/g) ?? []).length).toBe(1);
@@ -1502,7 +1542,8 @@ describe("Task 9 — Alur 3 Halaman Terpisah (Susun Obat -> Konfirmasi OCR -> Ha
       </InteractionSessionProvider>,
     );
 
-    expect(batchingHtml).toContain("Obat Diperiksa");
+    expect(batchingHtml).not.toContain("Obat Diperiksa");
+    expect(batchingHtml).not.toContain("Ringkasan hasil skrining");
     expect(batchingHtml).toContain("Ubah Daftar Obat");
     expect(batchingHtml).toContain("4/12");
     expect(batchingHtml).toContain("pasangan baru diverifikasi");
