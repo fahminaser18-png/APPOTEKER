@@ -5,6 +5,8 @@ import { DrugCombinationTabs } from "@/components/clinical/DrugCombinationTabs";
 import { GenericDetailView } from "@/components/clinical/GenericDetailView";
 import {
   IngredientMonographView,
+  classifyRenalHepaticStatus,
+  resolveMonographScopeKey,
   resolveMonographSectionCitations,
 } from "@/components/clinical/IngredientMonographView";
 import { MonographAccordionCard } from "@/components/clinical/MonographAccordionCard";
@@ -589,5 +591,127 @@ describe("IngredientMonographView collapsible accordion, equal 50/50 grid, per-c
         .flat()
         .some((c) => c.source.toLowerCase().includes("rxnav") || c.url.startsWith("javascript:")),
     ).toBe(false);
+  });
+
+  it("never falsely reassures on mixed renal/hepatic warning text and classifies fail-safe", () => {
+    const mixedHepatic =
+      "Gangguan ginjal: tidak diperlukan penyesuaian dosis. Gangguan hati berat: kurangi dosis 50% / hindari.";
+    expect(classifyRenalHepaticStatus(mixedHepatic)).toEqual({
+      label: "Perlu perhatian",
+      tone: "warning",
+      accentTone: "warning",
+    });
+
+    const mixedRenalThreshold =
+      "Gangguan ginjal ringan: tidak perlu penyesuaian; CrCl < 30 mL/menit: kurangi dosis.";
+    expect(classifyRenalHepaticStatus(mixedRenalThreshold)).toEqual({
+      label: "Perlu perhatian",
+      tone: "warning",
+      accentTone: "warning",
+    });
+
+    const pureThreshold = "CrCl < 30 mL/menit: perpanjang interval menjadi tiap 12 jam.";
+    expect(classifyRenalHepaticStatus(pureThreshold)).toEqual({
+      label: "Perlu perhatian",
+      tone: "warning",
+      accentTone: "warning",
+    });
+
+    const unambiguousNoAdjustment =
+      "Tidak diperlukan penyesuaian dosis pada gangguan ginjal maupun hati.";
+    expect(classifyRenalHepaticStatus(unambiguousNoAdjustment)).toEqual({
+      label: "Tidak perlu penyesuaian",
+      tone: "neutral",
+    });
+
+    expect(classifyRenalHepaticStatus("Informasi tidak tersedia pada referensi")).toEqual({
+      label: "Tidak tersedia",
+      tone: "neutral",
+    });
+
+    const html = renderToStaticMarkup(
+      <IngredientMonographView
+        ingredient={buildV2IngredientFixture({
+          renal_hepatic_adjustment: mixedHepatic,
+        })}
+      />,
+    );
+    expect(html).toContain("Perlu perhatian");
+    expect(html).not.toContain("Tidak perlu penyesuaian");
+    expect(html).toContain("border-l-clinical-warning");
+  });
+
+  it("keeps ARIA landmarks clean without nested regions, truncates pill text via inner span, and renders empty fallback for RxNav-only citations", () => {
+    const cardHtml = renderToStaticMarkup(
+      <MonographAccordionCard
+        id="aria-test"
+        title="Dosis dewasa"
+        isOpen={false}
+        onToggle={() => {}}
+        statusLabel="3 indikasi · Drugs.com Dosage"
+        citations={[
+          {
+            source: "Drugs.com",
+            sectionLabel: "Adult Dosage",
+            url: "https://www.drugs.com/dosage/acetaminophen.html",
+            tier: "drugs_com",
+          },
+        ]}
+      >
+        <p>Isi dosis</p>
+      </MonographAccordionCard>,
+    );
+
+    // Outer container must not create a duplicate region landmark with aria-labelledby
+    expect(cardHtml).not.toContain('<section aria-labelledby="aria-test-heading"');
+    const labelledByMatches = cardHtml.match(/aria-labelledby="aria-test-heading"/g) ?? [];
+    expect(labelledByMatches).toHaveLength(1);
+
+    // Ellipsis truncation belongs on an inner span, not the inline-flex container
+    expect(cardHtml).not.toMatch(/data-status-pill="true"[^>]*\btruncate\b/);
+    expect(cardHtml).toMatch(/data-status-pill="true"[^>]*><span[^>]*\btruncate\b[^>]*>3 indikasi · Drugs\.com Dosage<\/span>/);
+
+    // SectionCitationFooter must not put aria-label on a generic div
+    expect(cardHtml).not.toContain('<div aria-label="Sumber terverifikasi bagian ini"');
+    expect(cardHtml).toContain("<footer");
+
+    // RxNav-only source_citations must show fallback text instead of an empty blank body
+    const rxNavOnlyIngredient = buildV2IngredientFixture({
+      source_citations: [
+        { source: "RxNav / RxNorm", url: "https://rxnav.nlm.nih.gov/REST/rxcui/161" },
+      ],
+    });
+    const rxNavHtml = renderToStaticMarkup(
+      <IngredientMonographView ingredient={rxNavOnlyIngredient} />,
+    );
+    expect(rxNavHtml).toContain("Belum tersedia");
+    expect(rxNavHtml).toContain(
+      "Tautan referensi primer tampil setelah sinkronisasi monografi selesai",
+    );
+  });
+
+  it("derives stable prop-scoped monograph keys invariant to route-resolved row ID changes", () => {
+    const propIngredient = buildV2IngredientFixture({
+      id: "ing-legacy-unspecified",
+      route_group: "unspecified",
+    });
+    expect(resolveMonographScopeKey(propIngredient, "oral")).toBe(
+      "ing-legacy-unspecified:oral",
+    );
+    expect(resolveMonographScopeKey(propIngredient, undefined)).toBe(
+      "ing-legacy-unspecified:unspecified",
+    );
+
+    // Even when a route-specific row replaces the displayed ingredient, scoping to propIngredient stays stable
+    const anotherTabIngredient = buildV2IngredientFixture({
+      id: "ing-other-tab",
+      route_group: "oral",
+    });
+    expect(resolveMonographScopeKey(anotherTabIngredient, "oral")).toBe(
+      "ing-other-tab:oral",
+    );
+    expect(resolveMonographScopeKey(propIngredient, "oral")).not.toBe(
+      resolveMonographScopeKey(anotherTabIngredient, "oral"),
+    );
   });
 });

@@ -881,6 +881,59 @@ function buildDosingStatusPill(
   return { label: "Tidak tersedia", tone: "neutral" };
 }
 
+export interface RenalHepaticStatusClassification {
+  label: "Tidak tersedia" | "Tidak perlu penyesuaian" | "Perlu perhatian";
+  tone: ClinicalRiskTone;
+  accentTone?: "warning";
+}
+
+const NO_ADJUSTMENT_PATTERN =
+  /\btidak\s+(?:di)?perlukan\s+penyesuaian\b|\btidak\s+perlu\s+penyesuaian\b|\bno\s+(?:dosage\s+|dose\s+)?adjustment\s+(?:is\s+)?(?:required|needed|necessary)\b/i;
+
+const ADJUSTMENT_CAUTION_QUALIFIER_PATTERN =
+  /(?:\b(?:hindari|kurangi|turunkan|kontraindikasi|hati-hati|waspada|batasi|sesuaikan|perpanjang|maks(?:imal|imum)?|crcl|egfr|gfr|child[-\s]?pugh|berat|sedang|ringan|gagal|dialisis|hemodialisis|namun|tetapi|kecuali|pantau|monitoring|avoid|reduce|contraindicat\w*|caution|adjust\w*|limit|severe|moderate|mild|failure|dialysis|however|except|monitor\w*)\b|[<>≤≥%])/i;
+
+/**
+ * Fail-safe classifier for the collapsed "Penyesuaian ginjal & hati" header pill.
+ * Only reports "Tidak perlu penyesuaian" when the text states no adjustment is needed
+ * AND contains zero dose-reduction, threshold, severity, or caution qualifiers.
+ */
+export function classifyRenalHepaticStatus(
+  text: string | null | undefined,
+): RenalHepaticStatusClassification {
+  if (isMissingReferenceText(text)) {
+    return { label: "Tidak tersedia", tone: "neutral" };
+  }
+
+  const normalized = text!.trim();
+  const statesNoAdjustment = NO_ADJUSTMENT_PATTERN.test(normalized);
+  const hasCautionQualifier =
+    ADJUSTMENT_CAUTION_QUALIFIER_PATTERN.test(normalized);
+
+  if (statesNoAdjustment && !hasCautionQualifier) {
+    return { label: "Tidak perlu penyesuaian", tone: "neutral" };
+  }
+
+  return { label: "Perlu perhatian", tone: "warning", accentTone: "warning" };
+}
+
+/**
+ * Computes a stable prop-scoped key for monograph UI state (auto-upgrade, manual
+ * refresh, notices) so route resolution returning a new row ID or specific route
+ * never drops synced overrides or discards in-flight notices.
+ */
+export function resolveMonographScopeKey(
+  ingredient: Pick<ActiveIngredientRecord, "id" | "route_group">,
+  preferredRouteGroup?: RouteGroup,
+): string {
+  const baseRouteGroup: RouteGroup = isSpecificRouteGroup(
+    ingredient.route_group,
+  )
+    ? normalizeRouteGroup(ingredient.route_group)
+    : normalizeRouteGroup(preferredRouteGroup);
+  return `${ingredient.id}:${baseRouteGroup}`;
+}
+
 export interface IngredientMonographViewProps {
   ingredient: ActiveIngredientRecord;
   onIngredientSynced?: (updated: ActiveIngredientRecord) => void;
@@ -924,17 +977,29 @@ export function IngredientMonographView({
     Record<string, boolean>
   >({});
 
-  // Non-blocking v1 -> v2 auto-upgrade and manual refresh state
+  // Non-blocking v1 -> v2 auto-upgrade and manual refresh state (scoped per prop ingredient)
   const [upgradingScopeKey, setUpgradingScopeKey] = React.useState<
     string | null
   >(null);
-  const [isManualRefreshing, setIsManualRefreshing] = React.useState(false);
+  const [manualRefreshingScopeKey, setManualRefreshingScopeKey] =
+    React.useState<string | null>(null);
   const [refreshNotice, setRefreshNotice] = React.useState<{
     key: string;
     kind: "byok_required" | "quota_exceeded" | "generic" | "info";
     message: string;
   } | null>(null);
   const upgradedAttemptRef = React.useRef<Set<string>>(new Set());
+  const manualRefreshAbortRef = React.useRef<AbortController | null>(null);
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      manualRefreshAbortRef.current?.abort();
+      manualRefreshAbortRef.current = null;
+    };
+  }, []);
 
   const current = syncedById[ingredient.id] ?? ingredient;
   const effectiveRouteGroup: RouteGroup = isSpecificRouteGroup(
@@ -947,12 +1012,16 @@ export function IngredientMonographView({
     : isSpecificRouteGroup(effectiveRouteGroup)
       ? getRouteLabelId(effectiveRouteGroup)
       : current.route_label_id?.trim() || getRouteLabelId("unspecified");
-  const attemptKey = `${current.id}:${effectiveRouteGroup}:${retryCounter}`;
-  const upgradeScopeKey = `${current.id}:${effectiveRouteGroup}`;
+  const upgradeScopeKey = resolveMonographScopeKey(
+    ingredient,
+    preferredRouteGroup,
+  );
+  const attemptKey = `${upgradeScopeKey}:${retryCounter}`;
   const hasSyncedProfile = current.clinical_synced_at !== null;
   const needsSchemaUpgrade =
     hasSyncedProfile && needsMonographSchemaUpgrade(current);
   const isAutoUpgrading = upgradingScopeKey === upgradeScopeKey;
+  const isManualRefreshing = manualRefreshingScopeKey === upgradeScopeKey;
   const activeError =
     errorState && errorState.key === attemptKey ? errorState : null;
   const syncError = activeError?.message ?? null;
@@ -1032,7 +1101,7 @@ export function IngredientMonographView({
           }
           setSyncedById((prev) => ({
             ...prev,
-            [current.id]: payload.ingredient,
+            [ingredient.id]: payload.ingredient,
           }));
           setErrorState(null);
           onSyncedRef.current?.(payload.ingredient);
@@ -1139,7 +1208,7 @@ export function IngredientMonographView({
   }, [
     hasSyncedProfile,
     attemptKey,
-    current.id,
+    ingredient.id,
     current.inn_name,
     effectiveRouteGroup,
     refreshAccount,
@@ -1225,7 +1294,7 @@ export function IngredientMonographView({
           if (payload.source === "upgraded" || upgradedVersion >= 2) {
             setSyncedById((prev) => ({
               ...prev,
-              [current.id]: payload.ingredient,
+              [ingredient.id]: payload.ingredient,
             }));
             setRefreshNotice(null);
             onSyncedRef.current?.(payload.ingredient);
@@ -1277,7 +1346,7 @@ export function IngredientMonographView({
   }, [
     needsSchemaUpgrade,
     upgradeScopeKey,
-    current.id,
+    ingredient.id,
     current.inn_name,
     effectiveRouteGroup,
     refreshAccount,
@@ -1286,8 +1355,18 @@ export function IngredientMonographView({
 
   async function handleManualRefresh() {
     if (isManualRefreshing || isAutoUpgrading) return;
-    setIsManualRefreshing(true);
-    setRefreshNotice(null);
+
+    manualRefreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualRefreshAbortRef.current = controller;
+
+    const targetIngredientId = ingredient.id;
+    const targetScopeKey = upgradeScopeKey;
+    const targetInnName = current.inn_name;
+    const targetRouteGroup = effectiveRouteGroup;
+
+    setManualRefreshingScopeKey(targetScopeKey);
+    setRefreshNotice((prev) => (prev?.key === targetScopeKey ? null : prev));
 
     try {
       const response = await fetch("/api/drugs/discover", {
@@ -1297,12 +1376,13 @@ export function IngredientMonographView({
         }),
         body: JSON.stringify({
           mode: "generic",
-          q: current.inn_name,
-          ...(isSpecificRouteGroup(effectiveRouteGroup)
-            ? { route: effectiveRouteGroup }
+          q: targetInnName,
+          ...(isSpecificRouteGroup(targetRouteGroup)
+            ? { route: targetRouteGroup }
             : {}),
           forceRefresh: true,
         }),
+        signal: controller.signal,
       });
 
       const payload = (await response.json().catch(() => ({}))) as
@@ -1318,6 +1398,10 @@ export function IngredientMonographView({
             quota?: DailyFeatureQuotaSnapshot | null;
           };
 
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
+      }
+
       if (response.ok && "found" in payload && payload.found) {
         if (payload.quota) {
           updateFeatureQuota(payload.quota);
@@ -1326,11 +1410,11 @@ export function IngredientMonographView({
         }
         setSyncedById((prev) => ({
           ...prev,
-          [current.id]: payload.ingredient,
+          [targetIngredientId]: payload.ingredient,
         }));
         onSyncedRef.current?.(payload.ingredient);
         setRefreshNotice({
-          key: upgradeScopeKey,
+          key: targetScopeKey,
           kind: "info",
           message: "Referensi klinis dan tautan sitasi berhasil diperbarui.",
         });
@@ -1341,7 +1425,7 @@ export function IngredientMonographView({
 
       if (errorCode === "BYOK_REQUIRED" || errorCode === "INVALID_BYOK_KEY") {
         setRefreshNotice({
-          key: upgradeScopeKey,
+          key: targetScopeKey,
           kind: "byok_required",
           message:
             ("error" in payload && payload.error) ||
@@ -1365,7 +1449,7 @@ export function IngredientMonographView({
           void refreshAccount();
         }
         setRefreshNotice({
-          key: upgradeScopeKey,
+          key: targetScopeKey,
           kind: "quota_exceeded",
           message:
             ("error" in payload && payload.error) ||
@@ -1380,7 +1464,7 @@ export function IngredientMonographView({
             ? ` Coba kembali dalam ${payload.retryAfterSeconds} detik.`
             : " Silakan coba kembali sebentar lagi.";
         setRefreshNotice({
-          key: upgradeScopeKey,
+          key: targetScopeKey,
           kind: "generic",
           message: `Permintaan pembaruan referensi sedang padat.${waitSec}`,
         });
@@ -1388,30 +1472,44 @@ export function IngredientMonographView({
       }
 
       setRefreshNotice({
-        key: upgradeScopeKey,
+        key: targetScopeKey,
         kind: "generic",
         message:
           ("error" in payload && payload.error) ||
           "Pembaruan referensi klinis belum berhasil. Data tersimpan tetap ditampilkan.",
       });
     } catch (error: unknown) {
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        return;
+      }
       console.warn(
         "[IngredientMonographView] Gagal memperbarui referensi secara manual:",
         error instanceof Error ? error.message : String(error),
       );
       setRefreshNotice({
-        key: upgradeScopeKey,
+        key: targetScopeKey,
         kind: "generic",
         message:
           "Koneksi terputus saat memperbarui referensi klinis. Periksa jaringan lalu coba kembali.",
       });
     } finally {
-      setIsManualRefreshing(false);
+      if (manualRefreshAbortRef.current === controller) {
+        manualRefreshAbortRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setManualRefreshingScopeKey((prev) =>
+          prev === targetScopeKey ? null : prev,
+        );
+      }
     }
   }
 
   const sectionStateKey = (cardKey: MonographCardKey) =>
-    `${current.id}:${cardKey}`;
+    `${ingredient.id}:${cardKey}`;
   const isSectionOpen = (cardKey: MonographCardKey) =>
     Boolean(openSections[sectionStateKey(cardKey)]);
   const openSectionCount = ALL_MONOGRAPH_CARD_KEYS.filter((cardKey) =>
@@ -1472,19 +1570,10 @@ export function IngredientMonographView({
   );
 
   const renalMissing = isMissingReferenceText(renalText);
-  const renalNoAdjustmentNeeded =
-    !renalMissing &&
-    /tidak\s+(di)?perlukan\s+penyesuaian/i.test(renalText ?? "");
-  const renalStatusLabel = renalMissing
-    ? "Tidak tersedia"
-    : renalNoAdjustmentNeeded
-      ? "Tidak perlu penyesuaian"
-      : "Perlu perhatian";
-  const renalStatusTone: ClinicalRiskTone = renalMissing
-    ? "neutral"
-    : renalNoAdjustmentNeeded
-      ? "neutral"
-      : "warning";
+  const renalStatus = classifyRenalHepaticStatus(renalText);
+  const renalStatusLabel = renalStatus.label;
+  const renalStatusTone = renalStatus.tone;
+  const renalAccentTone = renalStatus.accentTone;
 
   const adverseStatusLabel = !hasAdverseData
     ? "Tidak tersedia"
@@ -1936,11 +2025,7 @@ export function IngredientMonographView({
               onToggle={() => handleToggleSection("renal_hepatic_adjustment")}
               statusLabel={renalStatusLabel}
               statusTone={renalStatusTone}
-              accentTone={
-                !renalMissing && !renalNoAdjustmentNeeded
-                  ? "warning"
-                  : undefined
-              }
+              accentTone={renalAccentTone}
               citations={resolvedCitations.renal_hepatic_adjustment}
             >
               {renalMissing ? (
@@ -2097,7 +2182,7 @@ export function IngredientMonographView({
                 ) : undefined
               }
             >
-              {current.source_citations.length > 0 ? (
+              {visibleSourceCitationCount > 0 ? (
                 <SourceCitationList citations={current.source_citations} />
               ) : (
                 <p className="text-xs text-muted-foreground">
@@ -2120,7 +2205,7 @@ export function IngredientMonographView({
           statusLabel={citationsStatusLabel}
           statusTone="neutral"
         >
-          {current.source_citations.length > 0 ? (
+          {visibleSourceCitationCount > 0 ? (
             <SourceCitationList citations={current.source_citations} />
           ) : (
             <p className="text-xs text-muted-foreground">

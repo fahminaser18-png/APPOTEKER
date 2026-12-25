@@ -58,8 +58,7 @@ export function MonographAccordionCard({
   const cleanStatusLabel = statusLabel?.trim() || null;
 
   return (
-    <section
-      aria-labelledby={headingId}
+    <div
       className={cn(
         "flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none",
         accentTone === "danger" && "border-l-2 border-l-clinical-danger",
@@ -84,11 +83,11 @@ export function MonographAccordionCard({
               <span
                 data-status-pill="true"
                 className={cn(
-                  "inline-flex max-w-full items-center truncate rounded-md border px-2 py-1 text-xs leading-none font-medium tabular-nums sm:max-w-[280px]",
+                  "inline-flex max-w-full items-center rounded-md border px-2 py-1 text-xs leading-none font-medium tabular-nums sm:max-w-[280px]",
                   STATUS_TONE_CLASS[statusTone],
                 )}
               >
-                {cleanStatusLabel}
+                <span className="min-w-0 truncate">{cleanStatusLabel}</span>
               </span>
             ) : null}
           </span>
@@ -125,6 +124,6 @@ export function MonographAccordionCard({
           />
         ) : null}
       </div>
-    </section>
+    </div>
   );
 }

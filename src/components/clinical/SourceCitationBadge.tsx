@@ -188,14 +188,14 @@ export function SectionCitationFooter({
       return null;
     }
     return (
-      <div
+      <footer
         className={cn(
           "border-t border-border bg-muted/25 px-5 py-3 text-xs text-muted-foreground md:px-6",
           className,
         )}
       >
         <span>{cleanFallback}</span>
-      </div>
+      </footer>
     );
   }
 
@@ -203,8 +203,7 @@ export function SectionCitationFooter({
     verifiedCitations.find((c) => Boolean(c.quoteSnippet))?.quoteSnippet ?? null;
 
   return (
-    <div
-      aria-label="Sumber terverifikasi bagian ini"
+    <footer
       className={cn(
         "flex flex-col gap-2 border-t border-border bg-muted/25 px-5 py-3 md:px-6",
         className,
@@ -230,7 +229,7 @@ export function SectionCitationFooter({
           “{primarySnippet}”
         </p>
       ) : null}
-    </div>
+    </footer>
   );
 }
 
