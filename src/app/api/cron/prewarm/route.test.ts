@@ -12,8 +12,11 @@ import {
   verifyCronSecretAuthorization,
 } from "@/lib/services/cron-prewarm";
 import {
+  buildPopularPrewarmRpcEntries,
   buildPrioritizedPrewarmCandidates,
+  loadPrewarmBatchFromSupabase,
   loadPrewarmCandidatesFromSupabase,
+  PrewarmRpcMissingError,
   type PrewarmCandidate,
 } from "@/lib/services/drug-prewarm";
 import {
@@ -838,5 +841,296 @@ describe("Smart candidate priority ordering: linked -> popular -> remaining (TGA
       outcome: "succeeded",
       reasons: ["outdated_schema"],
     });
+  });
+});
+
+describe("Low-egress SQL RPC prewarm candidate loader (migration 011)", () => {
+  it("builds compact canonicalized popular RPC entries including USAN mappings", () => {
+    const entries = buildPopularPrewarmRpcEntries(["Paracetamol", "Amoxicillin"]);
+    expect(entries).toEqual([
+      {
+        ord: 1,
+        query_name: "Paracetamol",
+        raw_slug: "paracetamol",
+        canonical_slug: "paracetamol",
+        inn_lower: "paracetamol",
+        usan_lower: "acetaminophen",
+      },
+      {
+        ord: 2,
+        query_name: "Amoxicillin",
+        raw_slug: "amoxicillin",
+        canonical_slug: "amoxicillin",
+        inn_lower: "amoxicillin",
+        usan_lower: "amoxicillin",
+      },
+    ]);
+  });
+
+  it("queries RPC get_prewarm_candidates and hydrates only returned IDs without full-table scans", async () => {
+    const v1Row = makeIngredient({
+      id: "ing-rpc-1",
+      slug: "paracetamol-oral",
+      inn_name: "Paracetamol",
+      monograph_schema_version: 1,
+    });
+
+    const rpcMock = vi.fn().mockResolvedValue({
+      data: [
+        {
+          total_incomplete: 42,
+          tier: "linked",
+          query_name: "Paracetamol",
+          linked_brand_count: 15,
+          ingredient_id: "ing-rpc-1",
+        },
+        {
+          total_incomplete: 42,
+          tier: "popular",
+          query_name: "Attapulgite",
+          linked_brand_count: 0,
+          ingredient_id: null,
+        },
+      ],
+      error: null,
+    });
+    const inMock = vi.fn().mockResolvedValue({
+      data: [v1Row],
+      error: null,
+    });
+    const fromMock = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        in: inMock,
+      }),
+    });
+
+    const mockSupabase = {
+      rpc: rpcMock,
+      from: fromMock,
+    } as unknown as SupabaseClient;
+
+    const batch = await loadPrewarmBatchFromSupabase(mockSupabase, {
+      priority: "all",
+      limit: 2,
+      refreshIncomplete: true,
+    });
+
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+    expect(rpcMock).toHaveBeenCalledWith(
+      "get_prewarm_candidates",
+      expect.objectContaining({
+        p_priority: "all",
+        p_limit: 2,
+        p_refresh_incomplete: true,
+        p_stale_days: 180,
+        p_target_schema_version: 2,
+      }),
+    );
+    expect(fromMock).toHaveBeenCalledTimes(1);
+    expect(fromMock).toHaveBeenCalledWith("active_ingredients");
+    expect(inMock).toHaveBeenCalledWith("id", ["ing-rpc-1"]);
+
+    expect(batch.source).toBe("sql_rpc");
+    expect(batch.totalIncomplete).toBe(42);
+    expect(batch.candidates).toEqual([
+      {
+        queryName: "Paracetamol",
+        existing: v1Row,
+        tier: "linked",
+        linkedBrandCount: 15,
+      },
+      {
+        queryName: "Attapulgite",
+        existing: null,
+        tier: "popular",
+        linkedBrandCount: 0,
+      },
+    ]);
+  });
+
+  it("performs zero table queries when RPC returns empty (0 remaining)", async () => {
+    const rpcMock = vi.fn().mockResolvedValue({ data: [], error: null });
+    const fromMock = vi.fn();
+
+    const mockSupabase = {
+      rpc: rpcMock,
+      from: fromMock,
+    } as unknown as SupabaseClient;
+
+    const batch = await loadPrewarmBatchFromSupabase(mockSupabase, {
+      priority: "all",
+      limit: 3,
+      refreshIncomplete: true,
+    });
+
+    expect(batch).toEqual({
+      candidates: [],
+      totalIncomplete: 0,
+      source: "sql_rpc",
+    });
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it("skips active_ingredients hydration when all RPC rows are unseeded popular items", async () => {
+    const rpcMock = vi.fn().mockResolvedValue({
+      data: [
+        {
+          total_incomplete: 1,
+          tier: "popular",
+          query_name: "Attapulgite",
+          linked_brand_count: 0,
+          ingredient_id: null,
+        },
+      ],
+      error: null,
+    });
+    const fromMock = vi.fn();
+
+    const mockSupabase = {
+      rpc: rpcMock,
+      from: fromMock,
+    } as unknown as SupabaseClient;
+
+    const batch = await loadPrewarmBatchFromSupabase(mockSupabase, {
+      priority: "popular",
+      limit: 1,
+      refreshIncomplete: true,
+    });
+
+    expect(fromMock).not.toHaveBeenCalled();
+    expect(batch.totalIncomplete).toBe(1);
+    expect(batch.candidates).toEqual([
+      {
+        queryName: "Attapulgite",
+        existing: null,
+        tier: "popular",
+        linkedBrandCount: 0,
+      },
+    ]);
+  });
+
+  it("throws PrewarmRpcMissingError by default (cron safety) when RPC is missing, and falls back only when allowFullScanFallback is true", async () => {
+    const missingRpcError = {
+      code: "PGRST202",
+      message: "Could not find the function public.get_prewarm_candidates in the schema cache",
+    };
+
+    const uncachedRow = makeIngredient({
+      id: "ing-fallback-1",
+      slug: "amoxicillin",
+      inn_name: "Amoxicillin",
+      clinical_synced_at: null,
+    });
+
+    const mockSupabase = {
+      rpc: vi.fn().mockResolvedValue({ data: null, error: missingRpcError }),
+      from(table: string) {
+        return {
+          select() {
+            return {
+              order() {
+                return {
+                  async range(from: number, to: number) {
+                    const dataset =
+                      table === "active_ingredients"
+                        ? [uncachedRow]
+                        : table === "product_ingredients"
+                          ? [{ ingredient_id: "ing-fallback-1" }]
+                          : [];
+                    return { data: dataset.slice(from, to + 1), error: null };
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    await expect(
+      loadPrewarmBatchFromSupabase(mockSupabase, {
+        priority: "linked",
+        limit: 1,
+        refreshIncomplete: true,
+      }),
+    ).rejects.toBeInstanceOf(PrewarmRpcMissingError);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fallbackBatch = await loadPrewarmBatchFromSupabase(mockSupabase, {
+        priority: "linked",
+        limit: 1,
+        refreshIncomplete: true,
+        allowFullScanFallback: true,
+      });
+      expect(fallbackBatch.source).toBe("full_scan_fallback");
+      expect(fallbackBatch.totalIncomplete).toBe(1);
+      expect(fallbackBatch.candidates).toHaveLength(1);
+      expect(fallbackBatch.candidates[0]?.queryName).toBe("Amoxicillin");
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("uses SQL totalIncomplete in handleCronPrewarmPost and returns HTTP 503 PREWARM_RPC_MISSING when RPC is unavailable", async () => {
+    const v1RowA = makeIngredient({
+      id: "ing-batch-a",
+      slug: "paracetamol-oral",
+      inn_name: "Paracetamol",
+      monograph_schema_version: 1,
+    });
+    const v1RowB = makeIngredient({
+      id: "ing-batch-b",
+      slug: "amoxicillin-oral",
+      inn_name: "Amoxicillin",
+      monograph_schema_version: 1,
+    });
+
+    const lazyDeps = createMockLazyCacheDeps();
+    const res = await handleCronPrewarmPost(
+      makeCronRequest({
+        authorization: `Bearer ${TEST_CRON_SECRET}`,
+        body: { limit: 2, priority: "all", refreshIncomplete: true },
+      }),
+      {
+        getCronSecret: () => TEST_CRON_SECRET,
+        getGeminiApiKey: () => "server-gemini-test-key",
+        loadBatch: vi.fn().mockResolvedValue({
+          candidates: [
+            { queryName: "Paracetamol", existing: v1RowA, tier: "linked", linkedBrandCount: 20 },
+            { queryName: "Amoxicillin", existing: v1RowB, tier: "linked", linkedBrandCount: 15 },
+          ],
+          totalIncomplete: 120,
+          source: "sql_rpc",
+        }),
+        createLazyCacheDeps: () => lazyDeps,
+        delayMs: 0,
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.status).toBe("ok");
+    expect(json.processed).toBe(2);
+    expect(json.remaining).toBe(118);
+
+    const resMissingRpc = await handleCronPrewarmPost(
+      makeCronRequest({
+        authorization: `Bearer ${TEST_CRON_SECRET}`,
+      }),
+      {
+        getCronSecret: () => TEST_CRON_SECRET,
+        getGeminiApiKey: () => "server-gemini-test-key",
+        loadBatch: vi.fn().mockRejectedValue(new PrewarmRpcMissingError()),
+        createLazyCacheDeps: () => lazyDeps,
+        delayMs: 0,
+      },
+    );
+
+    expect(resMissingRpc.status).toBe(503);
+    const missingJson = await resMissingRpc.json();
+    expect(missingJson.status).toBe("unavailable");
+    expect(missingJson.code).toBe("PREWARM_RPC_MISSING");
   });
 });

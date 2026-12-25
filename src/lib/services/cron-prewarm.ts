@@ -9,9 +9,11 @@ import {
 } from "@/lib/services/drug-lazy-cache";
 import {
   inspectIngredientCompleteness,
-  loadPrewarmCandidatesFromSupabase,
+  loadPrewarmBatchFromSupabase,
+  PrewarmRpcMissingError,
   runPrewarmBatch,
   type IncompleteReason,
+  type PrewarmBatchLoadResult,
   type PrewarmCandidate,
   type PrewarmCandidateTier,
   type PrewarmItemOutcome,
@@ -141,6 +143,7 @@ export function parseCronPrewarmBody(rawBody: unknown): ParseCronPrewarmBodyResu
 export interface CronPrewarmHandlerDeps {
   getCronSecret?: () => string | undefined;
   getGeminiApiKey?: () => string | null;
+  loadBatch?: (options: CronPrewarmBody) => Promise<PrewarmBatchLoadResult>;
   loadCandidates?: (priority: PrewarmPriority) => Promise<PrewarmCandidate[]>;
   createLazyCacheDeps?: (serverGeminiApiKey: string) => DrugLazyCacheDeps;
   delayMs?: number;
@@ -149,12 +152,14 @@ export interface CronPrewarmHandlerDeps {
 export async function executeCronPrewarm(params: {
   options: CronPrewarmBody;
   candidates: readonly PrewarmCandidate[];
+  totalIncompleteOverride?: number;
   lazyCacheDeps: DrugLazyCacheDeps;
   delayMs?: number;
 }): Promise<CronPrewarmResponse> {
   const {
     options,
     candidates,
+    totalIncompleteOverride,
     lazyCacheDeps,
     delayMs = CRON_PREWARM_DEFAULT_DELAY_MS,
   } = params;
@@ -168,12 +173,15 @@ export async function executeCronPrewarm(params: {
     return !assessment.complete;
   });
 
-  const totalIncompleteBefore = incompleteCandidates.length;
-  if (totalIncompleteBefore === 0) {
+  const totalIncompleteBefore = Math.max(
+    incompleteCandidates.length,
+    totalIncompleteOverride ?? incompleteCandidates.length,
+  );
+  if (totalIncompleteBefore === 0 || incompleteCandidates.length === 0) {
     return {
-      status: "completed",
+      status: totalIncompleteBefore === 0 ? "completed" : "ok",
       processed: 0,
-      remaining: 0,
+      remaining: totalIncompleteBefore,
       results: [],
     };
   }
@@ -332,12 +340,25 @@ export async function handleCronPrewarmPost(
       return supabaseAdmin;
     };
 
-    const candidates = deps.loadCandidates
-      ? await deps.loadCandidates(parsedBody.data.priority)
-      : await loadPrewarmCandidatesFromSupabase(
-          getSupabaseAdmin(),
-          parsedBody.data.priority,
-        );
+    let candidates: PrewarmCandidate[];
+    let totalIncompleteOverride: number | undefined;
+
+    if (deps.loadBatch) {
+      const batch = await deps.loadBatch(parsedBody.data);
+      candidates = batch.candidates;
+      totalIncompleteOverride = batch.totalIncomplete;
+    } else if (deps.loadCandidates) {
+      candidates = await deps.loadCandidates(parsedBody.data.priority);
+    } else {
+      const batch = await loadPrewarmBatchFromSupabase(getSupabaseAdmin(), {
+        priority: parsedBody.data.priority,
+        limit: parsedBody.data.limit,
+        refreshIncomplete: parsedBody.data.refreshIncomplete,
+        allowFullScanFallback: false,
+      });
+      candidates = batch.candidates;
+      totalIncompleteOverride = batch.totalIncomplete;
+    }
 
     const lazyCacheDeps = deps.createLazyCacheDeps
       ? deps.createLazyCacheDeps(serverGeminiApiKey)
@@ -348,6 +369,7 @@ export async function handleCronPrewarmPost(
     const responsePayload = await executeCronPrewarm({
       options: parsedBody.data,
       candidates,
+      totalIncompleteOverride,
       lazyCacheDeps,
       delayMs: deps.delayMs,
     });
@@ -357,6 +379,18 @@ export async function handleCronPrewarmPost(
       headers: NO_STORE_HEADERS,
     });
   } catch (error: unknown) {
+    if (error instanceof PrewarmRpcMissingError) {
+      console.error("[/api/cron/prewarm] RPC belum terpasang:", error.message);
+      return NextResponse.json(
+        {
+          status: "unavailable",
+          code: error.code,
+          error: error.message,
+        },
+        { status: 503, headers: NO_STORE_HEADERS },
+      );
+    }
+
     const rawMessage =
       error instanceof Error ? error.message : "Terjadi kesalahan internal.";
     const safeMessage = redactSecrets(rawMessage, [

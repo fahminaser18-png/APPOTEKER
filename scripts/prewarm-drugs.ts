@@ -5,7 +5,7 @@ import {
 import { createSeedSupabaseAdminClient } from "./lib/seed-utils";
 import {
   formatPrewarmUsage,
-  loadPrewarmCandidatesFromSupabase,
+  loadPrewarmBatchFromSupabase,
   MAX_CONSECUTIVE_RATE_LIMIT_ERRORS,
   parsePrewarmArgs,
   runPrewarmBatch,
@@ -61,8 +61,16 @@ async function run(): Promise<void> {
       `Konfigurasi : priority=${options.priority} | limit=${options.limit} | delay=${options.delayMs}ms | refresh-incomplete=${options.refreshIncomplete} | dry-run=${options.dryRun}`,
     );
 
-    const candidates = await loadPrewarmCandidatesFromSupabase(supabase, options.priority);
-    console.log(`Total kandidat (${options.priority}) : ${candidates.length} zat aktif`);
+    const loadedBatch = await loadPrewarmBatchFromSupabase(supabase, {
+      priority: options.priority,
+      limit: options.limit,
+      refreshIncomplete: options.refreshIncomplete,
+      allowFullScanFallback: true,
+    });
+    const candidates = loadedBatch.candidates;
+    console.log(
+      `Total antrean belum lengkap (${options.priority}) : ${loadedBatch.totalIncomplete} zat aktif | Dimuat batch ini: ${candidates.length} (${loadedBatch.source})`,
+    );
     console.log("------------------------------------------------------------------");
 
     const deps = createDefaultDrugLazyCacheDeps(supabase);

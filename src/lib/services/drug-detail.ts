@@ -77,7 +77,7 @@ export interface RawPresentationRow {
 const DEFAULT_DOSAGE_FORM_LABEL = "Sediaan Umum";
 
 const INGREDIENT_DETAIL_COLUMNS =
-  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, dosing_profile, section_citations, monograph_schema_version, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, source_citations, dosing_profile, section_citations, monograph_schema_version, needs_review, clinical_synced_at";
 
 export function normalizeSourceCitations(raw: unknown): SourceCitation[] {
   if (!Array.isArray(raw)) return [];

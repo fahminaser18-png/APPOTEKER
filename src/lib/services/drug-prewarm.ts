@@ -3,6 +3,7 @@ import { MISSING_REFERENCE_FALLBACK } from "@/lib/ai/schemas";
 import { CURRENT_MONOGRAPH_SCHEMA_VERSION } from "@/lib/clinical/monograph-dosing";
 import { canonicalizeIngredientName, slugify } from "@/lib/drugs/normalize";
 import {
+  CLINICAL_REFRESH_TTL_DAYS,
   discoverGenericDrug,
   isClinicalSyncStale,
   isOtcConsumerBoilerplate,
@@ -660,6 +661,220 @@ export async function loadPrewarmCandidatesFromSupabase(
     allSynonyms,
     linkedBrandCounts,
   });
+}
+
+export interface PopularPrewarmRpcEntry {
+  ord: number;
+  query_name: string;
+  raw_slug: string;
+  canonical_slug: string;
+  inn_lower: string;
+  usan_lower: string;
+}
+
+export interface PrewarmBatchLoadOptions {
+  priority: PrewarmPriority;
+  limit: number;
+  refreshIncomplete: boolean;
+  staleDays?: number;
+  targetSchemaVersion?: number;
+  popularDrugNames?: readonly string[];
+  allowFullScanFallback?: boolean;
+  nowMs?: number;
+}
+
+export interface PrewarmBatchLoadResult {
+  candidates: PrewarmCandidate[];
+  totalIncomplete: number;
+  source: "sql_rpc" | "full_scan_fallback";
+}
+
+export class PrewarmRpcMissingError extends Error {
+  readonly code = "PREWARM_RPC_MISSING" as const;
+
+  constructor(
+    message = "Fungsi SQL RPC get_prewarm_candidates belum tersedia di Supabase. Jalankan migrasi supabase/migrations/011_prewarm_candidates_rpc.sql terlebih dahulu agar pre-warm hemat egress.",
+  ) {
+    super(message);
+    this.name = "PrewarmRpcMissingError";
+  }
+}
+
+interface RawPrewarmRpcRow {
+  total_incomplete: number | string | null;
+  tier: string | null;
+  query_name: string | null;
+  linked_brand_count: number | string | null;
+  ingredient_id: string | null;
+}
+
+export function buildPopularPrewarmRpcEntries(
+  popularDrugNames: readonly string[] = POPULAR_INDONESIAN_DRUGS,
+): PopularPrewarmRpcEntry[] {
+  return popularDrugNames
+    .map((rawName, idx) => {
+      const trimmed = rawName.trim();
+      const canonical = canonicalizeIngredientName(trimmed);
+      return {
+        ord: idx + 1,
+        query_name: trimmed,
+        raw_slug: slugify(trimmed),
+        canonical_slug: canonical.slug,
+        inn_lower: canonical.innName.toLowerCase(),
+        usan_lower: (canonical.usanName ?? "").toLowerCase(),
+      };
+    })
+    .filter((entry) => entry.query_name.length > 0);
+}
+
+function isMissingPrewarmRpcError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  if (!error) return false;
+  const code = (error.code ?? "").toUpperCase();
+  if (code === "42883" || code === "PGRST202") {
+    return true;
+  }
+  const msg = (error.message ?? "").toLowerCase();
+  return (
+    msg.includes("get_prewarm_candidates") &&
+    (msg.includes("could not find the function") ||
+      msg.includes("does not exist") ||
+      msg.includes("schema cache"))
+  );
+}
+
+function normalizePrewarmTier(raw: string | null | undefined): PrewarmCandidateTier {
+  if (raw === "linked" || raw === "popular" || raw === "remaining") {
+    return raw;
+  }
+  return "remaining";
+}
+
+async function fetchActiveIngredientsByIds(
+  supabase: SupabaseClient,
+  ids: readonly string[],
+): Promise<Map<string, ActiveIngredientRecord>> {
+  const byId = new Map<string, ActiveIngredientRecord>();
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return byId;
+  }
+
+  const chunkSize = 100;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const slice = uniqueIds.slice(i, i + chunkSize);
+    const { data, error } = await supabase
+      .from("active_ingredients")
+      .select(ACTIVE_INGREDIENT_PREWARM_COLUMNS)
+      .in("id", slice);
+
+    if (error) {
+      throw new Error(`Gagal memuat detail active_ingredients kandidat pre-warm: ${error.message}`);
+    }
+
+    for (const row of (data ?? []) as unknown as ActiveIngredientRecord[]) {
+      byId.set(row.id, row);
+    }
+  }
+
+  return byId;
+}
+
+/**
+ * Memuat hanya `limit` kandidat incomplete melalui SQL RPC `get_prewarm_candidates`
+ * (migrasi 011) sehingga tidak pernah menarik seluruh tabel ke Node.js.
+ * - Cron WAJIB memakai `allowFullScanFallback: false` (default) agar tidak pernah bocor egress.
+ * - CLI lokal boleh memakai `allowFullScanFallback: true` dengan peringatan eksplisit.
+ */
+export async function loadPrewarmBatchFromSupabase(
+  supabase: SupabaseClient,
+  options: PrewarmBatchLoadOptions,
+): Promise<PrewarmBatchLoadResult> {
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(options.limit)));
+  const staleDays = options.staleDays ?? CLINICAL_REFRESH_TTL_DAYS;
+  const targetSchemaVersion = options.targetSchemaVersion ?? CURRENT_MONOGRAPH_SCHEMA_VERSION;
+  const popularEntries =
+    options.priority === "linked"
+      ? []
+      : buildPopularPrewarmRpcEntries(options.popularDrugNames);
+
+  const { data, error } = await supabase.rpc("get_prewarm_candidates", {
+    p_priority: options.priority,
+    p_limit: safeLimit,
+    p_refresh_incomplete: options.refreshIncomplete,
+    p_stale_days: staleDays,
+    p_target_schema_version: targetSchemaVersion,
+    p_popular_entries: popularEntries,
+  });
+
+  if (error) {
+    if (isMissingPrewarmRpcError(error)) {
+      if (!options.allowFullScanFallback) {
+        throw new PrewarmRpcMissingError();
+      }
+
+      console.warn(
+        "[prewarm] Fungsi RPC get_prewarm_candidates belum terpasang; fallback ke full-table scan lokal. Jalankan supabase/migrations/011_prewarm_candidates_rpc.sql agar hemat egress.",
+      );
+      const allCandidates = await loadPrewarmCandidatesFromSupabase(supabase, options.priority);
+      const nowMs = options.nowMs ?? Date.now();
+      const incomplete = allCandidates.filter((candidate) => {
+        const assessment = inspectIngredientCompleteness(candidate.existing, {
+          nowMs,
+          refreshIncomplete: options.refreshIncomplete,
+        });
+        return !assessment.complete;
+      });
+      return {
+        candidates: incomplete.slice(0, safeLimit),
+        totalIncomplete: incomplete.length,
+        source: "full_scan_fallback",
+      };
+    }
+
+    throw new Error(`Gagal memuat kandidat pre-warm via RPC: ${error.message}`);
+  }
+
+  const rpcRows = (Array.isArray(data) ? data : []) as RawPrewarmRpcRow[];
+  if (rpcRows.length === 0) {
+    return {
+      candidates: [],
+      totalIncomplete: 0,
+      source: "sql_rpc",
+    };
+  }
+
+  const parsedTotal = Number(rpcRows[0]?.total_incomplete ?? rpcRows.length);
+  const totalIncomplete = Number.isFinite(parsedTotal)
+    ? Math.max(rpcRows.length, Math.floor(parsedTotal))
+    : rpcRows.length;
+
+  const matchedIds = rpcRows
+    .map((row) => (typeof row.ingredient_id === "string" ? row.ingredient_id : ""))
+    .filter(Boolean);
+
+  const hydratedById = await fetchActiveIngredientsByIds(supabase, matchedIds);
+
+  const candidates: PrewarmCandidate[] = [];
+  for (const row of rpcRows) {
+    const queryName = typeof row.query_name === "string" ? row.query_name.trim() : "";
+    if (!queryName) continue;
+    const existing = row.ingredient_id ? (hydratedById.get(row.ingredient_id) ?? null) : null;
+    const parsedBrandCount = Number(row.linked_brand_count ?? 0);
+    candidates.push({
+      queryName: existing?.inn_name ?? queryName,
+      existing,
+      tier: normalizePrewarmTier(row.tier),
+      linkedBrandCount: Number.isFinite(parsedBrandCount) ? Math.max(0, Math.floor(parsedBrandCount)) : 0,
+    });
+  }
+
+  return {
+    candidates,
+    totalIncomplete,
+    source: "sql_rpc",
+  };
 }
 
 export type PrewarmItemOutcome =
