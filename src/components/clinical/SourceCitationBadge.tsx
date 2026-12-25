@@ -3,6 +3,7 @@ import {
   getBrandProvenanceDisplay,
   isSafeHttpUrl,
 } from "@/components/clinical/clinical-helpers";
+import type { SectionCitation } from "@/lib/clinical/monograph-dosing";
 import type {
   DrugProductSourceOrigin,
   DrugProductSourceType,
@@ -79,6 +80,7 @@ export function CatalogSourceBadge({
 
 export interface SourceCitationBadgeProps {
   source?: string;
+  sectionLabel?: string | null;
   url?: string | null;
   note?: string | null;
   catalogSource?: DrugProductSourceType;
@@ -87,6 +89,7 @@ export interface SourceCitationBadgeProps {
 
 export function SourceCitationBadge({
   source,
+  sectionLabel,
   url,
   note,
   catalogSource,
@@ -103,7 +106,11 @@ export function SourceCitationBadge({
     return null;
   }
 
-  const titleText = note ? `${label} — ${note}` : `Buka referensi ${label}`;
+  const cleanSection = sectionLabel?.trim() || null;
+  const displayLabel = cleanSection ? `${label} · ${cleanSection}` : label;
+  const titleText = note
+    ? `${displayLabel} — ${note}`
+    : `Buka referensi ${displayLabel}`;
   const baseClass = cn(
     "inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 py-1 text-xs leading-none font-normal text-text-secondary transition-colors duration-150 ease-unslop",
     className,
@@ -116,13 +123,13 @@ export function SourceCitationBadge({
         target="_blank"
         rel="noopener noreferrer"
         title={titleText}
-        aria-label={`${label} (buka di tab baru)`}
+        aria-label={`${displayLabel} (buka di tab baru)`}
         className={cn(
           baseClass,
           "hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
         )}
       >
-        <span>{label}</span>
+        <span>{displayLabel}</span>
         <ExternalLink
           className="size-3.5 shrink-0 text-muted-foreground"
           strokeWidth={1.5}
@@ -133,9 +140,97 @@ export function SourceCitationBadge({
   }
 
   return (
-    <span title={note ?? label} className={baseClass}>
-      <span>{label}</span>
+    <span title={note ?? displayLabel} className={baseClass}>
+      <span>{displayLabel}</span>
     </span>
+  );
+}
+
+export interface SectionCitationFooterProps {
+  citations: SectionCitation[];
+  emptyFallbackLabel?: string;
+  className?: string;
+}
+
+export function SectionCitationFooter({
+  citations,
+  emptyFallbackLabel,
+  className,
+}: SectionCitationFooterProps) {
+  const verifiedCitations: SectionCitation[] = [];
+  const seen = new Set<string>();
+
+  for (const item of citations) {
+    if (!item || typeof item !== "object") continue;
+    const source = item.source?.trim() ?? "";
+    const url = item.url?.trim() ?? "";
+    if (!source || isInternalNonClinicalCitation(source) || !isSafeHttpUrl(url)) {
+      continue;
+    }
+
+    const sectionLabel = item.sectionLabel?.trim() ?? "";
+    const dedupeKey = `${url.replace(/\/+$/, "").toLowerCase()}|${sectionLabel.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    verifiedCitations.push({
+      ...item,
+      source,
+      sectionLabel,
+      url,
+      quoteSnippet: item.quoteSnippet?.trim() || null,
+    });
+  }
+
+  if (verifiedCitations.length === 0) {
+    const cleanFallback = emptyFallbackLabel?.trim();
+    if (!cleanFallback) {
+      return null;
+    }
+    return (
+      <div
+        className={cn(
+          "border-t border-border bg-muted/25 px-5 py-3 text-xs text-muted-foreground md:px-6",
+          className,
+        )}
+      >
+        <span>{cleanFallback}</span>
+      </div>
+    );
+  }
+
+  const primarySnippet =
+    verifiedCitations.find((c) => Boolean(c.quoteSnippet))?.quoteSnippet ?? null;
+
+  return (
+    <div
+      aria-label="Sumber terverifikasi bagian ini"
+      className={cn(
+        "flex flex-col gap-2 border-t border-border bg-muted/25 px-5 py-3 md:px-6",
+        className,
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-muted-foreground">
+          Sumber terverifikasi:
+        </span>
+        {verifiedCitations.map((citation, index) => (
+          <SourceCitationBadge
+            key={`${citation.source}-${citation.sectionLabel}-${citation.url}-${index}`}
+            source={citation.source}
+            sectionLabel={citation.sectionLabel || null}
+            url={citation.url}
+            note={citation.quoteSnippet ?? null}
+          />
+        ))}
+      </div>
+
+      {primarySnippet ? (
+        <p className="max-w-[68ch] text-xs leading-relaxed text-muted-foreground">
+          “{primarySnippet}”
+        </p>
+      ) : null}
+    </div>
   );
 }
 

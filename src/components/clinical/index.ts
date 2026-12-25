@@ -15,12 +15,18 @@ export {
 } from "@/components/clinical/SuggestBrandEmptyState";
 export {
   CatalogSourceBadge,
+  SectionCitationFooter,
   SourceCitationBadge,
   SourceCitationList,
   type CatalogSourceBadgeProps,
+  type SectionCitationFooterProps,
   type SourceCitationBadgeProps,
   type SourceCitationListProps,
 } from "@/components/clinical/SourceCitationBadge";
+export {
+  MonographAccordionCard,
+  type MonographAccordionCardProps,
+} from "@/components/clinical/MonographAccordionCard";
 export {
   DisclaimerBanner,
   type DisclaimerBannerProps,

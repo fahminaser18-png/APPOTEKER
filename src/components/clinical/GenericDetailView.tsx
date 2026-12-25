@@ -19,6 +19,7 @@ import {
   parseFdaPregnancyDetails,
 } from "@/components/clinical";
 import { IngredientMonographView } from "@/components/clinical/IngredientMonographView";
+import { MonographAccordionCard } from "@/components/clinical/MonographAccordionCard";
 import { useAccount } from "@/components/providers/account-provider";
 import { Button } from "@/components/ui/button";
 import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
@@ -48,70 +49,63 @@ function DosagePresentationsCard({
 }: {
   presentations: AggregatedDosagePresentation[];
 }) {
+  const [isOpen, setIsOpen] = React.useState(false);
+
   return (
-    <section
-      aria-labelledby="sediaan-lazim-heading"
-      className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
+    <MonographAccordionCard
+      id="sediaan-lazim"
+      title="Bentuk sediaan & kekuatan lazim"
+      isOpen={isOpen}
+      onToggle={() => setIsOpen((prev) => !prev)}
+      statusLabel={
+        presentations.length > 0
+          ? `${presentations.length} kelompok sediaan`
+          : "Belum tersedia"
+      }
+      statusTone="neutral"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-5 py-4 md:px-6">
-        <h2
-          id="sediaan-lazim-heading"
-          className="text-sm font-medium text-foreground"
-        >
-          Bentuk sediaan &amp; kekuatan lazim
-        </h2>
-
-        {presentations.length > 0 ? (
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">
-            {presentations.length} kelompok sediaan
-          </span>
-        ) : null}
-      </div>
-
-      <div className="p-5 md:p-6">
-        {presentations.length === 0 ? (
-          <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
-            Belum ada daftar bentuk sediaan dan kekuatan lokal yang teragregasi
-            untuk zat aktif ini
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {presentations.map((group) => (
-              <div
-                key={group.dosageForm}
-                className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-4"
-              >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">
-                    {group.dosageForm}
-                  </span>
-                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                    {group.productCount} entri
-                  </span>
-                </div>
-
-                {group.strengths.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {group.strengths.map((strength) => (
-                      <span
-                        key={strength}
-                        className="rounded border border-border bg-card px-2 py-0.5 font-mono text-xs tabular-nums text-foreground"
-                      >
-                        {strength}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-xs text-muted-foreground">
-                    Kekuatan sediaan bervariasi sesuai formulasi
-                  </span>
-                )}
+      {presentations.length === 0 ? (
+        <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
+          Belum ada daftar bentuk sediaan dan kekuatan lokal yang teragregasi
+          untuk zat aktif ini
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {presentations.map((group) => (
+            <div
+              key={group.dosageForm}
+              className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-4"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {group.dosageForm}
+                </span>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {group.productCount} entri
+                </span>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </section>
+
+              {group.strengths.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {group.strengths.map((strength) => (
+                    <span
+                      key={strength}
+                      className="rounded border border-border bg-card px-2 py-0.5 font-mono text-xs tabular-nums text-foreground"
+                    >
+                      {strength}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  Kekuatan sediaan bervariasi sesuai formulasi
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </MonographAccordionCard>
   );
 }
 
