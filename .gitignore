@@ -42,3 +42,6 @@ next-env.d.ts
 
 # Local master seed data (diabaikan sesuai preferensi repo)
 data_master/
+
+# SDD scratch ledger, briefs, reports, and review packages
+.superpowers/
