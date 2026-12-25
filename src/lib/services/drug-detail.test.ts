@@ -431,5 +431,222 @@ describe("drug-detail service", () => {
       expect(legacyResolved).not.toBeNull();
       expect(legacyResolved?.ingredient.slug).toBe("ketoconazole-oral");
     });
+
+    it("selects and normalizes dosing_profile, section_citations, and monograph_schema_version on generic and brand detail", async () => {
+      const selectCalls: string[] = [];
+      const fromMock = vi.fn().mockImplementation((table: string) => {
+        if (table === "active_ingredients") {
+          return {
+            select: vi.fn().mockImplementation((cols: string) => {
+              selectCalls.push(cols);
+              if (!cols.includes("ingredient_synonyms")) {
+                return {
+                  eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                };
+              }
+              return {
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({
+                    data: {
+                      id: "ing-paracetamol-v2",
+                      slug: "paracetamol-oral",
+                      base_name_norm: "paracetamol",
+                      route_group: "oral",
+                      route_label_id: "Oral",
+                      inn_name: "Paracetamol",
+                      usan_name: "Acetaminophen",
+                      rxcui: "161",
+                      atc_code: "N02BE01",
+                      drug_class: "Analgesik & Antipiretik",
+                      indications: "Demam dan nyeri.",
+                      adult_dosing: "500–1000 mg tiap 4–6 jam.",
+                      pediatric_dosing: "10–15 mg/kg tiap 4–6 jam.",
+                      renal_hepatic_adjustment: "Batasi 2000 mg/hari pada gangguan hati.",
+                      adverse_effects: null,
+                      pregnancy_profile: { source: "TGA Australia", category: "A" },
+                      lactation_profile: { source: "lactmed", status: "safe", safety_level: "Aman" },
+                      raw_openfda_interactions: null,
+                      source_citations: [{ source: "Drugs.com Dosage", url: "https://www.drugs.com/dosage/acetaminophen.html" }],
+                      dosing_profile: {
+                        sourceTier: "drugs_com",
+                        completeness: "complete",
+                        adultRegimens: [
+                          {
+                            indication: "Demam & Nyeri",
+                            route: "Oral",
+                            dose: "500–1000 mg",
+                            interval: "tiap 4–6 jam",
+                            maxDose: "4000 mg/hari",
+                            notes: null,
+                          },
+                        ],
+                        pediatricRegimens: [],
+                        renalHepaticSummary: "Batasi 2000 mg/hari pada gangguan hati.",
+                        isCuratedVerified: false,
+                        verifiedBy: null,
+                        verifiedAt: null,
+                        rejectedOpenFdaCombo: true,
+                      },
+                      section_citations: {
+                        adult_dosing: [
+                          {
+                            source: "Drugs.com Dosage",
+                            sectionLabel: "Usual Adult & Pediatric Dose",
+                            url: "https://www.drugs.com/dosage/acetaminophen.html",
+                            tier: "drugs_com",
+                          },
+                          {
+                            source: "Invalid JS URL",
+                            sectionLabel: "Bad",
+                            url: "javascript:alert(1)",
+                            tier: "drugs_com",
+                          },
+                        ],
+                        pregnancy_tga: [
+                          {
+                            source: "TGA Australia",
+                            sectionLabel: "Kategori A",
+                            url: "https://www.tga.gov.au/products/medicines/find-information-about-medicine/prescribing-medicines-pregnancy-database",
+                            tier: "tga",
+                          },
+                        ],
+                      },
+                      monograph_schema_version: 2,
+                      needs_review: false,
+                      clinical_synced_at: "2026-12-20T00:00:00.000Z",
+                      ingredient_synonyms: [{ synonym_term: "Parasetamol" }],
+                    },
+                    error: null,
+                  }),
+                }),
+              };
+            }),
+          };
+        }
+
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+          }),
+        };
+      });
+
+      const supabase = { from: fromMock } as unknown as SupabaseClient;
+      const detail = await getGenericDetailBySlug("paracetamol-oral", supabase);
+
+      expect(detail).not.toBeNull();
+      expect(selectCalls[0]).toContain("dosing_profile");
+      expect(selectCalls[0]).toContain("section_citations");
+      expect(selectCalls[0]).toContain("monograph_schema_version");
+
+      expect(detail?.ingredient.monograph_schema_version).toBe(2);
+      expect(detail?.ingredient.dosing_profile).toMatchObject({
+        sourceTier: "drugs_com",
+        completeness: "complete",
+        rejectedOpenFdaCombo: true,
+        adultRegimens: [
+          expect.objectContaining({
+            indication: "Demam & Nyeri",
+            dose: "500–1000 mg",
+          }),
+        ],
+      });
+      // Unsafe javascript: URL stripped by normalizeSectionCitationsMap
+      expect(detail?.ingredient.section_citations?.adult_dosing).toEqual([
+        {
+          source: "Drugs.com Dosage",
+          sectionLabel: "Usual Adult & Pediatric Dose",
+          url: "https://www.drugs.com/dosage/acetaminophen.html",
+          tier: "drugs_com",
+        },
+      ]);
+      expect(detail?.ingredient.section_citations?.pregnancy_tga?.[0]?.tier).toBe("tga");
+
+      // Also verify getBrandDetailBySlug selects and normalizes v2 fields (and defaults missing schema version to 1)
+      const brandSelectCalls: string[] = [];
+      const brandSupabase = {
+        from: vi.fn().mockReturnValue({
+          select: vi.fn().mockImplementation((cols: string) => {
+            brandSelectCalls.push(cols);
+            return {
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({
+                  data: {
+                    id: "prod-sanmol",
+                    slug: "sanmol-500-mg",
+                    source_key: "indeks_obat_2021:sanmol:123",
+                    source_type: "indeks_obat_2021",
+                    brand_name: "Sanmol",
+                    manufacturer: "Sanbe Farma",
+                    dosage_form: "Tablet",
+                    packaging: "Strip 4 tablet",
+                    nie_bpom: "DBL7622235610A1",
+                    is_generic_branded: false,
+                    registration_status: "Aktif",
+                    product_ingredients: [
+                      {
+                        strength_value: 500,
+                        strength_unit: "mg",
+                        active_ingredients: {
+                          id: "ing-pct-brand",
+                          slug: "paracetamol-oral",
+                          route_group: "oral",
+                          route_label_id: "Oral",
+                          inn_name: "Paracetamol",
+                          usan_name: "Acetaminophen",
+                          rxcui: "161",
+                          atc_code: "N02BE01",
+                          drug_class: "Analgesik",
+                          indications: "Nyeri dan demam.",
+                          adult_dosing: "500 mg tiap 4-6 jam.",
+                          pediatric_dosing: null,
+                          renal_hepatic_adjustment: null,
+                          adverse_effects: null,
+                          pregnancy_profile: null,
+                          lactation_profile: null,
+                          raw_openfda_interactions: null,
+                          source_citations: [],
+                          dosing_profile: {
+                            sourceTier: "curated_local",
+                            completeness: "complete",
+                            adultRegimens: [],
+                            pediatricRegimens: [],
+                            isCuratedVerified: true,
+                          },
+                          section_citations: {
+                            adult_dosing: [
+                              {
+                                source: "Fornas Kemenkes RI",
+                                sectionLabel: "Dosis Terverifikasi Apoteker",
+                                url: "https://e-fornas.kemkes.go.id/paracetamol",
+                                tier: "curated_local",
+                              },
+                            ],
+                          },
+                          monograph_schema_version: 2,
+                          needs_review: false,
+                          clinical_synced_at: "2026-12-20T00:00:00.000Z",
+                        },
+                      },
+                    ],
+                  },
+                  error: null,
+                }),
+              }),
+            };
+          }),
+        }),
+      } as unknown as SupabaseClient;
+
+      const brandDetail = await getBrandDetailBySlug("sanmol-500-mg", brandSupabase);
+      expect(brandSelectCalls[0]).toContain("dosing_profile");
+      expect(brandSelectCalls[0]).toContain("section_citations");
+      expect(brandSelectCalls[0]).toContain("monograph_schema_version");
+      expect(brandDetail?.ingredients[0]?.ingredient.monograph_schema_version).toBe(2);
+      expect(brandDetail?.ingredients[0]?.ingredient.dosing_profile?.isCuratedVerified).toBe(true);
+      expect(
+        brandDetail?.ingredients[0]?.ingredient.section_citations?.adult_dosing?.[0]?.tier,
+      ).toBe("curated_local");
+    });
   });
 });

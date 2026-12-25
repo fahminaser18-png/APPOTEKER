@@ -1651,3 +1651,854 @@ describe("route-isolated lazy caching (openFDA route filter & Gemini prompt isol
     ]);
   });
 });
+
+describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 Lazy Upgrade", () => {
+  it("accepts upgradeIfOutdated and forceRefresh on drugDiscoverInputSchema with default false", () => {
+    const defaults = drugDiscoverInputSchema.safeParse({
+      mode: "generic",
+      q: "Paracetamol",
+    });
+    expect(defaults.success).toBe(true);
+    if (defaults.success) {
+      expect(defaults.data.upgradeIfOutdated).toBe(false);
+      expect(defaults.data.forceRefresh).toBe(false);
+    }
+
+    const explicit = drugDiscoverInputSchema.safeParse({
+      mode: "generic",
+      q: "Paracetamol",
+      upgradeIfOutdated: true,
+      forceRefresh: true,
+    });
+    expect(explicit.success).toBe(true);
+    if (explicit.success) {
+      expect(explicit.data.upgradeIfOutdated).toBe(true);
+      expect(explicit.data.forceRefresh).toBe(true);
+    }
+  });
+
+  it("persists monograph_schema_version = 2, structured dosing_profile, and strictly verified Evidence Registry section_citations (dropping raw LLM URLs)", async () => {
+    const existingTgaRow = makeIngredient({
+      id: "ing-amox-v1",
+      slug: "amoxicillin",
+      inn_name: "Amoxicillin",
+      usan_name: "Amoxicillin",
+      rxcui: "723",
+      clinical_synced_at: null,
+      pregnancy_profile: {
+        source: "TGA Australia",
+        category: "A",
+        safety_statement: "Digunakan luas oleh wanita hamil tanpa peningkatan malformasi.",
+      },
+      source_citations: [
+        {
+          source: "TGA Australia",
+          url: "https://www.tga.gov.au/products/medicines/find-information-about-medicine/prescribing-medicines-pregnancy-database",
+        },
+      ],
+    });
+
+    const summarizeMock = vi.fn().mockResolvedValue({
+      drug_class: "Antibiotik Penisilin",
+      indications: "Infeksi saluran napas dan saluran kemih akibat bakteri rentan.",
+      adult_dosing: "500 mg setiap 8 jam. Maksimal 3000 mg per hari.",
+      pediatric_dosing: "20-40 mg/kg/hari terbagi tiap 8 jam.",
+      renal_hepatic_adjustment: "Jika CrCl < 30 mL/menit: 500 mg setiap 12 jam.",
+      adverse_effects: {
+        common: ["Diare", "Mual"],
+        serious: ["Anafilaksis"],
+        summary: "Efek samping paling umum berupa gangguan saluran cerna.",
+      },
+      lactation_profile: {
+        safety_level: "Aman",
+        summary: "Kadar dalam ASI sangat rendah dan kompatibel dengan menyusui.",
+        infant_monitoring: "Pantau diare ringan pada bayi.",
+      },
+      pregnancy_summary_openfda: "Studi hewan tidak menunjukkan bahaya pada janin.",
+      adult_regimens: [
+        {
+          indication: "Infeksi umum",
+          route: "Oral",
+          dose: "500 mg",
+          interval: "tiap 8 jam",
+          maxDose: "3000 mg/hari",
+          notes: null,
+        },
+      ],
+      pediatric_regimens: [
+        {
+          indication: "Infeksi pediatrik",
+          route: "Oral",
+          dose: "20-40 mg/kg/hari",
+          interval: "terbagi tiap 8 jam",
+          maxDose: null,
+          notes: null,
+        },
+      ],
+      section_evidence_ids: {
+        indications: ["E1_IND", "https://hallucinated-url.example.com/fake", "E99"],
+        adult_dosing: ["E1_DOS", "https://fake.drugs.com/amox"],
+        pediatric_dosing: ["E1_DOS"],
+        renal_hepatic_adjustment: [], // omitted by LLM -> deterministic fallback must fill E1_DOS
+        adverse_effects: ["UNKNOWN_ID"], // invalid -> deterministic fallback must fill E1_AE
+        pregnancy_fda: ["E1_PREG"],
+        lactation: ["E4"],
+      },
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(existingTgaRow),
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "723",
+        canonicalName: "Amoxicillin",
+        synonyms: ["Amoksisilin"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "amox-set-1",
+          citationUrl: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=amox-set-1",
+          genericNames: ["AMOXICILLIN"],
+          substanceNames: ["AMOXICILLIN"],
+          rxcui: "723",
+          indicationsAndUsage: "Treatment of susceptible bacterial infections.",
+          dosageAndAdministration:
+            "Adults: 500 mg every 8 hours. Maximum daily dose 3000 mg.",
+          pediatricUse: "Pediatric patients: 20 to 40 mg/kg/day divided every 8 hours.",
+          specificPopulations: "Renal impairment CrCl < 30 mL/min: 500 mg every 12 hours.",
+          adverseReactions: "Diarrhea, nausea, rash.",
+          pregnancy: "Pregnancy Category B. Animal studies showed no fetal harm.",
+        }),
+      ),
+      fetchLactMed: vi.fn().mockResolvedValue({
+        accessionId: "NBK501190",
+        title: "Amoxicillin",
+        summaryText: "Limited information indicates maternal doses produce low levels in milk.",
+        citationUrl: "https://www.ncbi.nlm.nih.gov/books/NBK501190/",
+      }),
+      summarizeWithGemini: summarizeMock,
+    });
+
+    const result = await discoverGenericDrug("Amoxicillin", deps);
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    // Prompt input must annotate sections with deterministic Evidence IDs
+    const passedCombinedText = summarizeMock.mock.calls[0]?.[0]?.combinedSourceText as string;
+    expect(passedCombinedText).toContain("[EVIDENCE ID: E1_IND]");
+    expect(passedCombinedText).toContain("[EVIDENCE ID: E1_DOS]");
+    expect(passedCombinedText).toContain("[EVIDENCE ID: E1_AE]");
+    expect(passedCombinedText).toContain("[EVIDENCE ID: E1_PREG]");
+    expect(passedCombinedText).toContain("[EVIDENCE ID: E4]");
+
+    expect(result.ingredient.monograph_schema_version).toBe(2);
+    expect(result.ingredient.needs_review).toBe(false);
+    expect(result.ingredient.dosing_profile).toEqual(
+      expect.objectContaining({
+        sourceTier: "openfda_dailymed",
+        isCuratedVerified: false,
+        rejectedOpenFdaCombo: false,
+        adultRegimens: [
+          expect.objectContaining({
+            indication: "Infeksi umum",
+            dose: "500 mg",
+            interval: "tiap 8 jam",
+            maxDose: "3000 mg/hari",
+          }),
+        ],
+        pediatricRegimens: [
+          expect.objectContaining({
+            indication: "Infeksi pediatrik",
+            dose: "20-40 mg/kg/hari",
+          }),
+        ],
+      }),
+    );
+
+    const citations = result.ingredient.section_citations ?? {};
+    const serialized = JSON.stringify(citations);
+    expect(serialized).not.toContain("hallucinated-url.example.com");
+    expect(serialized).not.toContain("fake.drugs.com");
+
+    expect(citations.indications?.[0]?.url).toContain("dailymed.nlm.nih.gov");
+    expect(citations.adult_dosing?.[0]?.tier).toBe("openfda_dailymed");
+    expect(citations.renal_hepatic_adjustment?.[0]?.tier).toBe("openfda_dailymed");
+    expect(citations.adverse_effects?.[0]?.tier).toBe("openfda_dailymed");
+    expect(citations.pregnancy_tga?.[0]).toMatchObject({
+      source: "TGA Australia",
+      tier: "tga",
+      url: expect.stringContaining("tga.gov.au"),
+    });
+    expect(citations.pregnancy_fda?.[0]?.tier).toBe("openfda_dailymed");
+    expect(citations.lactation?.[0]).toMatchObject({
+      source: "NCBI LactMed",
+      tier: "lactmed",
+      url: "https://www.ncbi.nlm.nih.gov/books/NBK501190/",
+    });
+  });
+
+  it("applies Pass 0 deterministic override from curated_local rules without letting Gemini overwrite curated dosing or trigger false needs_review", async () => {
+    const existingRow = makeIngredient({
+      id: "ing-pct-1",
+      slug: "paracetamol",
+      inn_name: "Paracetamol",
+      usan_name: "Acetaminophen",
+      rxcui: "161",
+      clinical_synced_at: null,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(existingRow),
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "161",
+        canonicalName: "Acetaminophen",
+        synonyms: ["Paracetamol"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "apap-1",
+          genericNames: ["ACETAMINOPHEN"],
+          substanceNames: ["ACETAMINOPHEN"],
+          indicationsAndUsage: "Temporary relief of minor aches, pains, and fever.",
+          dosageAndAdministration: "Adults: 650 mg every 4 hours.",
+          adverseReactions: "Rare hepatotoxicity at overdose.",
+          pregnancy: "8.1 Pregnancy: Published epidemiological studies have not established risk.",
+          lactation: "8.2 Lactation: Excreted in small amounts in human milk.",
+        }),
+      ),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "curated_local",
+        completeness: "complete",
+        rejectedOpenFdaCombo: false,
+        rejectedOpenFdaReason: null,
+        openFdaUsableForDosing: true,
+        dosingEvidence: null,
+        supplementaryDosingEvidence: null,
+        curatedDosing: {
+          profile: {
+            sourceTier: "curated_local",
+            completeness: "complete",
+            adultRegimens: [
+              {
+                indication: "Nyeri & Demam",
+                route: "Oral",
+                dose: "500–1000 mg",
+                interval: "tiap 4–6 jam",
+                maxDose: "4000 mg/hari",
+                notes: "Maks 2000 mg/hari pada gangguan hati kronik.",
+              },
+            ],
+            pediatricRegimens: [
+              {
+                indication: "Demam Anak",
+                route: "Oral",
+                dose: "10–15 mg/kg",
+                interval: "tiap 4–6 jam",
+                maxDose: "75 mg/kg/hari",
+                notes: null,
+              },
+            ],
+            renalHepaticSummary: "Gangguan hati kronik: batasi maksimal 2000 mg/hari.",
+            isCuratedVerified: true,
+            verifiedBy: "apt. Nabila",
+            verifiedAt: "2026-12-20T00:00:00.000Z",
+            rejectedOpenFdaCombo: false,
+          },
+          adultDosingText: "500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.",
+          pediatricDosingText: "10–15 mg/kg tiap 4–6 jam; maks 75 mg/kg/hari.",
+          renalHepaticText: "Gangguan hati kronik: batasi maksimal 2000 mg/hari.",
+          citations: [
+            {
+              source: "Fornas Kemenkes RI",
+              sectionLabel: "Dosis Terverifikasi Apoteker",
+              url: "https://e-fornas.kemkes.go.id/paracetamol",
+              tier: "curated_local",
+              verifiedAt: "2026-12-20T00:00:00.000Z",
+            },
+          ],
+          evidenceSources: [
+            {
+              id: "E0",
+              source: "Fornas Kemenkes RI",
+              sectionLabel: "Dosis Terverifikasi Apoteker",
+              url: "https://e-fornas.kemkes.go.id/paracetamol",
+              tier: "curated_local",
+              verifiedAt: "2026-12-20T00:00:00.000Z",
+            },
+          ],
+          sourceText:
+            "Dosis Dewasa:\n500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.\n\nDosis Pediatrik:\n10–15 mg/kg tiap 4–6 jam; maks 75 mg/kg/hari.",
+        },
+        dosingSourceText:
+          "Dosis Dewasa:\n500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.\n\nDosis Pediatrik:\n10–15 mg/kg tiap 4–6 jam; maks 75 mg/kg/hari.",
+        evidenceSources: [
+          {
+            id: "E0",
+            source: "Fornas Kemenkes RI",
+            sectionLabel: "Dosis Terverifikasi Apoteker",
+            url: "https://e-fornas.kemkes.go.id/paracetamol",
+            tier: "curated_local",
+            verifiedAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      }),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Analgesik & Antipiretik",
+        indications: "Meredakan nyeri ringan hingga sedang dan menurunkan demam.",
+        // Gemini attempts to return different numbers — Pass 0 MUST overwrite deterministically!
+        adult_dosing: "999 mg sekali sehari (HARUS DITIMPA PASS 0)",
+        pediatric_dosing: "99 mg/kg (HARUS DITIMPA PASS 0)",
+        renal_hepatic_adjustment: "Tidak ada (HARUS DITIMPA PASS 0)",
+        adverse_effects: {
+          common: [],
+          serious: ["Hepatotoksisitas pada overdosis"],
+          summary: "Umumnya ditoleransi baik pada dosis terapi.",
+        },
+        lactation_profile: {
+          safety_level: "Aman",
+          summary: "Diekskresikan dalam jumlah kecil ke ASI.",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: "Studi epidemiologi tidak menemukan risiko pasti.",
+      }),
+    });
+
+    const result = await discoverGenericDrug("Paracetamol", deps);
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.ingredient.adult_dosing).toBe("500–1000 mg tiap 4–6 jam; maks 4000 mg/hari.");
+    expect(result.ingredient.pediatric_dosing).toBe("10–15 mg/kg tiap 4–6 jam; maks 75 mg/kg/hari.");
+    expect(result.ingredient.renal_hepatic_adjustment).toBe(
+      "Gangguan hati kronik: batasi maksimal 2000 mg/hari.",
+    );
+    expect(result.ingredient.dosing_profile?.sourceTier).toBe("curated_local");
+    expect(result.ingredient.dosing_profile?.isCuratedVerified).toBe(true);
+    expect(result.ingredient.dosing_profile?.verifiedBy).toBe("apt. Nabila");
+    expect(result.ingredient.needs_review).toBe(false);
+    expect(result.ingredient.section_citations?.adult_dosing?.[0]?.tier).toBe("curated_local");
+    expect(result.ingredient.section_citations?.indications?.[0]?.tier).toBe("openfda_dailymed");
+    expect(result.ingredient.monograph_schema_version).toBe(2);
+  });
+
+  it("blocks rejected OTC Cold & Flu combo openFDA dosage from Gemini prompt and grounds dosing via Pass 2A Drugs.com", async () => {
+    const summarizeMock = vi.fn().mockResolvedValue({
+      drug_class: "Analgesik & Antipiretik",
+      indications: "Meredakan demam dan nyeri.",
+      adult_dosing: "500–1000 mg setiap 4–6 jam. Maksimal 4000 mg per hari.",
+      pediatric_dosing: "10–15 mg/kg setiap 4–6 jam.",
+      renal_hepatic_adjustment: "Kurangi dosis pada gangguan hati berat.",
+      adverse_effects: {
+        common: [],
+        serious: ["Hepatotoksisitas"],
+        summary: "Risiko kerusakan hati pada dosis berlebih.",
+      },
+      lactation_profile: {
+        safety_level: "Data tidak tersedia",
+        summary: "Informasi tidak tersedia pada referensi",
+        infant_monitoring: null,
+      },
+      pregnancy_summary_openfda: null,
+      adult_regimens: [
+        {
+          indication: "Nyeri & Demam",
+          route: "Oral",
+          dose: "500–1000 mg",
+          interval: "tiap 4–6 jam",
+          maxDose: "4000 mg/hari",
+          notes: null,
+        },
+      ],
+      pediatric_regimens: [
+        {
+          indication: "Nyeri & Demam Anak",
+          route: "Oral",
+          dose: "10–15 mg/kg",
+          interval: "tiap 4–6 jam",
+          maxDose: null,
+          notes: null,
+        },
+      ],
+      section_evidence_ids: {
+        indications: ["E1_IND"],
+        adult_dosing: ["E2"],
+        pediatric_dosing: ["E2"],
+        renal_hepatic_adjustment: ["E2"],
+        adverse_effects: ["E1_AE"],
+        pregnancy_fda: [],
+        lactation: [],
+      },
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "161",
+        canonicalName: "Acetaminophen",
+        synonyms: ["Paracetamol"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "otc-combo-1",
+          productType: "HUMAN OTC DRUG",
+          brandNames: ["DAYQUIL COLD AND FLU"],
+          genericNames: ["ACETAMINOPHEN, DEXTROMETHORPHAN, PHENYLEPHRINE"],
+          substanceNames: ["ACETAMINOPHEN", "DEXTROMETHORPHAN HYDROBROMIDE", "PHENYLEPHRINE"],
+          dosageAndAdministration:
+            "Night Severe Cold & Flu: Take 2 liquicaps with water every 4 hours. Do not take more than 8 liquicaps in 24 hours.",
+          dosageAndAdministrationTable: "Age | 2 liquicaps every 4 hours",
+          pediatricUse: "Children under 12 years: do not use DayQuil caplets.",
+          adverseReactions: "Liver warning: severe liver damage may occur.",
+          pregnancy: "",
+          nursingMothers: "",
+        }),
+      ),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "drugs_com",
+        completeness: "complete",
+        rejectedOpenFdaCombo: true,
+        rejectedOpenFdaReason: "multi_ingredient_otc_combination",
+        curatedDosing: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: {
+          tier: "drugs_com",
+          source: "Drugs.com Dosage",
+          sectionLabel: "Usual Adult & Pediatric Dose",
+          url: "https://www.drugs.com/dosage/acetaminophen.html",
+          text: "Usual Adult Dose: 500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.\nUsual Pediatric Dose: 10 to 15 mg/kg every 4 to 6 hours.\nLiver Dose Adjustments: reduce dose in severe hepatic impairment.",
+          completeness: "complete",
+          quoteSnippet: "500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.",
+        },
+        supplementaryDosingEvidence: null,
+        dosingSourceText:
+          "Usual Adult Dose: 500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.\nUsual Pediatric Dose: 10 to 15 mg/kg every 4 to 6 hours.\nLiver Dose Adjustments: reduce dose in severe hepatic impairment.",
+        evidenceSources: [
+          {
+            id: "E2",
+            source: "Drugs.com Dosage",
+            sectionLabel: "Usual Adult & Pediatric Dose",
+            url: "https://www.drugs.com/dosage/acetaminophen.html",
+            tier: "drugs_com",
+            quoteSnippet: "500 to 1000 mg every 4 to 6 hours. Maximum 4000 mg/day.",
+          },
+        ],
+      }),
+      summarizeWithGemini: summarizeMock,
+    });
+
+    const result = await discoverGenericDrug("Paracetamol", deps);
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    const combinedText = summarizeMock.mock.calls[0]?.[0]?.combinedSourceText as string;
+    expect(combinedText).not.toContain("liquicaps");
+    expect(combinedText).not.toContain("Night Severe Cold");
+    expect(combinedText).not.toContain("DayQuil caplets");
+    expect(combinedText).toContain("[EVIDENCE ID: E2]");
+    expect(combinedText).toContain("4000 mg/day");
+
+    expect(result.ingredient.dosing_profile).toMatchObject({
+      sourceTier: "drugs_com",
+      completeness: "complete",
+      rejectedOpenFdaCombo: true,
+    });
+    expect(result.ingredient.section_citations?.adult_dosing?.[0]).toMatchObject({
+      source: "Drugs.com Dosage",
+      tier: "drugs_com",
+      url: "https://www.drugs.com/dosage/acetaminophen.html",
+    });
+    expect(result.ingredient.source_citations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "Drugs.com Dosage",
+          url: "https://www.drugs.com/dosage/acetaminophen.html",
+        }),
+      ]),
+    );
+    expect(result.ingredient.needs_review).toBe(false);
+  });
+
+  it("flags needs_review = true when Gemini hallucinates a dose inside structured adult_regimens", async () => {
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "723",
+        canonicalName: "Amoxicillin",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          genericNames: ["AMOXICILLIN"],
+          substanceNames: ["AMOXICILLIN"],
+          dosageAndAdministration: "Adults: 500 mg every 8 hours.",
+        }),
+      ),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Antibiotik",
+        indications: "Infeksi bakteri.",
+        adult_dosing: "500 mg setiap 8 jam.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+        adverse_effects: { common: [], serious: [], summary: "Ringan." },
+        lactation_profile: {
+          safety_level: "Data tidak tersedia",
+          summary: "Informasi tidak tersedia pada referensi",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: null,
+        adult_regimens: [
+          {
+            indication: "Infeksi",
+            route: "Oral",
+            dose: "2500 mg", // Hallucinated dose NOT in openFDA!
+            interval: "tiap 8 jam",
+            maxDose: null,
+            notes: null,
+          },
+        ],
+      }),
+    });
+
+    const result = await discoverGenericDrug("Amoxicillin", deps);
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.ingredient.needs_review).toBe(true);
+    }
+  });
+
+  it("upgrades an existing v1 cached ingredient to schema v2 under lock and returns source = 'upgraded' when upgradeIfOutdated is true", async () => {
+    const v1Cached = makeIngredient({
+      id: "ing-v1-row",
+      slug: "tirzepatide",
+      inn_name: "Tirzepatide",
+      usan_name: "Tirzepatide",
+      rxcui: "2601723",
+      clinical_synced_at: "2026-11-20T00:00:00.000Z", // fresh (< 180d)
+      monograph_schema_version: 1,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(v1Cached),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(makeOpenFdaLabel()),
+      fetchLactMed: vi.fn().mockResolvedValue({
+        accessionId: "NBK585000",
+        title: "Tirzepatide",
+        summaryText: "No published information on use during breastfeeding.",
+        citationUrl: "https://www.ncbi.nlm.nih.gov/books/NBK585000/",
+      }),
+    });
+
+    const result = await discoverGenericDrug("Tirzepatide", deps, {
+      upgradeIfOutdated: true,
+    });
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.source).toBe("upgraded");
+    expect(result.refreshTriggered).toBe(false);
+    expect(result.ingredient.monograph_schema_version).toBe(2);
+    expect(result.ingredient.dosing_profile).toBeTruthy();
+    expect(result.ingredient.section_citations).toBeTruthy();
+    expect(deps.acquireLock).toHaveBeenCalledWith("rxcui:2601723", 30);
+    expect(deps.releaseLock).toHaveBeenCalledWith("rxcui:2601723");
+    expect(deps.summarizeWithGemini).toHaveBeenCalledTimes(1);
+    expect(deps.upsertIngredient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "ing-v1-row",
+        monograph_schema_version: 2,
+      }),
+    );
+  });
+
+  it("serves an already-v2 fresh cached ingredient directly without re-sync when upgradeIfOutdated is true, unless forceRefresh is true", async () => {
+    const v2Cached = makeIngredient({
+      id: "ing-v2-row",
+      slug: "tirzepatide",
+      inn_name: "Tirzepatide",
+      rxcui: "2601723",
+      clinical_synced_at: "2026-11-20T00:00:00.000Z",
+      monograph_schema_version: 2,
+    });
+
+    const deps = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(v2Cached),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(makeOpenFdaLabel()),
+    });
+
+    const cacheResult = await discoverGenericDrug("Tirzepatide", deps, {
+      upgradeIfOutdated: true,
+    });
+    expect(cacheResult.found).toBe(true);
+    if (cacheResult.found) {
+      expect(cacheResult.source).toBe("cache");
+    }
+    expect(deps.acquireLock).not.toHaveBeenCalled();
+    expect(deps.summarizeWithGemini).not.toHaveBeenCalled();
+
+    const forcedResult = await discoverGenericDrug("Tirzepatide", deps, {
+      forceRefresh: true,
+    });
+    expect(forcedResult.found).toBe(true);
+    if (forcedResult.found) {
+      expect(forcedResult.source).toBe("upgraded");
+    }
+    expect(deps.acquireLock).toHaveBeenCalledTimes(1);
+    expect(deps.releaseLock).toHaveBeenCalledTimes(1);
+    expect(deps.summarizeWithGemini).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces MISSING_REFERENCE_FALLBACK and unavailable dosing_profile when openFDA combo is rejected and Pass 2A/2B return null", async () => {
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "161",
+        canonicalName: "Acetaminophen",
+        synonyms: ["Paracetamol"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          setId: "otc-combo-unusable",
+          productType: "HUMAN OTC DRUG",
+          brandNames: ["SEVERE COLD AND FLU"],
+          genericNames: ["ACETAMINOPHEN AND DEXTROMETHORPHAN"],
+          substanceNames: ["ACETAMINOPHEN", "DEXTROMETHORPHAN HYDROBROMIDE"],
+          dosageAndAdministration: "Take 2 caplets every 6 hours for Day/Night Cold & Flu.",
+          adverseReactions: "Severe liver damage warning.",
+          pregnancy: "",
+          nursingMothers: "",
+        }),
+      ),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Analgesik",
+        indications: "Meredakan demam.",
+        // Simulate misbehaving LLM trying to invent dosing despite missing reference
+        adult_dosing: "2 kaplet tiap 6 jam",
+        pediatric_dosing: "1 kaplet tiap 6 jam",
+        renal_hepatic_adjustment: "Kurangi dosis",
+        adverse_effects: { common: [], serious: ["Hepatotoksisitas"], summary: "Risiko gangguan hati." },
+        lactation_profile: {
+          safety_level: "Data tidak tersedia",
+          summary: "Informasi tidak tersedia pada referensi",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: null,
+        adult_regimens: [
+          {
+            indication: "Flu",
+            route: "Oral",
+            dose: "2 kaplet",
+            interval: "tiap 6 jam",
+            maxDose: null,
+            notes: null,
+          },
+        ],
+      }),
+    });
+
+    const result = await discoverGenericDrug("Paracetamol", deps);
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(result.ingredient.adult_dosing).toBe("Informasi tidak tersedia pada referensi");
+    expect(result.ingredient.pediatric_dosing).toBe("Informasi tidak tersedia pada referensi");
+    expect(result.ingredient.renal_hepatic_adjustment).toBe("Informasi tidak tersedia pada referensi");
+    expect(result.ingredient.dosing_profile).toMatchObject({
+      sourceTier: "unavailable",
+      completeness: "unavailable",
+      adultRegimens: [],
+      pediatricRegimens: [],
+      rejectedOpenFdaCombo: true,
+    });
+    expect(result.ingredient.section_citations?.adult_dosing).toBeUndefined();
+    expect(result.ingredient.section_citations?.pediatric_dosing).toBeUndefined();
+    expect(result.ingredient.section_citations?.renal_hepatic_adjustment).toBeUndefined();
+  });
+
+  it("grounds non-US drugs (openFDA=null, LactMed=null) via Pass 2B SmPC UK/EMA and calls Gemini with E3 citation", async () => {
+    const summarizeMock = vi.fn().mockResolvedValue({
+      drug_class: "Antiemetik Prokinetik",
+      indications: "Meredakan gejala mual dan muntah.",
+      adult_dosing: "10 mg hingga 3 kali sehari. Dosis maksimal 30 mg per hari.",
+      pediatric_dosing: "Informasi tidak tersedia pada referensi",
+      renal_hepatic_adjustment: "Kontraindikasi pada gangguan hati sedang hingga berat.",
+      adverse_effects: { common: [], serious: [], summary: "Informasi tidak tersedia pada referensi" },
+      lactation_profile: {
+        safety_level: "Data tidak tersedia",
+        summary: "Informasi tidak tersedia pada referensi",
+        infant_monitoring: null,
+      },
+      pregnancy_summary_openfda: null,
+      adult_regimens: [
+        {
+          indication: "Mual & Muntah",
+          route: "Oral",
+          dose: "10 mg",
+          interval: "hingga 3 kali sehari",
+          maxDose: "30 mg/hari",
+          notes: null,
+        },
+      ],
+      section_evidence_ids: {
+        indications: ["E3"],
+        adult_dosing: ["E3"],
+        pediatric_dosing: [],
+        renal_hepatic_adjustment: ["E3"],
+        adverse_effects: [],
+        pregnancy_fda: [],
+        lactation: [],
+      },
+    });
+
+    const deps = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "3626",
+        canonicalName: "Domperidone",
+        synonyms: ["Domperidon"],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(null),
+      fetchLactMed: vi.fn().mockResolvedValue(null),
+      resolveMultiPassDosing: vi.fn().mockResolvedValue({
+        sourceTier: "smpc_uk_ema",
+        completeness: "complete",
+        rejectedOpenFdaCombo: false,
+        rejectedOpenFdaReason: null,
+        curatedDosing: null,
+        openFdaUsableForDosing: false,
+        dosingEvidence: {
+          tier: "smpc_uk_ema",
+          source: "SmPC UK/EMA",
+          sectionLabel: "Section 4.2 Posology",
+          url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+          text: "4.2 Posology: Adults: 10 mg up to three times daily. Maximum dose 30 mg per day. Contraindicated in moderate or severe hepatic impairment.",
+          completeness: "complete",
+          quoteSnippet: "Adults: 10 mg up to three times daily. Maximum dose 30 mg per day.",
+        },
+        supplementaryDosingEvidence: null,
+        dosingSourceText:
+          "4.2 Posology: Adults: 10 mg up to three times daily. Maximum dose 30 mg per day. Contraindicated in moderate or severe hepatic impairment.",
+        evidenceSources: [
+          {
+            id: "E3",
+            source: "SmPC UK/EMA",
+            sectionLabel: "Section 4.2 Posology",
+            url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+            tier: "smpc_uk_ema",
+            quoteSnippet: "Adults: 10 mg up to three times daily. Maximum dose 30 mg per day.",
+          },
+        ],
+      }),
+      summarizeWithGemini: summarizeMock,
+    });
+
+    const result = await discoverGenericDrug("Domperidone", deps);
+
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+
+    expect(summarizeMock).toHaveBeenCalledTimes(1);
+    expect(result.ingredient.dosing_profile?.sourceTier).toBe("smpc_uk_ema");
+    expect(result.ingredient.section_citations?.adult_dosing?.[0]).toMatchObject({
+      source: "SmPC UK/EMA",
+      tier: "smpc_uk_ema",
+      url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+    });
+    expect(result.ingredient.source_citations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "SmPC UK/EMA",
+          url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+        }),
+      ]),
+    );
+    expect(result.ingredient.needs_review).toBe(false);
+  });
+
+  it("catches a structured dosing number that appeared only in adverseReactions (not dosingSourceText) and releases lock when resolveAiApiKey throws during upgrade", async () => {
+    const depsCrossSection = createMockDeps({
+      validateWithRxNav: vi.fn().mockResolvedValue({
+        rxcui: "723",
+        canonicalName: "Amoxicillin",
+        synonyms: [],
+      }),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(
+        makeOpenFdaLabel({
+          genericNames: ["AMOXICILLIN"],
+          substanceNames: ["AMOXICILLIN"],
+          dosageAndAdministration: "Adults: 500 mg every 8 hours.",
+          adverseReactions: "In a study cohort of 250 mg comparator, mild diarrhea occurred.",
+        }),
+      ),
+      summarizeWithGemini: vi.fn().mockResolvedValue({
+        drug_class: "Antibiotik",
+        indications: "Infeksi bakteri.",
+        adult_dosing: "500 mg setiap 8 jam.",
+        pediatric_dosing: "Informasi tidak tersedia pada referensi",
+        renal_hepatic_adjustment: "Informasi tidak tersedia pada referensi",
+        adverse_effects: { common: ["Diare"], serious: [], summary: "Diare ringan." },
+        lactation_profile: {
+          safety_level: "Data tidak tersedia",
+          summary: "Informasi tidak tersedia pada referensi",
+          infant_monitoring: null,
+        },
+        pregnancy_summary_openfda: null,
+        adult_regimens: [
+          {
+            indication: "Infeksi",
+            route: "Oral",
+            dose: "250 mg", // Came from adverseReactions, NOT dosingSourceText!
+            interval: "tiap 8 jam",
+            maxDose: null,
+            notes: null,
+          },
+        ],
+      }),
+    });
+
+    const crossResult = await discoverGenericDrug("Amoxicillin", depsCrossSection);
+    expect(crossResult.found).toBe(true);
+    if (crossResult.found) {
+      expect(crossResult.ingredient.needs_review).toBe(true);
+    }
+
+    // Lock release check when upgrade fails auth/BYOK
+    const v1Row = makeIngredient({
+      id: "ing-v1-lock",
+      slug: "amoxicillin",
+      inn_name: "Amoxicillin",
+      rxcui: "723",
+      clinical_synced_at: "2026-11-20T00:00:00.000Z",
+      monograph_schema_version: 1,
+    });
+    const matchedRows: ActiveIngredientRecord[] = [];
+    const depsAuthFail = createMockDeps({
+      findLocalIngredient: vi.fn().mockResolvedValue(v1Row),
+      fetchOpenFdaByGeneric: vi.fn().mockResolvedValue(makeOpenFdaLabel()),
+      resolveAiApiKey: vi.fn().mockRejectedValue(new Error("BYOK_REQUIRED_SIMULATED")),
+    });
+
+    await expect(
+      discoverGenericDrug("Amoxicillin", depsAuthFail, {
+        upgradeIfOutdated: true,
+        onCachedRowMatched: (row) => matchedRows.push(row),
+      }),
+    ).rejects.toThrow("BYOK_REQUIRED_SIMULATED");
+
+    expect(matchedRows).toHaveLength(1);
+    expect(matchedRows[0]?.id).toBe("ing-v1-lock");
+    expect(depsAuthFail.acquireLock).toHaveBeenCalledWith("rxcui:723", 30);
+    expect(depsAuthFail.releaseLock).toHaveBeenCalledWith("rxcui:723");
+  });
+
+  it("instructs Gemini to emit structured regimens and evidence-ID-only citations without URLs in buildClinicalMonographPrompts", () => {
+    const prompts = buildClinicalMonographPrompts({
+      drugName: "Paracetamol",
+      combinedSourceText: "[EVIDENCE ID: E2] DOSING REFERENCE: 500 mg every 6 hours.",
+    });
+
+    expect(prompts.systemPrompt).toContain("adult_regimens");
+    expect(prompts.systemPrompt).toContain("pediatric_regimens");
+    expect(prompts.systemPrompt).toContain("section_evidence_ids");
+    expect(prompts.systemPrompt).toMatch(/DILARANG KERAS menulis URL/i);
+  });
+});

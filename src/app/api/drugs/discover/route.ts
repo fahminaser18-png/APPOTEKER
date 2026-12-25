@@ -5,6 +5,7 @@ import {
   resolveAiAccess,
 } from "@/lib/auth/ai-access";
 import type { DailyFeatureQuotaSnapshot } from "@/lib/auth/features";
+import { canonicalizeIngredientName } from "@/lib/drugs/normalize";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
@@ -12,6 +13,8 @@ import {
   discoverBrandDrug,
   discoverGenericDrug,
   drugDiscoverInputSchema,
+  type ActiveIngredientRecord,
+  type DrugLazyCacheDeps,
 } from "@/lib/services/drug-lazy-cache";
 import {
   drugDiscoveryRateLimiter,
@@ -56,9 +59,23 @@ function isGeminiProviderAuthError(error: unknown): boolean {
   return false;
 }
 
+function parseOptionalBooleanQueryParam(raw: string | null): unknown {
+  if (raw === null) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  return raw;
+}
+
 async function handleDiscover(
   request: Request,
-  rawInput: { mode?: unknown; q?: unknown; route?: unknown },
+  rawInput: {
+    mode?: unknown;
+    q?: unknown;
+    route?: unknown;
+    upgradeIfOutdated?: unknown;
+    forceRefresh?: unknown;
+  },
 ) {
   // 1. Wajib login pada seluruh endpoint /api/drugs/*
   const authUser = await getAuthenticatedUser(request);
@@ -105,6 +122,9 @@ async function handleDiscover(
     );
   }
 
+  let deps: DrugLazyCacheDeps | null = null;
+  let matchedCachedIngredient: ActiveIngredientRecord | null = null;
+
   try {
     const supabaseAdmin = createSupabaseAdminClient();
 
@@ -130,7 +150,7 @@ async function handleDiscover(
       return cachedAiPromise;
     };
 
-    const deps = createDefaultDrugLazyCacheDeps(supabaseAdmin, {
+    deps = createDefaultDrugLazyCacheDeps(supabaseAdmin, {
       resolveAiApiKey,
     });
 
@@ -153,6 +173,11 @@ async function handleDiscover(
     const result = await discoverGenericDrug(parsed.data.q, deps, {
       scheduleBackground,
       routeGroup: parsed.data.route,
+      upgradeIfOutdated: parsed.data.upgradeIfOutdated,
+      forceRefresh: parsed.data.forceRefresh,
+      onCachedRowMatched: (row) => {
+        matchedCachedIngredient = row;
+      },
     });
 
     if (!result.found) {
@@ -173,6 +198,68 @@ async function handleDiscover(
     );
   } catch (error: unknown) {
     if (error instanceof AiAccessDeniedError) {
+      const isDegradableReason =
+        error.denied.code === "BYOK_REQUIRED" ||
+        error.denied.code === "DAILY_FEATURE_QUOTA_EXCEEDED";
+
+      if (
+        parsed.data.mode === "generic" &&
+        parsed.data.upgradeIfOutdated &&
+        !parsed.data.forceRefresh &&
+        isDegradableReason
+      ) {
+        let cachedFallback: ActiveIngredientRecord | null =
+          matchedCachedIngredient;
+        if (!cachedFallback && deps) {
+          try {
+            const canonical = canonicalizeIngredientName(parsed.data.q);
+            const requestedRoute = parsed.data.route;
+            const byQuery = requestedRoute
+              ? await deps.findLocalIngredient(parsed.data.q, undefined, requestedRoute)
+              : await deps.findLocalIngredient(parsed.data.q);
+            const candidate =
+              byQuery ??
+              (canonical.innName.toLowerCase() !== parsed.data.q.toLowerCase()
+                ? requestedRoute
+                  ? await deps.findLocalIngredient(
+                      canonical.innName,
+                      undefined,
+                      requestedRoute,
+                    )
+                  : await deps.findLocalIngredient(canonical.innName)
+                : null);
+
+            if (candidate && candidate.clinical_synced_at) {
+              cachedFallback = candidate;
+            }
+          } catch (lookupError: unknown) {
+            console.warn(
+              "[/api/drugs/discover] Gagal memuat fallback cache saat degradasi upgrade:",
+              lookupError instanceof Error ? lookupError.message : String(lookupError),
+            );
+          }
+        }
+
+        if (cachedFallback && cachedFallback.clinical_synced_at) {
+          const upgradeSkippedReason =
+            error.denied.code === "BYOK_REQUIRED"
+              ? "byok_required"
+              : "quota_exceeded";
+
+          return NextResponse.json(
+            {
+              found: true,
+              mode: "generic",
+              source: "cache",
+              refreshTriggered: false,
+              ingredient: cachedFallback,
+              upgradeSkippedReason,
+            },
+            { status: 200, headers: rateHeaders },
+          );
+        }
+      }
+
       return createAiAccessErrorResponse(error.denied, rateHeaders);
     }
 
@@ -208,6 +295,12 @@ export async function GET(request: Request) {
     mode: searchParams.get("mode") ?? undefined,
     q: searchParams.get("q") ?? "",
     route: searchParams.get("route") ?? undefined,
+    upgradeIfOutdated: parseOptionalBooleanQueryParam(
+      searchParams.get("upgradeIfOutdated"),
+    ),
+    forceRefresh: parseOptionalBooleanQueryParam(
+      searchParams.get("forceRefresh"),
+    ),
   });
 }
 
@@ -229,5 +322,7 @@ export async function POST(request: Request) {
     mode: record.mode,
     q: record.q,
     route: record.route,
+    upgradeIfOutdated: record.upgradeIfOutdated,
+    forceRefresh: record.forceRefresh,
   });
 }

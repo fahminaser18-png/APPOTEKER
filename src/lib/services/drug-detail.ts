@@ -1,6 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatStrength } from "@/components/clinical/clinical-helpers";
 import {
+  normalizeSectionCitationsMap,
+  parseStructuredDosingProfile,
+} from "@/lib/clinical/monograph-dosing";
+import {
   buildRouteSeparatedSlug,
   compareRouteGroupPriority,
   getRouteLabelId,
@@ -73,7 +77,7 @@ export interface RawPresentationRow {
 const DEFAULT_DOSAGE_FORM_LABEL = "Sediaan Umum";
 
 const INGREDIENT_DETAIL_COLUMNS =
-  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, dosing_profile, section_citations, monograph_schema_version, needs_review, clinical_synced_at";
 
 export function normalizeSourceCitations(raw: unknown): SourceCitation[] {
   if (!Array.isArray(raw)) return [];
@@ -104,6 +108,12 @@ function normalizeIngredientRow(raw: Record<string, unknown>): ActiveIngredientR
     typeof raw.route_label_id === "string" && raw.route_label_id.trim().length > 0
       ? raw.route_label_id.trim()
       : getRouteLabelId(routeGroup);
+  const monographSchemaVersion =
+    typeof raw.monograph_schema_version === "number" &&
+    Number.isFinite(raw.monograph_schema_version) &&
+    raw.monograph_schema_version >= 1
+      ? Math.floor(raw.monograph_schema_version)
+      : 1;
 
   return {
     id: String(raw.id),
@@ -141,6 +151,9 @@ function normalizeIngredientRow(raw: Record<string, unknown>): ActiveIngredientR
         ? raw.raw_openfda_interactions
         : null,
     source_citations: normalizeSourceCitations(raw.source_citations),
+    dosing_profile: parseStructuredDosingProfile(raw.dosing_profile),
+    section_citations: normalizeSectionCitationsMap(raw.section_citations),
+    monograph_schema_version: monographSchemaVersion,
     needs_review: Boolean(raw.needs_review),
     clinical_synced_at:
       typeof raw.clinical_synced_at === "string" ? raw.clinical_synced_at : null,

@@ -17,6 +17,17 @@ import {
   type ClinicalMonographSummary,
 } from "@/lib/ai/schemas";
 import {
+  CURRENT_MONOGRAPH_SCHEMA_VERSION,
+  isVerifiedHttpUrl,
+  needsMonographSchemaUpgrade,
+  verifySectionCitations,
+  type MonographSectionKey,
+  type RegisteredEvidenceSource,
+  type SectionCitation,
+  type SectionCitationsMap,
+  type StructuredDosingProfile,
+} from "@/lib/clinical/monograph-dosing";
+import {
   ROUTE_GROUPS,
   buildOpenFdaRouteFilterClause,
   buildRouteSeparatedSlug,
@@ -42,12 +53,24 @@ import {
   type DrugProductSourceType,
   type SourceCitation,
 } from "@/lib/drugs/normalize";
-import { extractHtmlTableToClinicalText } from "@/lib/services/dosing-grounding";
+import {
+  buildDailyMedSectionUrl,
+  extractHtmlTableToClinicalText,
+  fetchTavilyDrugsComDosage,
+  fetchTavilySmpcDosage,
+  loadCuratedLocalDosing,
+  resolveMultiPassDosingEvidence,
+  type MultiPassDosingInput,
+  type MultiPassDosingResolution,
+} from "@/lib/services/dosing-grounding";
 
 export const CLINICAL_REFRESH_TTL_DAYS = 180;
 export const LOCK_TTL_SECONDS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EXTERNAL_FETCH_TIMEOUT_MS = 8_000;
+const MAX_EVIDENCE_SNIPPET_CHARS = 220;
+const TGA_OFFICIAL_PREGNANCY_URL =
+  "https://www.tga.gov.au/products/medicines/find-information-about-medicine/prescribing-medicines-pregnancy-database";
 
 export const drugDiscoverInputSchema = z.object({
   mode: z.enum(["generic", "brand"]).default("generic"),
@@ -61,6 +84,8 @@ export const drugDiscoverInputSchema = z.object({
         .max(120, "Nama obat maksimal 120 karakter."),
     ),
   route: z.enum(ROUTE_GROUPS).optional(),
+  upgradeIfOutdated: z.boolean().optional().default(false),
+  forceRefresh: z.boolean().optional().default(false),
 });
 
 export type DrugDiscoverInput = z.infer<typeof drugDiscoverInputSchema>;
@@ -85,6 +110,9 @@ export interface ActiveIngredientRecord {
   lactation_profile: Record<string, unknown> | null;
   raw_openfda_interactions: string | null;
   source_citations: SourceCitation[];
+  dosing_profile?: StructuredDosingProfile | null;
+  section_citations?: SectionCitationsMap;
+  monograph_schema_version?: number;
   needs_review: boolean;
   clinical_synced_at: string | null;
 }
@@ -230,6 +258,9 @@ export interface UpsertIngredientPayload {
   lactation_profile: StoredLactationProfile | Record<string, unknown>;
   raw_openfda_interactions: string | null;
   source_citations: SourceCitation[];
+  dosing_profile?: StructuredDosingProfile | null;
+  section_citations?: SectionCitationsMap;
+  monograph_schema_version?: number;
   needs_review: boolean;
   clinical_synced_at: string;
 }
@@ -291,6 +322,9 @@ export interface DrugLazyCacheDeps {
   ) => Promise<OpenFdaLabelData | null>;
   fetchOpenFdaByBrand: (brandName: string) => Promise<OpenFdaLabelData | null>;
   fetchLactMed: (drugName: string) => Promise<LactMedData | null>;
+  resolveMultiPassDosing?: (
+    input: MultiPassDosingInput,
+  ) => Promise<MultiPassDosingResolution>;
   summarizeWithGemini: (input: {
     drugName: string;
     combinedSourceText: string;
@@ -316,6 +350,9 @@ export interface DiscoveryOptions {
   scheduleBackground?: (task: () => Promise<void>) => void;
   preloadedOpenFdaLabel?: OpenFdaLabelData | null;
   routeGroup?: RouteGroup;
+  upgradeIfOutdated?: boolean;
+  forceRefresh?: boolean;
+  onCachedRowMatched?: (ingredient: ActiveIngredientRecord) => void;
   deprioritizeModelIds?: readonly string[];
   attemptTimeoutMs?: number;
 }
@@ -324,9 +361,15 @@ export type GenericDiscoveryResult =
   | {
       found: true;
       mode: "generic";
-      source: "cache" | "cache_stale_refreshing" | "cache_after_wait" | "discovered";
+      source:
+        | "cache"
+        | "cache_stale_refreshing"
+        | "cache_after_wait"
+        | "discovered"
+        | "upgraded";
       refreshTriggered: boolean;
       ingredient: ActiveIngredientRecord;
+      upgradeSkippedReason?: "byok_required" | "quota_exceeded";
     }
   | {
       found: false;
@@ -780,60 +823,332 @@ export function buildLactationProfile(params: {
   };
 }
 
-function buildCombinedSourceText(
-  drugName: string,
-  openFda: OpenFdaLabelData | null,
-  lactMed: LactMedData | null,
-  routeContext?: { routeGroup: RouteGroup; routeLabelId: string },
-): string {
+function buildShortEvidenceSnippet(
+  text: string | null | undefined,
+): string | undefined {
+  if (!text) return undefined;
+  const cleaned = normalizeWhitespace(text);
+  if (!cleaned) return undefined;
+  if (cleaned.length <= MAX_EVIDENCE_SNIPPET_CHARS) return cleaned;
+  return `${cleaned.slice(0, MAX_EVIDENCE_SNIPPET_CHARS - 3).trim()}...`;
+}
+
+function isPopulatedClinicalText(text: string | null | undefined): boolean {
+  if (typeof text !== "string") return false;
+  const cleaned = normalizeWhitespace(text);
+  if (!cleaned) return false;
+  return cleaned.toLowerCase() !== MISSING_REFERENCE_FALLBACK.toLowerCase();
+}
+
+function registeredToSectionCitation(
+  entry: RegisteredEvidenceSource | undefined,
+): SectionCitation | null {
+  if (!entry || !isVerifiedHttpUrl(entry.url)) return null;
+  return {
+    source: entry.source,
+    sectionLabel: entry.sectionLabel,
+    url: entry.url.trim(),
+    tier: entry.tier,
+    ...(entry.quoteSnippet
+      ? { quoteSnippet: entry.quoteSnippet.slice(0, MAX_EVIDENCE_SNIPPET_CHARS) }
+      : {}),
+    ...(entry.verifiedAt ? { verifiedAt: entry.verifiedAt } : {}),
+  };
+}
+
+function dedupeSectionCitations(items: SectionCitation[]): SectionCitation[] {
+  const seen = new Set<string>();
+  const out: SectionCitation[] = [];
+  for (const item of items) {
+    if (!isVerifiedHttpUrl(item.url)) continue;
+    const key = `${item.url.replace(/\/+$/, "").toLowerCase()}|${item.sectionLabel.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      ...item,
+      url: item.url.trim(),
+    });
+  }
+  return out;
+}
+
+function buildEvidenceRegistry(params: {
+  dosingResolution: MultiPassDosingResolution;
+  openFda: OpenFdaLabelData | null;
+  lactMed: LactMedData | null;
+  extractedFdaPregnancy: ExtractedFdaPregnancyProfile;
+  extractedFdaLactation: ExtractedFdaLactationProfile | null;
+  basePregnancyProfile: Record<string, unknown> | null;
+  tgaSourceCitations: SourceCitation[];
+}): Record<string, RegisteredEvidenceSource> {
+  const {
+    dosingResolution,
+    openFda,
+    lactMed,
+    extractedFdaPregnancy,
+    extractedFdaLactation,
+    basePregnancyProfile,
+    tgaSourceCitations,
+  } = params;
+
+  const registry: Record<string, RegisteredEvidenceSource> = {};
+
+  // 1. Register deterministic multi-pass dosing evidence (E0, E1_DOS, E2, E3)
+  for (const src of dosingResolution.evidenceSources) {
+    if (!src.id.trim() || !isVerifiedHttpUrl(src.url)) continue;
+    registry[src.id.trim()] = {
+      ...src,
+      id: src.id.trim(),
+      url: src.url.trim(),
+    };
+  }
+
+  // 2. Register US FDA / DailyMed section-specific entries (E1_IND, E1_AE, E1_PREG, E1_LACT)
+  if (openFda) {
+    const dailyMedUrl = buildDailyMedSectionUrl(openFda.setId, openFda.citationUrl);
+    if (isVerifiedHttpUrl(dailyMedUrl)) {
+      if (openFda.indicationsAndUsage.trim()) {
+        registry.E1_IND = {
+          id: "E1_IND",
+          source: "US FDA / DailyMed",
+          sectionLabel: "Indications and Usage",
+          url: dailyMedUrl,
+          tier: "openfda_dailymed",
+          quoteSnippet: buildShortEvidenceSnippet(openFda.indicationsAndUsage),
+        };
+      }
+
+      if (openFda.adverseReactions.trim()) {
+        registry.E1_AE = {
+          id: "E1_AE",
+          source: "US FDA / DailyMed",
+          sectionLabel: "Adverse Reactions",
+          url: dailyMedUrl,
+          tier: "openfda_dailymed",
+          quoteSnippet: buildShortEvidenceSnippet(openFda.adverseReactions),
+        };
+      }
+
+      if (
+        extractedFdaPregnancy.format !== "unavailable" &&
+        extractedFdaPregnancy.raw_text
+      ) {
+        registry.E1_PREG = {
+          id: "E1_PREG",
+          source: "US FDA / DailyMed",
+          sectionLabel:
+            extractedFdaPregnancy.format === "legacy_letter" &&
+            extractedFdaPregnancy.category
+              ? `Pregnancy (FDA Category ${extractedFdaPregnancy.category})`
+              : "Section 8.1 Pregnancy (PLLR)",
+          url: dailyMedUrl,
+          tier: "openfda_dailymed",
+          quoteSnippet: buildShortEvidenceSnippet(extractedFdaPregnancy.raw_text),
+        };
+      }
+
+      if (extractedFdaLactation?.available && extractedFdaLactation.raw_text) {
+        registry.E1_LACT = {
+          id: "E1_LACT",
+          source: "US FDA / DailyMed",
+          sectionLabel:
+            extractedFdaLactation.openfda_field === "lactation"
+              ? "Section 8.2 Lactation"
+              : "Nursing Mothers",
+          url: dailyMedUrl,
+          tier: "openfda_dailymed",
+          quoteSnippet: buildShortEvidenceSnippet(extractedFdaLactation.raw_text),
+        };
+      }
+    }
+  }
+
+  // 3. Register NCBI LactMed (E4) when clinical summary prose is present
+  if (
+    lactMed &&
+    lactMed.summaryText.trim().length > 0 &&
+    isVerifiedHttpUrl(lactMed.citationUrl)
+  ) {
+    registry.E4 = {
+      id: "E4",
+      source: "NCBI LactMed",
+      sectionLabel: lactMed.accessionId
+        ? `LactMed (${lactMed.accessionId})`
+        : "Summary of Use during Lactation",
+      url: lactMed.citationUrl.trim(),
+      tier: "lactmed",
+      quoteSnippet: buildShortEvidenceSnippet(lactMed.summaryText),
+    };
+  }
+
+  // 4. Register TGA Australia (E5) when deterministic TGA pregnancy category exists
+  const hasTgaProfile =
+    basePregnancyProfile !== null &&
+    typeof basePregnancyProfile.source === "string" &&
+    basePregnancyProfile.source.toLowerCase().includes("tga") &&
+    typeof basePregnancyProfile.category === "string" &&
+    basePregnancyProfile.category.trim().length > 0;
+
+  if (hasTgaProfile) {
+    const tgaCategory = String(basePregnancyProfile.category).trim();
+    const matchedTgaCitation = tgaSourceCitations.find(
+      (item) =>
+        typeof item.source === "string" &&
+        item.source.toLowerCase().includes("tga") &&
+        isVerifiedHttpUrl(item.url),
+    );
+    const tgaUrl = matchedTgaCitation?.url?.trim() || TGA_OFFICIAL_PREGNANCY_URL;
+    const tgaStatement =
+      typeof basePregnancyProfile.safety_statement === "string"
+        ? basePregnancyProfile.safety_statement
+        : null;
+
+    registry.E5 = {
+      id: "E5",
+      source: "TGA Australia",
+      sectionLabel: `Prescribing Medicines in Pregnancy (Kategori ${tgaCategory})`,
+      url: tgaUrl,
+      tier: "tga",
+      ...(tgaStatement ? { quoteSnippet: buildShortEvidenceSnippet(tgaStatement) } : {}),
+    };
+  }
+
+  return registry;
+}
+
+function buildCombinedSourceText(params: {
+  drugName: string;
+  openFda: OpenFdaLabelData | null;
+  lactMed: LactMedData | null;
+  dosingResolution: MultiPassDosingResolution;
+  evidenceRegistry: Record<string, RegisteredEvidenceSource>;
+  routeContext?: { routeGroup: RouteGroup; routeLabelId: string };
+}): { combinedSourceText: string; nonDosingSourceText: string } {
+  const {
+    drugName,
+    openFda,
+    lactMed,
+    dosingResolution,
+    evidenceRegistry,
+    routeContext,
+  } = params;
+
   const sections: string[] = [`DRUG NAME: ${drugName}`];
+  const nonDosingSections: string[] = [`DRUG NAME: ${drugName}`];
 
   if (routeContext && isSpecificRouteGroup(routeContext.routeGroup)) {
+    const routeLine = `ROUTE OF ADMINISTRATION / RUTE SEDIAAN: ${routeContext.routeLabelId} (${routeContext.routeGroup})`;
+    sections.push(routeLine);
+    nonDosingSections.push(routeLine);
+  }
+
+  const registryEntries = Object.values(evidenceRegistry);
+  if (registryEntries.length > 0) {
+    const indexLines = registryEntries.map(
+      (entry) => `- ${entry.id}: ${entry.source} (${entry.sectionLabel})`,
+    );
     sections.push(
-      `ROUTE OF ADMINISTRATION / RUTE SEDIAAN: ${routeContext.routeLabelId} (${routeContext.routeGroup})`,
+      `AVAILABLE EVIDENCE REGISTRY (gunakan HANYA ID berikut pada section_evidence_ids; DILARANG menulis URL):\n${indexLines.join("\n")}`,
     );
   }
 
+  // --- Indications & Pharmacologic Class (openFDA) ---
   if (openFda) {
     if (openFda.pharmClass) {
-      sections.push(`PHARMACOLOGIC CLASS (openFDA): ${openFda.pharmClass}`);
+      const block = `PHARMACOLOGIC CLASS (openFDA): ${openFda.pharmClass}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
     if (openFda.indicationsAndUsage) {
-      sections.push(`INDICATIONS AND USAGE (openFDA):\n${openFda.indicationsAndUsage}`);
+      const tag = evidenceRegistry.E1_IND ? "[EVIDENCE ID: E1_IND] " : "";
+      const block = `${tag}INDICATIONS AND USAGE (US FDA / DailyMed):\n${openFda.indicationsAndUsage}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
+  }
+
+  // --- Dosing Section (strictly governed by Multi-Pass Dosing Grounding & Anti-OTC-Combo Guard) ---
+  if (dosingResolution.curatedDosing) {
+    const curatedTag = evidenceRegistry.E0 ? "[EVIDENCE ID: E0] " : "";
+    sections.push(
+      `${curatedTag}CURATED LOCAL DOSING (Terverifikasi Apoteker — diprioritaskan deterministik):\n${dosingResolution.curatedDosing.sourceText}`,
+    );
+  } else if (dosingResolution.openFdaUsableForDosing && openFda) {
+    const dosTag = evidenceRegistry.E1_DOS ? "[EVIDENCE ID: E1_DOS] " : "";
     if (openFda.dosageAndAdministration) {
-      sections.push(`DOSAGE AND ADMINISTRATION (openFDA):\n${openFda.dosageAndAdministration}`);
+      sections.push(
+        `${dosTag}DOSAGE AND ADMINISTRATION (US FDA / DailyMed):\n${openFda.dosageAndAdministration}`,
+      );
     }
     if (openFda.dosageAndAdministrationTable) {
       sections.push(
-        `DOSAGE AND ADMINISTRATION TABLE (openFDA):\n${openFda.dosageAndAdministrationTable}`,
+        `${dosTag}DOSAGE AND ADMINISTRATION TABLE (US FDA / DailyMed):\n${openFda.dosageAndAdministrationTable}`,
       );
     }
     if (openFda.pediatricUse) {
-      sections.push(`PEDIATRIC USE (openFDA):\n${openFda.pediatricUse}`);
+      sections.push(
+        `${dosTag}PEDIATRIC USE (US FDA / DailyMed):\n${openFda.pediatricUse}`,
+      );
     }
     if (openFda.geriatricUse) {
-      sections.push(`GERIATRIC USE (openFDA):\n${openFda.geriatricUse}`);
+      sections.push(
+        `${dosTag}GERIATRIC USE (US FDA / DailyMed):\n${openFda.geriatricUse}`,
+      );
     }
     if (openFda.specificPopulations) {
-      sections.push(`USE IN SPECIFIC POPULATIONS (openFDA):\n${openFda.specificPopulations}`);
+      sections.push(
+        `${dosTag}USE IN SPECIFIC POPULATIONS (US FDA / DailyMed):\n${openFda.specificPopulations}`,
+      );
     }
+    if (dosingResolution.supplementaryDosingEvidence) {
+      const supp = dosingResolution.supplementaryDosingEvidence;
+      const suppTag = evidenceRegistry.E2 ? "[EVIDENCE ID: E2] " : "";
+      sections.push(
+        `${suppTag}SUPPLEMENTARY DOSING (${supp.source} - ${supp.sectionLabel}):\n${supp.text}`,
+      );
+    }
+  } else if (dosingResolution.dosingEvidence) {
+    // Anti-OTC-Combo Guard: openFDA dosing fields are NEVER passed when openFdaUsableForDosing === false
+    const ext = dosingResolution.dosingEvidence;
+    const extId = ext.tier === "drugs_com" ? "E2" : "E3";
+    const extTag = evidenceRegistry[extId] ? `[EVIDENCE ID: ${extId}] ` : "";
+    sections.push(
+      `${extTag}DOSING REFERENCE (${ext.source} - ${ext.sectionLabel}):\n${ext.text}`,
+    );
+  } else {
+    sections.push(
+      `DOSING REFERENCE: Tidak tersedia referensi dosis zat tunggal yang valid. Kembalikan tepat "${MISSING_REFERENCE_FALLBACK}" untuk adult_dosing, pediatric_dosing, dan renal_hepatic_adjustment, serta array kosong [] untuk adult_regimens dan pediatric_regimens.`,
+    );
+  }
+
+  // --- Non-Dosing Clinical Sections (Adverse Reactions, Pregnancy, Lactation) ---
+  if (openFda) {
     if (openFda.adverseReactions) {
-      sections.push(`ADVERSE REACTIONS (openFDA):\n${openFda.adverseReactions}`);
+      const tag = evidenceRegistry.E1_AE ? "[EVIDENCE ID: E1_AE] " : "";
+      const block = `${tag}ADVERSE REACTIONS (US FDA / DailyMed):\n${openFda.adverseReactions}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
     if (openFda.pregnancy && !isOtcConsumerBoilerplate(openFda.pregnancy)) {
-      sections.push(`PREGNANCY (openFDA):\n${openFda.pregnancy}`);
+      const tag = evidenceRegistry.E1_PREG ? "[EVIDENCE ID: E1_PREG] " : "";
+      const block = `${tag}PREGNANCY (US FDA / DailyMed):\n${openFda.pregnancy}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
     if (openFda.teratogenicEffects && !isOtcConsumerBoilerplate(openFda.teratogenicEffects)) {
-      sections.push(`TERATOGENIC EFFECTS (openFDA):\n${openFda.teratogenicEffects}`);
+      const tag = evidenceRegistry.E1_PREG ? "[EVIDENCE ID: E1_PREG] " : "";
+      const block = `${tag}TERATOGENIC EFFECTS (US FDA / DailyMed):\n${openFda.teratogenicEffects}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
     if (
       openFda.pregnancyOrBreastFeeding &&
       !isOtcConsumerBoilerplate(openFda.pregnancyOrBreastFeeding)
     ) {
-      sections.push(
-        `PREGNANCY OR BREAST FEEDING (openFDA):\n${openFda.pregnancyOrBreastFeeding}`,
-      );
+      const tag = evidenceRegistry.E1_PREG ? "[EVIDENCE ID: E1_PREG] " : "";
+      const block = `${tag}PREGNANCY OR BREAST FEEDING (US FDA / DailyMed):\n${openFda.pregnancyOrBreastFeeding}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
 
     const extractedLactation = extractFdaLactationProfile(openFda);
@@ -842,17 +1157,250 @@ function buildCombinedSourceText(
       extractedLactation.raw_text &&
       extractedLactation.openfda_field !== "pregnancy_or_breast_feeding"
     ) {
-      sections.push(
-        `LACTATION / NURSING MOTHERS (openFDA - ${extractedLactation.openfda_field}):\n${extractedLactation.raw_text}`,
-      );
+      const tag = evidenceRegistry.E1_LACT ? "[EVIDENCE ID: E1_LACT] " : "";
+      const block = `${tag}LACTATION / NURSING MOTHERS (US FDA / DailyMed - ${extractedLactation.openfda_field}):\n${extractedLactation.raw_text}`;
+      sections.push(block);
+      nonDosingSections.push(block);
     }
   }
 
   if (lactMed && lactMed.summaryText) {
-    sections.push(`LACTATION SUMMARY (NCBI LactMed - ${lactMed.title}):\n${lactMed.summaryText}`);
+    const tag = evidenceRegistry.E4 ? "[EVIDENCE ID: E4] " : "";
+    const block = `${tag}LACTATION SUMMARY (NCBI LactMed - ${lactMed.title}):\n${lactMed.summaryText}`;
+    sections.push(block);
+    nonDosingSections.push(block);
   }
 
-  return sections.join("\n\n");
+  return {
+    combinedSourceText: sections.join("\n\n"),
+    nonDosingSourceText: nonDosingSections.join("\n\n"),
+  };
+}
+
+function buildFinalSectionCitations(params: {
+  rawEvidenceIds: ClinicalMonographSummary["section_evidence_ids"];
+  evidenceRegistry: Record<string, RegisteredEvidenceSource>;
+  dosingResolution: MultiPassDosingResolution;
+  dosingProfile: StructuredDosingProfile;
+  openFda: OpenFdaLabelData | null;
+  extractedFdaPregnancy: ExtractedFdaPregnancyProfile;
+  resolvedLactationProfile: StoredLactationProfile;
+  finalIndications: string;
+  finalAdultDosing: string;
+  finalPediatricDosing: string;
+  finalRenalHepatic: string;
+  adverseEffects: ClinicalMonographSummary["adverse_effects"];
+}): SectionCitationsMap {
+  const {
+    rawEvidenceIds,
+    evidenceRegistry,
+    dosingResolution,
+    dosingProfile,
+    openFda,
+    extractedFdaPregnancy,
+    resolvedLactationProfile,
+    finalIndications,
+    finalAdultDosing,
+    finalPediatricDosing,
+    finalRenalHepatic,
+    adverseEffects,
+  } = params;
+
+  const allowedDosingIds = new Set(
+    dosingResolution.evidenceSources.map((src) => src.id.trim()),
+  );
+  const filterIds = (
+    ids: string[] | undefined,
+    allowed: Set<string>,
+  ): string[] => {
+    if (!Array.isArray(ids)) return [];
+    return ids.filter((id) => typeof id === "string" && allowed.has(id.trim()));
+  };
+
+  const scopedEvidenceIds: Partial<Record<MonographSectionKey, string[]>> = {
+    indications: filterIds(
+      rawEvidenceIds?.indications,
+      new Set(["E1_IND", "E2", "E3"]),
+    ),
+    adult_dosing: filterIds(rawEvidenceIds?.adult_dosing, allowedDosingIds),
+    pediatric_dosing: filterIds(rawEvidenceIds?.pediatric_dosing, allowedDosingIds),
+    renal_hepatic_adjustment: filterIds(
+      rawEvidenceIds?.renal_hepatic_adjustment,
+      allowedDosingIds,
+    ),
+    adverse_effects: filterIds(
+      rawEvidenceIds?.adverse_effects,
+      new Set(["E1_AE", "E3", "E2"]),
+    ),
+    pregnancy_fda: filterIds(rawEvidenceIds?.pregnancy_fda, new Set(["E1_PREG"])),
+    lactation: filterIds(
+      rawEvidenceIds?.lactation,
+      resolvedLactationProfile.source === "lactmed"
+        ? new Set(["E4", "E1_LACT"])
+        : resolvedLactationProfile.source === "openfda"
+          ? new Set(["E1_LACT"])
+          : new Set(),
+    ),
+  };
+
+  const verified = verifySectionCitations(scopedEvidenceIds, evidenceRegistry);
+
+  // 1. Indications
+  if (isPopulatedClinicalText(finalIndications)) {
+    if (!verified.indications || verified.indications.length === 0) {
+      const fallback =
+        registeredToSectionCitation(evidenceRegistry.E1_IND) ??
+        registeredToSectionCitation(evidenceRegistry.E3) ??
+        registeredToSectionCitation(evidenceRegistry.E2);
+      if (fallback) verified.indications = [fallback];
+    }
+  } else {
+    delete verified.indications;
+  }
+
+  // 2. Dosing sections (Adult, Pediatric, Renal/Hepatic)
+  const adultPopulated =
+    isPopulatedClinicalText(finalAdultDosing) ||
+    dosingProfile.adultRegimens.length > 0;
+  const pediatricPopulated =
+    isPopulatedClinicalText(finalPediatricDosing) ||
+    dosingProfile.pediatricRegimens.length > 0;
+  const renalPopulated = isPopulatedClinicalText(finalRenalHepatic);
+
+  if (dosingResolution.curatedDosing) {
+    const curatedCitations = dedupeSectionCitations(
+      dosingResolution.curatedDosing.citations,
+    );
+    if (adultPopulated && curatedCitations.length > 0) {
+      verified.adult_dosing = curatedCitations;
+    } else {
+      delete verified.adult_dosing;
+    }
+    if (pediatricPopulated && curatedCitations.length > 0) {
+      verified.pediatric_dosing = curatedCitations;
+    } else {
+      delete verified.pediatric_dosing;
+    }
+    if (renalPopulated && curatedCitations.length > 0) {
+      verified.renal_hepatic_adjustment = curatedCitations;
+    } else {
+      delete verified.renal_hepatic_adjustment;
+    }
+  } else if (dosingResolution.sourceTier === "unavailable") {
+    delete verified.adult_dosing;
+    delete verified.pediatric_dosing;
+    delete verified.renal_hepatic_adjustment;
+  } else {
+    const allDosingCitations = dedupeSectionCitations(
+      dosingResolution.evidenceSources
+        .map((src) => registeredToSectionCitation(evidenceRegistry[src.id.trim()]))
+        .filter((item): item is SectionCitation => item !== null),
+    );
+    const primaryDosingId =
+      dosingResolution.sourceTier === "openfda_dailymed"
+        ? "E1_DOS"
+        : dosingResolution.sourceTier === "drugs_com"
+          ? "E2"
+          : "E3";
+    const primaryDosingCitation =
+      registeredToSectionCitation(evidenceRegistry[primaryDosingId]) ??
+      allDosingCitations[0] ??
+      null;
+
+    if (adultPopulated) {
+      if (
+        (!verified.adult_dosing || verified.adult_dosing.length === 0) &&
+        primaryDosingCitation
+      ) {
+        verified.adult_dosing = [primaryDosingCitation];
+      }
+    } else {
+      delete verified.adult_dosing;
+    }
+
+    if (pediatricPopulated) {
+      if (!verified.pediatric_dosing || verified.pediatric_dosing.length === 0) {
+        const suppCitation = registeredToSectionCitation(evidenceRegistry.E2);
+        if (
+          dosingResolution.supplementaryDosingEvidence &&
+          suppCitation &&
+          !openFda?.pediatricUse?.trim()
+        ) {
+          verified.pediatric_dosing = [suppCitation];
+        } else if (allDosingCitations.length > 0) {
+          verified.pediatric_dosing = allDosingCitations;
+        }
+      }
+    } else {
+      delete verified.pediatric_dosing;
+    }
+
+    if (renalPopulated) {
+      if (
+        (!verified.renal_hepatic_adjustment ||
+          verified.renal_hepatic_adjustment.length === 0) &&
+        allDosingCitations.length > 0
+      ) {
+        verified.renal_hepatic_adjustment = allDosingCitations;
+      }
+    } else {
+      delete verified.renal_hepatic_adjustment;
+    }
+  }
+
+  // 3. Adverse effects
+  const adversePopulated =
+    isPopulatedClinicalText(adverseEffects.summary) ||
+    adverseEffects.common.length > 0 ||
+    adverseEffects.serious.length > 0;
+  if (adversePopulated) {
+    if (!verified.adverse_effects || verified.adverse_effects.length === 0) {
+      const fallback = registeredToSectionCitation(evidenceRegistry.E1_AE);
+      if (fallback) verified.adverse_effects = [fallback];
+    }
+  } else {
+    delete verified.adverse_effects;
+  }
+
+  // 4. TGA Australia pregnancy (deterministic from database/sibling)
+  const tgaCitation = registeredToSectionCitation(evidenceRegistry.E5);
+  if (tgaCitation) {
+    verified.pregnancy_tga = [tgaCitation];
+  } else {
+    delete verified.pregnancy_tga;
+  }
+
+  // 5. US FDA pregnancy (deterministic gating on extractedFdaPregnancy)
+  const fdaPregCitation = registeredToSectionCitation(evidenceRegistry.E1_PREG);
+  if (extractedFdaPregnancy.format !== "unavailable" && fdaPregCitation) {
+    verified.pregnancy_fda = [fdaPregCitation];
+  } else {
+    delete verified.pregnancy_fda;
+  }
+
+  // 6. Lactation (deterministic source fidelity: LactMed E4 vs openFDA E1_LACT)
+  if (resolvedLactationProfile.source === "lactmed") {
+    const lactMedCitation = registeredToSectionCitation(evidenceRegistry.E4);
+    if (lactMedCitation) {
+      verified.lactation = dedupeSectionCitations([
+        lactMedCitation,
+        ...(verified.lactation ?? []),
+      ]);
+    } else {
+      delete verified.lactation;
+    }
+  } else if (resolvedLactationProfile.source === "openfda") {
+    const fdaLactCitation = registeredToSectionCitation(evidenceRegistry.E1_LACT);
+    if (fdaLactCitation) {
+      verified.lactation = [fdaLactCitation];
+    } else {
+      delete verified.lactation;
+    }
+  } else {
+    delete verified.lactation;
+  }
+
+  return verified;
 }
 
 function mergePregnancyProfile(
@@ -1018,18 +1566,73 @@ async function fetchAndPersistClinicalProfile(params: {
       : Promise.resolve(null),
   ]);
 
-  const combinedSourceText = buildCombinedSourceText(
-    canonicalInnName,
+  const isSingleIngredientQuery = !/\band\b|\/|\+|&/i.test(canonicalInnName);
+  const multiPassInput: MultiPassDosingInput = {
+    ingredientId: existing?.id ?? null,
+    innName: canonicalInnName,
+    usanName: usanName ?? existing?.usan_name ?? null,
+    routeGroup: effectiveRouteGroup,
+    isSingleIngredientQuery,
+    openFda,
+    extraDrugNames: dedupeCaseInsensitive([query, ...extraSynonyms]),
+  };
+
+  // Backward compatibility: when deps.resolveMultiPassDosing is omitted (e.g. unit test mocks),
+  // run Pass 1 openFDA purity/table evaluation with no-op external fetchers (zero network calls).
+  const dosingResolution = deps.resolveMultiPassDosing
+    ? await deps.resolveMultiPassDosing(multiPassInput)
+    : await resolveMultiPassDosingEvidence(multiPassInput, {
+        loadCurated: async () => null,
+        fetchDrugsComDosage: async () => null,
+        fetchSmpcDosage: async () => null,
+      });
+
+  const siblingTgaCitations = (siblingTga?.source_citations ?? []).filter((item) => {
+    const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
+    return src.includes("tga");
+  });
+
+  const existingClinicalCitations = (existing?.source_citations ?? []).filter((item) => {
+    const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
+    return !src.includes("rxnav") && !src.includes("rxnorm");
+  });
+
+  const basePregnancyProfile =
+    existing?.pregnancy_profile ?? siblingTga?.pregnancy_profile ?? null;
+
+  const extractedFdaPregnancy = extractFdaPregnancyProfile(openFda);
+  const extractedFdaLactation = openFda
+    ? extractFdaLactationProfile(openFda)
+    : null;
+
+  const evidenceRegistry = buildEvidenceRegistry({
+    dosingResolution,
     openFda,
     lactMed,
-    {
+    extractedFdaPregnancy,
+    extractedFdaLactation,
+    basePregnancyProfile,
+    tgaSourceCitations: [...existingClinicalCitations, ...siblingTgaCitations],
+  });
+
+  const { combinedSourceText, nonDosingSourceText } = buildCombinedSourceText({
+    drugName: canonicalInnName,
+    openFda,
+    lactMed,
+    dosingResolution,
+    evidenceRegistry,
+    routeContext: {
       routeGroup: effectiveRouteGroup,
       routeLabelId: effectiveRouteLabelId,
     },
+  });
+
+  const shouldCallGemini = Boolean(
+    openFda || lactMed || dosingResolution.dosingEvidence,
   );
 
   let summary: ClinicalMonographSummary;
-  if (openFda || lactMed) {
+  if (shouldCallGemini) {
     const resolvedApiKey = deps.resolveAiApiKey
       ? await deps.resolveAiApiKey()
       : undefined;
@@ -1061,10 +1664,119 @@ async function fetchAndPersistClinicalProfile(params: {
         infant_monitoring: null,
       },
       pregnancy_summary_openfda: null,
+      adult_regimens: [],
+      pediatric_regimens: [],
     };
   }
 
-  const guardrail = validateClinicalNumbers(combinedSourceText, summary);
+  // Finalize dosing fields & StructuredDosingProfile deterministically by tier:
+  // - Pass 0 (curated_local): deterministic pharmacist override (NEVER overwritten by Gemini!)
+  // - Pass 1 / 2A / 2B: Gemini-translated prose + structured regimens grounded in dosingSourceText
+  // - Unavailable: enforce MISSING_REFERENCE_FALLBACK when Gemini ran so rejected OTC combos never leak
+  let finalAdultDosing = summary.adult_dosing;
+  let finalPediatricDosing = summary.pediatric_dosing;
+  let finalRenalHepatic = summary.renal_hepatic_adjustment;
+  let dosingProfile: StructuredDosingProfile;
+
+  if (dosingResolution.curatedDosing) {
+    const curated = dosingResolution.curatedDosing;
+    finalAdultDosing = curated.adultDosingText ?? MISSING_REFERENCE_FALLBACK;
+    finalPediatricDosing = curated.pediatricDosingText ?? MISSING_REFERENCE_FALLBACK;
+    finalRenalHepatic = curated.renalHepaticText ?? MISSING_REFERENCE_FALLBACK;
+    dosingProfile = {
+      ...curated.profile,
+      rejectedOpenFdaCombo: dosingResolution.rejectedOpenFdaCombo,
+    };
+  } else if (dosingResolution.sourceTier === "unavailable") {
+    if (shouldCallGemini) {
+      finalAdultDosing = MISSING_REFERENCE_FALLBACK;
+      finalPediatricDosing = MISSING_REFERENCE_FALLBACK;
+      finalRenalHepatic = MISSING_REFERENCE_FALLBACK;
+    }
+    dosingProfile = {
+      sourceTier: "unavailable",
+      completeness: "unavailable",
+      adultRegimens: [],
+      pediatricRegimens: [],
+      renalHepaticSummary: null,
+      isCuratedVerified: false,
+      verifiedBy: null,
+      verifiedAt: null,
+      rejectedOpenFdaCombo: dosingResolution.rejectedOpenFdaCombo,
+    };
+  } else {
+    const adultRegimens = summary.adult_regimens ?? [];
+    const pediatricRegimens = summary.pediatric_regimens ?? [];
+    const cleanRenalSummary = isPopulatedClinicalText(finalRenalHepatic)
+      ? normalizeWhitespace(finalRenalHepatic)
+      : null;
+    const hasAnyDosingContent =
+      isPopulatedClinicalText(finalAdultDosing) ||
+      isPopulatedClinicalText(finalPediatricDosing) ||
+      Boolean(cleanRenalSummary) ||
+      adultRegimens.length > 0 ||
+      pediatricRegimens.length > 0;
+
+    dosingProfile = {
+      sourceTier: hasAnyDosingContent ? dosingResolution.sourceTier : "unavailable",
+      completeness: hasAnyDosingContent ? dosingResolution.completeness : "unavailable",
+      adultRegimens,
+      pediatricRegimens,
+      renalHepaticSummary: cleanRenalSummary,
+      isCuratedVerified: false,
+      verifiedBy: null,
+      verifiedAt: null,
+      rejectedOpenFdaCombo: dosingResolution.rejectedOpenFdaCombo,
+    };
+  }
+
+  // Numeric Guardrail (AGENTS.md §4.3):
+  // - When Pass 0 curated dosing supplied dosing deterministically, validate only Gemini's
+  //   non-dosing sections against nonDosingSourceText so curated numbers are never false-flagged.
+  // - Otherwise validate BOTH the full grounded corpus (narrative + structured regimens) AND
+  //   dosing fields + regimens specifically against dosingResolution.dosingSourceText.
+  let needsReview = false;
+  if (shouldCallGemini) {
+    if (dosingResolution.curatedDosing) {
+      const nonDosingGuardrail = validateClinicalNumbers(nonDosingSourceText, {
+        drug_class: summary.drug_class,
+        indications: summary.indications,
+        adverse_effects: summary.adverse_effects,
+        lactation_profile: summary.lactation_profile,
+        pregnancy_summary_openfda: summary.pregnancy_summary_openfda,
+      });
+      needsReview = nonDosingGuardrail.needsReview;
+    } else {
+      const fullGuardrail = validateClinicalNumbers(combinedSourceText, {
+        drug_class: summary.drug_class,
+        indications: summary.indications,
+        adult_dosing: finalAdultDosing,
+        pediatric_dosing: finalPediatricDosing,
+        renal_hepatic_adjustment: finalRenalHepatic,
+        adverse_effects: summary.adverse_effects,
+        lactation_profile: summary.lactation_profile,
+        pregnancy_summary_openfda: summary.pregnancy_summary_openfda,
+        adult_regimens: dosingProfile.adultRegimens,
+        pediatric_regimens: dosingProfile.pediatricRegimens,
+      });
+
+      const dosingSourceText = dosingResolution.dosingSourceText.trim();
+      const dosingGuardrail =
+        dosingSourceText.length > 0
+          ? validateClinicalNumbers(dosingSourceText, {
+              adult_dosing: finalAdultDosing,
+              pediatric_dosing: finalPediatricDosing,
+              renal_hepatic_adjustment: finalRenalHepatic,
+              adult_regimens: dosingProfile.adultRegimens,
+              pediatric_regimens: dosingProfile.pediatricRegimens,
+            })
+          : { needsReview: false };
+
+      needsReview = fullGuardrail.needsReview || dosingGuardrail.needsReview;
+    }
+  } else {
+    needsReview = Boolean(existing?.needs_review);
+  }
 
   const citations: SourceCitation[] = [];
   if (openFda) {
@@ -1081,29 +1793,57 @@ async function fetchAndPersistClinicalProfile(params: {
       note: lactMed.accessionId ?? lactMed.title,
     });
   }
+  if (dosingResolution.curatedDosing) {
+    if (dosingResolution.curatedDosing.citations.length > 0) {
+      for (const item of dosingResolution.curatedDosing.citations) {
+        citations.push({
+          source: item.source,
+          url: item.url,
+          note: item.sectionLabel,
+        });
+      }
+    } else {
+      citations.push({
+        source: "Kurasi Klinis Apoteker",
+        note: "Dosis Terverifikasi Apoteker",
+      });
+    }
+  }
+  if (dosingResolution.dosingEvidence) {
+    citations.push({
+      source: dosingResolution.dosingEvidence.source,
+      url: dosingResolution.dosingEvidence.url,
+      note: dosingResolution.dosingEvidence.sectionLabel,
+    });
+  }
+  if (dosingResolution.supplementaryDosingEvidence) {
+    citations.push({
+      source: dosingResolution.supplementaryDosingEvidence.source,
+      url: dosingResolution.supplementaryDosingEvidence.url,
+      note: dosingResolution.supplementaryDosingEvidence.sectionLabel,
+    });
+  }
 
-  const siblingTgaCitations = (siblingTga?.source_citations ?? []).filter((item) => {
-    const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
-    return src.includes("tga");
-  });
-
-  const existingClinicalCitations = (existing?.source_citations ?? []).filter((item) => {
-    const src = typeof item?.source === "string" ? item.source.toLowerCase() : "";
-    return !src.includes("rxnav") && !src.includes("rxnorm");
-  });
-
-  const basePregnancyProfile =
-    existing?.pregnancy_profile ?? siblingTga?.pregnancy_profile ?? null;
-
-  const extractedFdaPregnancy = extractFdaPregnancyProfile(openFda);
-  const extractedFdaLactation = openFda
-    ? extractFdaLactationProfile(openFda)
-    : null;
   const resolvedLactationProfile = buildLactationProfile({
     lactMed,
     openFda,
     extractedFdaLactation,
     geminiLactation: summary.lactation_profile,
+  });
+
+  const sectionCitations = buildFinalSectionCitations({
+    rawEvidenceIds: summary.section_evidence_ids,
+    evidenceRegistry,
+    dosingResolution,
+    dosingProfile,
+    openFda,
+    extractedFdaPregnancy,
+    resolvedLactationProfile,
+    finalIndications: summary.indications,
+    finalAdultDosing,
+    finalPediatricDosing,
+    finalRenalHepatic,
+    adverseEffects: summary.adverse_effects,
   });
 
   const syncedAtIso = new Date(deps.now()).toISOString();
@@ -1122,9 +1862,9 @@ async function fetchAndPersistClinicalProfile(params: {
       : {}),
     drug_class: summary.drug_class ?? existing?.drug_class ?? openFda?.pharmClass ?? null,
     indications: summary.indications,
-    adult_dosing: summary.adult_dosing,
-    pediatric_dosing: summary.pediatric_dosing,
-    renal_hepatic_adjustment: summary.renal_hepatic_adjustment,
+    adult_dosing: finalAdultDosing,
+    pediatric_dosing: finalPediatricDosing,
+    renal_hepatic_adjustment: finalRenalHepatic,
     adverse_effects: summary.adverse_effects,
     pregnancy_profile: mergePregnancyProfile(
       basePregnancyProfile,
@@ -1138,7 +1878,10 @@ async function fetchAndPersistClinicalProfile(params: {
       mergeCitations(existingClinicalCitations, siblingTgaCitations),
       citations,
     ),
-    needs_review: guardrail.needsReview,
+    dosing_profile: dosingProfile,
+    section_citations: sectionCitations,
+    monograph_schema_version: CURRENT_MONOGRAPH_SCHEMA_VERSION,
+    needs_review: needsReview,
     clinical_synced_at: syncedAtIso,
   });
 
@@ -1238,6 +1981,112 @@ export async function refreshStaleIngredientInBackground(
   }
 }
 
+async function upgradeExistingCachedIngredient(params: {
+  existing: ActiveIngredientRecord;
+  query: string;
+  requestedRoute?: RouteGroup;
+  options: DiscoveryOptions;
+  deps: DrugLazyCacheDeps;
+}): Promise<GenericDiscoveryResult> {
+  const { existing, query, requestedRoute, options, deps } = params;
+  const effectiveRouteGroup: RouteGroup =
+    requestedRoute ?? normalizeRouteGroup(existing.route_group);
+  const canonical = canonicalizeIngredientName(existing.inn_name);
+  const lookupTerm = existing.usan_name ?? canonical.usanName ?? existing.inn_name;
+
+  let resolvedRxcui = existing.rxcui;
+  let rxNavSynonyms: string[] = [];
+  if (!resolvedRxcui) {
+    let rxNav = await deps.validateWithRxNav(lookupTerm);
+    if (!rxNav && lookupTerm.toLowerCase() !== existing.inn_name.toLowerCase()) {
+      rxNav = await deps.validateWithRxNav(existing.inn_name);
+    }
+    if (rxNav) {
+      resolvedRxcui = rxNav.rxcui;
+      rxNavSynonyms = rxNav.synonyms;
+    }
+  }
+
+  const lockKey = buildLockKey(resolvedRxcui, existing.slug, effectiveRouteGroup);
+  const acquired = await deps.acquireLock(lockKey, LOCK_TTL_SECONDS);
+
+  if (!acquired) {
+    const maxAttempts = deps.maxPollAttempts ?? 10;
+    const pollIntervalMs = deps.pollIntervalMs ?? 1_000;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await deps.sleep(pollIntervalMs);
+      const refreshed = await deps.findLocalIngredientById(existing.id);
+      if (!refreshed || !refreshed.clinical_synced_at) continue;
+
+      const upgradeDone = options.forceRefresh
+        ? refreshed.clinical_synced_at !== existing.clinical_synced_at
+        : !needsMonographSchemaUpgrade(refreshed);
+
+      if (upgradeDone) {
+        return {
+          found: true,
+          mode: "generic",
+          source: "cache_after_wait",
+          refreshTriggered: false,
+          ingredient: refreshed,
+        };
+      }
+    }
+
+    if (options.forceRefresh) {
+      return {
+        found: false,
+        mode: "generic",
+        httpStatus: 503,
+        query,
+        error:
+          "Data klinis obat sedang diperbarui permintaan lain. Silakan coba kembali beberapa detik lagi.",
+      };
+    }
+
+    // For lazy schema upgrade, serve the existing cached monograph safely instead of failing with 503
+    return {
+      found: true,
+      mode: "generic",
+      source: "cache",
+      refreshTriggered: false,
+      ingredient: existing,
+    };
+  }
+
+  try {
+    const saved = await fetchAndPersistClinicalProfile({
+      existing,
+      query,
+      canonicalInnName: existing.inn_name,
+      usanName: existing.usan_name ?? canonical.usanName,
+      slug: existing.slug,
+      rxcui: resolvedRxcui,
+      routeGroup: effectiveRouteGroup,
+      extraSynonyms: dedupeCaseInsensitive([
+        query,
+        ...canonical.synonyms,
+        ...rxNavSynonyms,
+      ]),
+      preloadedOpenFdaLabel: options.preloadedOpenFdaLabel,
+      deprioritizeModelIds: options.deprioritizeModelIds,
+      attemptTimeoutMs: options.attemptTimeoutMs,
+      deps,
+    });
+
+    return {
+      found: true,
+      mode: "generic",
+      source: "upgraded",
+      refreshTriggered: false,
+      ingredient: saved,
+    };
+  } finally {
+    await deps.releaseLock(lockKey);
+  }
+}
+
 export async function discoverGenericDrug(
   rawQuery: string,
   deps: DrugLazyCacheDeps,
@@ -1262,6 +2111,23 @@ export async function discoverGenericDrug(
 
   // 1a. Cached row with clinical data already present
   if (existing && existing.clinical_synced_at) {
+    options.onCachedRowMatched?.(existing);
+
+    const shouldUpgradeExisting = Boolean(
+      options.forceRefresh ||
+        (options.upgradeIfOutdated && needsMonographSchemaUpgrade(existing)),
+    );
+
+    if (shouldUpgradeExisting) {
+      return upgradeExistingCachedIngredient({
+        existing,
+        query,
+        requestedRoute,
+        options,
+        deps,
+      });
+    }
+
     if (!isClinicalSyncStale(existing.clinical_synced_at, nowMs)) {
       return {
         found: true,
@@ -1342,6 +2208,26 @@ export async function discoverGenericDrug(
         )
       : await deps.findLocalIngredient(resolvedCanonical.innName, resolvedRxcui);
     if (existing && existing.clinical_synced_at) {
+      options.onCachedRowMatched?.(existing);
+
+      const shouldUpgradeExisting = Boolean(
+        options.forceRefresh ||
+          (options.upgradeIfOutdated && needsMonographSchemaUpgrade(existing)),
+      );
+
+      if (shouldUpgradeExisting) {
+        return upgradeExistingCachedIngredient({
+          existing,
+          query,
+          requestedRoute,
+          options: {
+            ...options,
+            preloadedOpenFdaLabel: preloadedOpenFda,
+          },
+          deps,
+        });
+      }
+
       if (!isClinicalSyncStale(existing.clinical_synced_at, nowMs)) {
         return {
           found: true,
@@ -2548,12 +3434,12 @@ export function buildClinicalMonographPrompts(input: {
 
   const routeSafetyRules = hasSpecificRoute
     ? [
-        `7. ISOLASI RUTE PEMBERIAN KETAT (Rute Sediaan: ${resolvedRouteLabel}):`,
+        `9. ISOLASI RUTE PEMBERIAN KETAT (Rute Sediaan: ${resolvedRouteLabel}):`,
         `   - Seluruh ringkasan indikasi, dosis dewasa, dosis pediatrik, penyesuaian ginjal/hati, efek samping, kehamilan, serta menyusui WAJIB ketat mengikuti Rute Sediaan: ${resolvedRouteLabel}.`,
         "   - DILARANG mencampurkan teks indikasi, dosis, peringatan, kehamilan, atau menyusui dari rute pemberian lain (misalnya memasukkan dosis tablet/sistemik oral ke monografi topikal/oftalmik, atau sebaliknya).",
         ...(isLocalRoute
           ? [
-              `   - Karena ini adalah sediaan lokal (${resolvedRouteLabel}), jelaskan secara eksplisit mengenai absorpsi sistemik minimal serta batas area/durasi aplikasi bila memang tercantum pada teks referensi openFDA atau NCBI LactMed.`,
+              `   - Karena ini adalah sediaan lokal (${resolvedRouteLabel}), jelaskan secara eksplisit mengenai absorpsi sistemik minimal serta batas area/durasi aplikasi bila memang tercantum pada teks referensi resmi.`,
             ]
           : []),
       ]
@@ -2566,12 +3452,14 @@ export function buildClinicalMonographPrompts(input: {
     "- DILARANG merangkum bagian monografi, kehamilan, maupun menyusui hanya menjadi imbauan awam generik seperti 'konsultasikan dengan dokter/apoteker/tenaga kesehatan sebelum penggunaan' atau 'tanyakan kepada tenaga medis jika hamil/menyusui'.",
     "- Fokuskan ringkasan secara spesifik pada fakta klinis dari sumber: transfer plasenta/ekskresi ke ASI, kadar obat di ASI atau paparan bayi, data studi manusia/hewan, risiko spesifik per trimester (mis. penutupan duktus arteriosus, oligohidramnion), penyesuaian dosis ginjal/hati, serta parameter pemantauan klinis.",
     "ATURAN KESELAMATAN MUTLAK:",
-    "1. Gunakan HANYA fakta yang tertulis eksplisit di dalam teks referensi openFDA dan NCBI LactMed yang diberikan.",
+    "1. Gunakan HANYA fakta yang tertulis eksplisit di dalam teks referensi resmi yang diberikan (Kurasi Apoteker, US FDA / DailyMed, Drugs.com Dosage, SmPC UK/EMA, dan NCBI LactMed).",
     `2. Jika suatu bagian tidak tersedia pada referensi (atau hanya berupa peringatan kemasan konsumen tanpa data klinis), kembalikan tepat string: "${MISSING_REFERENCE_FALLBACK}" (atau null pada field nullable). Dilarang mengarang informasi dari memori.`,
     "3. Pertahankan SEMUA angka dosis, rentang, interval, dan satuan klinis (mg, mcg, g, mL, IU, jam, /kg, dosis maksimal harian/tunggal) secara PERSIS tanpa membulatkan atau mengubah digit.",
     "4. Jangan menambahkan angka dosis baru yang tidak ada di referensi sumber.",
     "5. DILARANG mengarang, menebak, atau mengonversi narasi PLLR menjadi huruf kategori kehamilan US FDA (A, B, C, D, X) maupun TGA Australia (A, B1, B2, B3, C, D, X). Ringkaslah isi teks kehamilan openFDA secara faktual tanpa menciptakan huruf kategori.",
     "6. Untuk profil menyusui (lactation_profile), prioritaskan teks NCBI LactMed jika tersedia; jika tidak tersedia, ringkas/terjemahkan teks menyusui klinis dari openFDA secara faktual tanpa mengubah angka klinis. DILARANG menandai 'Aman' apabila data keberadaan obat pada ASI belum tersedia atau belum diketahui, dan kembalikan 'Data tidak tersedia' beserta pesan fallback bila keduanya kosong.",
+    "7. REGIMEN DOSIS TERSTRUKTUR (adult_regimens & pediatric_regimens): Bila referensi memuat dosis dewasa atau pediatrik, susun daftar regimen terstruktur (indication, route, dose, interval, maxDose, notes) dengan mempertahankan SEMUA angka, rentang, dan satuan klinis secara persis tanpa menghitung ulang. Kembalikan array kosong [] bila data dosis tidak tersedia pada referensi.",
+    "8. SITASI BERBASIS EVIDENCE ID (section_evidence_ids — ZERO URL HALLUCINATION): Untuk setiap bagian (indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_fda, lactation), pilih HANYA kode ID bukti yang tertulis pada tag [EVIDENCE ID: ...] di dalam <REFERENCE_DATA> (mis. E0, E1_IND, E1_DOS, E1_AE, E1_PREG, E1_LACT, E2, E3, E4). DILARANG KERAS menulis URL, tautan, atau ID yang tidak ada pada <REFERENCE_DATA>. Kosongkan array [] bila bagian tersebut tidak tersedia pada referensi.",
     ...routeSafetyRules,
   ].join("\n");
 
@@ -2646,7 +3534,7 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
 }
 
 const INGREDIENT_SELECT_COLUMNS =
-  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, needs_review, clinical_synced_at";
+  "id, slug, base_name_norm, route_group, route_label_id, inn_name, usan_name, rxcui, atc_code, drug_class, indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_profile, lactation_profile, raw_openfda_interactions, source_citations, dosing_profile, section_citations, monograph_schema_version, needs_review, clinical_synced_at";
 
 export function createDefaultDrugLazyCacheDeps(
   supabaseAdmin: SupabaseClient,
@@ -3113,6 +4001,15 @@ export function createDefaultDrugLazyCacheDeps(
     fetchOpenFdaByGeneric: fetchOpenFdaLabelByGeneric,
     fetchOpenFdaByBrand: fetchOpenFdaLabelByBrand,
     fetchLactMed: fetchNcbiLactMed,
+    resolveMultiPassDosing: (input) =>
+      resolveMultiPassDosingEvidence(input, {
+        supabaseAdmin,
+        loadCurated: (params) => loadCuratedLocalDosing(supabaseAdmin, params),
+        fetchDrugsComDosage: (drugNames, routeGroup) =>
+          fetchTavilyDrugsComDosage(drugNames, routeGroup),
+        fetchSmpcDosage: (drugNames, routeGroup) =>
+          fetchTavilySmpcDosage(drugNames, routeGroup),
+      }),
     summarizeWithGemini: summarizeClinicalMonographWithGemini,
     resolveAiApiKey: options?.resolveAiApiKey,
     sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
