@@ -717,4 +717,73 @@ describe("IngredientMonographView collapsible accordion, equal 50/50 grid, per-c
       resolveMonographScopeKey(anotherTabIngredient, "oral"),
     );
   });
+
+  it("renders all dosing indications inside a single vertically scrollable card container and shows accurate per-card source label for pediatric Drugs.com citations", () => {
+    const manyAdultRegimens = Array.from({ length: 8 }, (_, idx) => ({
+      indication: `Indikasi dewasa ${idx + 1}`,
+      route: "Oral",
+      dose: `${(idx + 1) * 100} mg`,
+      interval: "tiap 6–8 jam",
+      maxDose: "3200 mg/hari",
+      notes: null,
+    }));
+
+    const ingredient = buildV2IngredientFixture({
+      dosing_profile: {
+        sourceTier: "openfda_dailymed",
+        completeness: "complete",
+        adultRegimens: manyAdultRegimens,
+        pediatricRegimens: [
+          {
+            indication: "Demam anak",
+            route: "Oral",
+            dose: "5–10 mg/kg",
+            interval: "tiap 6–8 jam",
+            maxDose: "40 mg/kg/hari",
+            notes: null,
+          },
+        ],
+        renalHepaticSummary: null,
+        isCuratedVerified: false,
+        verifiedBy: null,
+        verifiedAt: null,
+        rejectedOpenFdaCombo: false,
+      },
+      section_citations: {
+        adult_dosing: [
+          {
+            source: "US FDA / DailyMed",
+            sectionLabel: "Dosage and Administration",
+            url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=ibu-1",
+            tier: "openfda_dailymed",
+          },
+        ],
+        pediatric_dosing: [
+          {
+            source: "Drugs.com Dosage",
+            sectionLabel: "Usual Pediatric Dose",
+            url: "https://www.drugs.com/dosage/ibuprofen.html",
+            tier: "drugs_com",
+          },
+        ],
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <IngredientMonographView ingredient={ingredient} />,
+    );
+
+    // All 8 adult indications rendered inside ONE bounded scrollable container
+    for (let i = 1; i <= 8; i++) {
+      expect(html).toContain(`Indikasi dewasa ${i}`);
+    }
+    expect(html).toContain("overflow-y-auto");
+    expect(html).toContain("overscroll-contain");
+    expect(html).toContain("max-h-[26rem]");
+    expect(html).toMatch(/gulir ke bawah/i);
+
+    // Pediatric card pill uses its own citation source (Drugs.com Dosage), not openFDA
+    expect(html).toContain("1 indikasi · Drugs.com Dosage");
+    expect(html).not.toContain("1 indikasi · US FDA / DailyMed");
+  });
 });

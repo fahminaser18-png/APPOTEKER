@@ -58,6 +58,7 @@ import {
   extractHtmlTableToClinicalText,
   fetchTavilyDrugsComDosage,
   fetchTavilySmpcDosage,
+  isPediatricDisclaimerWithoutDose,
   resolveMultiPassDosingEvidence,
   type MultiPassDosingInput,
   type MultiPassDosingResolution,
@@ -1408,7 +1409,7 @@ function buildFinalSectionCitations(params: {
         if (
           dosingResolution.supplementaryDosingEvidence &&
           suppCitation &&
-          !openFda?.pediatricUse?.trim()
+          isPediatricDisclaimerWithoutDose(openFda?.pediatricUse)
         ) {
           verified.pediatric_dosing = [suppCitation];
         } else if (allDosingCitations.length > 0) {
@@ -3593,7 +3594,7 @@ export function buildClinicalMonographPrompts(input: {
     "4. Jangan menambahkan angka dosis baru yang tidak ada di referensi sumber.",
     "5. DILARANG mengarang, menebak, atau mengonversi narasi PLLR menjadi huruf kategori kehamilan US FDA (A, B, C, D, X) maupun TGA Australia (A, B1, B2, B3, C, D, X). Ringkaslah isi teks kehamilan openFDA secara faktual tanpa menciptakan huruf kategori.",
     "6. Untuk profil menyusui (lactation_profile), prioritaskan teks NCBI LactMed jika tersedia; jika tidak tersedia, ringkas/terjemahkan teks menyusui klinis dari openFDA secara faktual tanpa mengubah angka klinis. DILARANG menandai 'Aman' apabila data keberadaan obat pada ASI belum tersedia atau belum diketahui, dan kembalikan 'Data tidak tersedia' beserta pesan fallback bila keduanya kosong.",
-    "7. REGIMEN DOSIS TERSTRUKTUR (adult_regimens & pediatric_regimens): Bila referensi memuat dosis dewasa atau pediatrik, susun daftar regimen terstruktur (indication, route, dose, interval, maxDose, notes) dengan mempertahankan SEMUA angka, rentang, dan satuan klinis secara persis tanpa menghitung ulang. Kembalikan array kosong [] bila data dosis tidak tersedia pada referensi.",
+    "7. REGIMEN DOSIS TERSTRUKTUR LENGKAP (adult_regimens & pediatric_regimens): Bila referensi memuat dosis dewasa atau pediatrik, WAJIB ekstrak SEMUA indikasi/regimen dosis yang tersedia tanpa membatasi jumlahnya dan tanpa menghapus indikasi sekunder (mis. bila ada 8–15 indikasi di Drugs.com, masukkan semuanya ke dalam array). Pertahankan SEMUA angka, rentang, interval, dan satuan klinis secara persis tanpa menghitung ulang. Kembalikan array kosong [] hanya bila sama sekali tidak ada data dosis pada seluruh sumber. Apabila bagian PEDIATRIC USE (E1_DOS / openFDA) hanya memuat disclaimer seperti 'have not been conducted' / 'has not been established' tanpa angka dosis, tetapi SUPPLEMENTARY DOSING (E2 / Drugs.com) memuat dosis pediatrik konkret, WAJIB gunakan dosis pediatrik dari E2 untuk pediatric_dosing & pediatric_regimens dan petakan section_evidence_ids.pediatric_dosing ke ['E2'] (bukan E1_DOS). Seluruh ringkasan teks klinis (adult_dosing, pediatric_dosing, renal_hepatic_adjustment) WAJIB ditulis dalam Bahasa Indonesia — dilarang menyalin kalimat bahasa Inggris mentah.",
     "8. SITASI BERBASIS EVIDENCE ID (section_evidence_ids — ZERO URL HALLUCINATION): Untuk setiap bagian (indications, adult_dosing, pediatric_dosing, renal_hepatic_adjustment, adverse_effects, pregnancy_fda, lactation), pilih HANYA kode ID bukti yang tertulis pada tag [EVIDENCE ID: ...] di dalam <REFERENCE_DATA> (mis. E0, E1_IND, E1_DOS, E1_AE, E1_PREG, E1_LACT, E2, E3, E4). DILARANG KERAS menulis URL, tautan, atau ID yang tidak ada pada <REFERENCE_DATA>. Kosongkan array [] bila bagian tersebut tidak tersedia pada referensi.",
     ...routeSafetyRules,
   ].join("\n");

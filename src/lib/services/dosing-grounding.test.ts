@@ -1248,4 +1248,73 @@ describe("URL gates, targeted chunk extraction, Pass 0/2A/2B, and 4-pass orchest
     });
     expect(tieWinner?.url).toBe("https://www.medicines.org.uk/emc/product/5432/smpc");
   });
+
+  it("preserves rich Drugs.com pages (>10,000 chars) including long adult blocks and all pediatric indications", () => {
+    const adultBlock = Array.from({ length: 10 }, (_, idx) => {
+      return `## Usual Adult Dose for Indication ${idx + 1}\nInitial dose: ${(idx + 1) * 100} mg orally every 6 to 8 hours; maximum dose 3200 mg/day. ${"Additional clinical dosing guidance and titration details. ".repeat(14)}`;
+    }).join("\n\n");
+    const pediatricBlock = [
+      "## Usual Pediatric Dose for Fever",
+      "6 months to 12 years: 5 to 10 mg/kg orally every 6 to 8 hours; max 40 mg/kg/day.",
+      "## Usual Pediatric Dose for Juvenile Rheumatoid Arthritis",
+      "6 months to 12 years: 30 to 40 mg/kg/day divided every 6 to 8 hours; max 2400 mg/day.",
+      "## Usual Pediatric Dose for Pain",
+      "6 months to 12 years: 4 to 10 mg/kg orally every 6 to 8 hours.",
+    ].join("\n\n");
+    const renalBlock = "## Renal Dose Adjustments\nAvoid in severe renal impairment (CrCl < 30 mL/min).";
+
+    const richMarkdown = [adultBlock, pediatricBlock, renalBlock].join("\n\n");
+    expect(richMarkdown.length).toBeGreaterThan(8000);
+
+    const extracted = extractTargetedDosageChunks(richMarkdown);
+    expect(extracted).toContain("Indication 10");
+    expect(extracted).toContain("Usual Pediatric Dose for Fever");
+    expect(extracted).toContain("Juvenile Rheumatoid Arthritis");
+    expect(extracted).toContain("30 to 40 mg/kg/day");
+    expect(extracted).toContain("Usual Pediatric Dose for Pain");
+    expect(extracted).toContain("Renal Dose Adjustments");
+  });
+
+  it("triggers Pass 2A Drugs.com enrichment when openFDA pediatricUse is only a 'have not been conducted' disclaimer even if renal detail exists", async () => {
+    const ibuprofenTabletOpenFda = makeBaseOpenFdaLabel({
+      genericNames: ["IBUPROFEN"],
+      substanceNames: ["IBUPROFEN"],
+      dosageAndAdministration:
+        "Rheumatoid arthritis: 1200 to 3200 mg daily. Mild to moderate pain: 400 mg every 4 to 6 hours.",
+      pediatricUse:
+        "Controlled clinical trials to establish the safety and effectiveness of ibuprofen tablets in children have not been conducted.",
+      specificPopulations:
+        "Advanced renal disease: Not recommended; closely monitor renal function.",
+    });
+
+    const fetchDrugsComSpy = vi.fn().mockResolvedValue({
+      tier: "drugs_com" as const,
+      source: "Drugs.com Dosage",
+      sectionLabel: "Usual Adult & Pediatric Dose",
+      url: "https://www.drugs.com/dosage/ibuprofen.html",
+      text: "Usual Pediatric Dose for Fever: 5 to 10 mg/kg orally every 6 to 8 hours; max 40 mg/kg/day.",
+      completeness: "complete" as const,
+      quoteSnippet: "5 to 10 mg/kg orally every 6 to 8 hours.",
+    });
+
+    const res = await resolveMultiPassDosingEvidence(
+      {
+        ingredientId: "ing-ibuprofen",
+        innName: "Ibuprofen",
+        usanName: "Ibuprofen",
+        routeGroup: "oral",
+        isSingleIngredientQuery: true,
+        openFda: ibuprofenTabletOpenFda,
+      },
+      {
+        fetchDrugsComDosage: fetchDrugsComSpy,
+        fetchSmpcDosage: vi.fn().mockResolvedValue(null),
+      },
+    );
+
+    expect(fetchDrugsComSpy).toHaveBeenCalledTimes(1);
+    expect(res.supplementaryDosingEvidence?.url).toBe(
+      "https://www.drugs.com/dosage/ibuprofen.html",
+    );
+  });
 });

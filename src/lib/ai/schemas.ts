@@ -95,11 +95,15 @@ export const clinicalMonographSummarySchema = z.object({
   adult_regimens: z
     .array(dosingRegimenEntrySchema)
     .optional()
-    .describe("Daftar regimen dosis dewasa terstruktur dari referensi klinis."),
+    .describe(
+      "Daftar LENGKAP seluruh regimen dosis dewasa terstruktur dari referensi klinis. Muat SEMUA indikasi yang tercantum tanpa membatasi jumlahnya dan tanpa menghilangkan atau menggabungkan indikasi berbeda.",
+    ),
   pediatric_regimens: z
     .array(dosingRegimenEntrySchema)
     .optional()
-    .describe("Daftar regimen dosis pediatrik terstruktur dari referensi klinis."),
+    .describe(
+      "Daftar LENGKAP seluruh regimen dosis pediatrik terstruktur dari referensi klinis (termasuk pengayaan Drugs.com/SmPC bila openFDA tidak memuat dosis anak). Muat SEMUA indikasi tanpa membatasi jumlahnya.",
+    ),
   section_evidence_ids: sectionEvidenceIdsSchema.describe(
     "Pemetaan ID bukti referensi (E0..E5) yang mendukung setiap bagian monografi; dilarang menulis URL.",
   ),

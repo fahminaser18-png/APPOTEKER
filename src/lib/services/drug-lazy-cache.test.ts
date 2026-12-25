@@ -3267,4 +3267,18 @@ describe("Task 4: Multi-Pass Dosing, Evidence Registry Citations, & Schema v2 La
     expect(result.ingredient.section_citations?.pregnancy_tga?.[0]?.tier).toBe("tga");
     expect(deps.summarizeWithGemini).not.toHaveBeenCalled();
   });
+
+  it("instructs Gemini to extract ALL dosing indications and prefer concrete E2 pediatric dosing over openFDA 'not conducted' disclaimers", () => {
+    const { systemPrompt } = buildClinicalMonographPrompts({
+      drugName: "Ibuprofen",
+      combinedSourceText: "Sample text",
+      routeGroup: "oral",
+      routeLabelId: "Oral",
+    });
+
+    expect(systemPrompt).toMatch(/SEMUA indikasi/i);
+    expect(systemPrompt).toMatch(/have not been conducted|has not been established/i);
+    expect(systemPrompt).toMatch(/E2/);
+    expect(systemPrompt).toMatch(/Bahasa Indonesia/i);
+  });
 });

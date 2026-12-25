@@ -31,7 +31,7 @@ export const SMPC_ALLOWED_DOMAINS = [
 
 const TAVILY_TIMEOUT_MS = 8_000;
 const TAVILY_QUOTA_STATUSES = new Set([401, 402, 429, 432]);
-const DEFAULT_TARGETED_MAX_CHARS = 6_500;
+const DEFAULT_TARGETED_MAX_CHARS = 20_000;
 const MAX_QUOTE_SNIPPET_CHARS = 220;
 
 const DRUGS_COM_DISALLOWED_SEGMENTS = [
@@ -811,7 +811,12 @@ const CHUNK_MARKER_RULES: ReadonlyArray<{
   {
     category: "pediatric",
     pattern:
-      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:paediatric|pediatric)\s+population[^\n]*/gi,
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:paediatric|pediatric)\s+(?:population|dosage|dosing|dose(?:\s+for|\s*:))[^\n]*/gi,
+  },
+  {
+    category: "pediatric",
+    pattern:
+      /(?:^|\n)[ \t]*#{0,6}[ \t]*(?:\*{1,3}|_{1,3})?[ \t]*(?:dosage|dosing)\s+(?:for|in)\s+(?:children|pediatrics?|paediatrics?|infants?)[^\n]*/gi,
   },
   {
     category: "renal_hepatic_max",
@@ -844,7 +849,7 @@ const CHUNK_MARKER_RULES: ReadonlyArray<{
   },
 ];
 
-const MAX_SINGLE_SPAN_CHARS = 2_400;
+const MAX_SINGLE_SPAN_CHARS = 6_000;
 
 const NAMED_SECTION_BOUNDARY_REGEX = new RegExp(
   "\\n[ \\t]*(?:#{0,6}[ \\t]*)?(?:\\*{1,3}|_{1,3})?[ \\t]*(?:usual\\s+(?:adult|pediatric)\\s+dose|(?:renal|liver|hepatic)\\s+dose\\s+adjustments?|(?:renal|hepatic)\\s+impairment|(?:paediatric|pediatric)\\s+population|dose\\s+adjustments?|precautions|dialysis|other\\s+comments)\\b",
@@ -1763,15 +1768,49 @@ function buildOpenFdaDosingText(label: OpenFdaLabelData): string {
   return sections.join("\n\n");
 }
 
+const PEDIATRIC_NUMERIC_DOSE_REGEX =
+  /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|mL|ml|IU)(?:\s*\/\s*kg(?:\s*\/\s*day)?)?\b/i;
+
+const PEDIATRIC_DISCLAIMER_REGEX =
+  /\b(?:have\s+not\s+been\s+conducted|has\s+not\s+been\s+established|have\s+not\s+been\s+established|not\s+(?:yet\s+)?established|not\s+been\s+studied|insufficient\s+data)\b/i;
+
+/**
+ * Returns true when an openFDA pediatricUse section contains no concrete numeric
+ * dose or only states a clinical-trial disclaimer (e.g. "have not been conducted").
+ */
+export function isPediatricDisclaimerWithoutDose(
+  text: string | null | undefined,
+): boolean {
+  const cleaned = text?.trim() ?? "";
+  if (!cleaned) return true;
+  const hasNumericDose = PEDIATRIC_NUMERIC_DOSE_REGEX.test(cleaned);
+  if (hasNumericDose) return false;
+  return PEDIATRIC_DISCLAIMER_REGEX.test(cleaned) || cleaned.length < 30;
+}
+
 function openFdaNeedsPediatricOrRenalEnrichment(
   label: OpenFdaLabelData,
   combinedDosingText: string,
 ): boolean {
-  const hasPediatricDetail =
-    (label.pediatricUse?.trim().length ?? 0) >= 30 ||
-    /\b(?:pediatric|paediatric|children|child|infant|neonate|years?\s+of\s+age|mg\/kg)\b/i.test(
+  const pediatricFieldHasConcreteDose = Boolean(
+    label.pediatricUse?.trim() &&
+      PEDIATRIC_NUMERIC_DOSE_REGEX.test(label.pediatricUse),
+  );
+  const pediatricFieldIsDisclaimer = Boolean(
+    label.pediatricUse?.trim() &&
+      PEDIATRIC_DISCLAIMER_REGEX.test(label.pediatricUse) &&
+      !pediatricFieldHasConcreteDose,
+  );
+  const combinedHasPediatricDose =
+    !pediatricFieldIsDisclaimer &&
+    /\b(?:pediatric|paediatric|children|child|infant|neonate|years?\s+of\s+age)\b/i.test(
+      combinedDosingText,
+    ) &&
+    /\b(?:mg\/kg|\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|mL|ml|IU)\b)/i.test(
       combinedDosingText,
     );
+  const hasPediatricDetail =
+    pediatricFieldHasConcreteDose || combinedHasPediatricDose;
   const hasRenalDetail =
     /\b(?:renal|creatinine\s+clearance|crcl|gfr|egfr|hemodialysis|dialysis|kidney)\b/i.test(
       combinedDosingText,

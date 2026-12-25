@@ -427,40 +427,79 @@ function pickStricterTone(
   return rank[b] > rank[a] ? b : a;
 }
 
+function resolveDosingCardSourceLabel(
+  dosingProfile: StructuredDosingProfile | null,
+  sectionCitations?: SectionCitation[],
+): string | null {
+  const uniqueTiers = Array.from(
+    new Set(
+      (sectionCitations ?? [])
+        .map((item) => item.tier)
+        .filter((tier): tier is SectionCitation["tier"] => Boolean(tier)),
+    ),
+  );
+
+  if (uniqueTiers.length === 1) {
+    const onlyTier = uniqueTiers[0]!;
+    if (
+      onlyTier === "curated_local" ||
+      onlyTier === "openfda_dailymed" ||
+      onlyTier === "drugs_com" ||
+      onlyTier === "smpc_uk_ema"
+    ) {
+      return formatDosingSourceLabel(onlyTier);
+    }
+  }
+
+  if (dosingProfile && dosingProfile.sourceTier !== "unavailable") {
+    return formatDosingSourceLabel(dosingProfile.sourceTier);
+  }
+
+  const firstSource = sectionCitations?.[0]?.source?.trim();
+  return firstSource || null;
+}
+
 function StructuredDosingBody({
   regimens,
   fallbackText,
   dosingProfile,
+  sectionCitations,
+  ariaLabel,
 }: {
   regimens: DosingRegimenEntry[];
   fallbackText: string | null | undefined;
   dosingProfile: StructuredDosingProfile | null;
+  sectionCitations?: SectionCitation[];
+  ariaLabel?: string;
 }) {
   const hasRegimens = regimens.length > 0;
   const hasFallbackText = !isMissingReferenceText(fallbackText);
+  const resolvedSourceLabel = resolveDosingCardSourceLabel(
+    dosingProfile,
+    sectionCitations,
+  );
   const showSourceMeta =
-    Boolean(dosingProfile) &&
-    dosingProfile!.sourceTier !== "unavailable" &&
-    (hasRegimens || hasFallbackText);
+    Boolean(resolvedSourceLabel) && (hasRegimens || hasFallbackText);
   const showPartialWarning =
     dosingProfile?.completeness === "partial" &&
     (hasRegimens || hasFallbackText);
+  const showScrollHint = regimens.length > 3;
 
   return (
     <div className="flex flex-col gap-4">
-      {showSourceMeta && dosingProfile ? (
+      {showSourceMeta && resolvedSourceLabel ? (
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={cn(
               "inline-flex items-center rounded-md border px-2 py-1 text-xs leading-none font-medium",
-              dosingProfile.isCuratedVerified
+              dosingProfile?.isCuratedVerified
                 ? TONE_BADGE_CLASS.safe
                 : "border-border bg-muted/60 text-text-secondary",
             )}
           >
-            {formatDosingSourceLabel(dosingProfile.sourceTier)}
+            {resolvedSourceLabel}
           </span>
-          {dosingProfile.verifiedBy ? (
+          {dosingProfile?.verifiedBy ? (
             <span className="text-xs text-muted-foreground">
               Diverifikasi oleh {dosingProfile.verifiedBy}
             </span>
@@ -487,57 +526,70 @@ function StructuredDosingBody({
       ) : null}
 
       {hasRegimens ? (
-        <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-          {regimens.map((regimen, index) => (
-            <li
-              key={`${regimen.indication}-${index}`}
-              className="flex flex-col gap-2 px-4 py-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-medium text-foreground">
-                  {regimen.indication}
-                </span>
-                {regimen.route ? (
-                  <span className="rounded border border-border bg-muted/60 px-2 py-0.5 text-xs text-text-secondary">
-                    {regimen.route}
+        <div className="flex flex-col gap-2">
+          {showScrollHint ? (
+            <p className="text-xs text-muted-foreground">
+              Menampilkan seluruh{" "}
+              <span className="font-mono tabular-nums">{regimens.length}</span>{" "}
+              indikasi — gulir ke bawah di dalam kartu untuk melihat semuanya.
+            </p>
+          ) : null}
+          <ul
+            tabIndex={showScrollHint ? 0 : undefined}
+            aria-label={ariaLabel}
+            className="max-h-[26rem] divide-y divide-border overflow-y-auto overscroll-contain rounded-lg border border-border bg-card focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+          >
+            {regimens.map((regimen, index) => (
+              <li
+                key={`${regimen.indication}-${index}`}
+                className="flex flex-col gap-2 px-4 py-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-foreground">
+                    {regimen.indication}
                   </span>
-                ) : null}
-              </div>
-
-              <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="flex flex-col gap-0.5">
-                  <dt className="text-xs text-muted-foreground">
-                    Dosis &amp; interval
-                  </dt>
-                  <dd className="font-mono text-sm font-medium tabular-nums text-foreground">
-                    {regimen.interval
-                      ? `${regimen.dose} · ${regimen.interval}`
-                      : regimen.dose}
-                  </dd>
+                  {regimen.route ? (
+                    <span className="rounded border border-border bg-muted/60 px-2 py-0.5 text-xs text-text-secondary">
+                      {regimen.route}
+                    </span>
+                  ) : null}
                 </div>
 
-                {regimen.maxDose ? (
+                <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="flex flex-col gap-0.5">
                     <dt className="text-xs text-muted-foreground">
-                      Dosis maksimal
+                      Dosis &amp; interval
                     </dt>
                     <dd className="font-mono text-sm font-medium tabular-nums text-foreground">
-                      {regimen.maxDose}
+                      {regimen.interval
+                        ? `${regimen.dose} · ${regimen.interval}`
+                        : regimen.dose}
                     </dd>
                   </div>
-                ) : null}
-              </dl>
 
-              {regimen.notes ? (
-                <p className="max-w-[68ch] text-xs leading-relaxed text-text-secondary">
-                  <ClinicalNumericText text={regimen.notes} />
-                </p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+                  {regimen.maxDose ? (
+                    <div className="flex flex-col gap-0.5">
+                      <dt className="text-xs text-muted-foreground">
+                        Dosis maksimal
+                      </dt>
+                      <dd className="font-mono text-sm font-medium tabular-nums text-foreground">
+                        {regimen.maxDose}
+                      </dd>
+                    </div>
+                  ) : null}
+                </dl>
+
+                {regimen.notes ? (
+                  <p className="max-w-[68ch] text-xs leading-relaxed text-text-secondary">
+                    <ClinicalNumericText text={regimen.notes} />
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : hasFallbackText ? (
-        <p className="max-w-[68ch] whitespace-pre-line text-sm leading-relaxed text-foreground">
+        <p className="max-h-[26rem] max-w-[68ch] overflow-y-auto overscroll-contain whitespace-pre-line pr-1 text-sm leading-relaxed text-foreground">
           <ClinicalNumericText text={fallbackText!} />
         </p>
       ) : (
@@ -852,11 +904,12 @@ function buildDosingStatusPill(
   regimens: DosingRegimenEntry[],
   fallbackText: string | null | undefined,
   dosingProfile: StructuredDosingProfile | null,
+  sectionCitations?: SectionCitation[],
 ): { label: string; tone: ClinicalRiskTone } {
-  const sourceLabel =
-    dosingProfile && dosingProfile.sourceTier !== "unavailable"
-      ? formatDosingSourceLabel(dosingProfile.sourceTier)
-      : null;
+  const sourceLabel = resolveDosingCardSourceLabel(
+    dosingProfile,
+    sectionCitations,
+  );
 
   if (regimens.length > 0) {
     const label = sourceLabel
@@ -1562,11 +1615,13 @@ export function IngredientMonographView({
     adultRegimens,
     current.adult_dosing,
     dosingProfile,
+    resolvedCitations.adult_dosing,
   );
   const pediatricDosingStatus = buildDosingStatusPill(
     pediatricRegimens,
     current.pediatric_dosing,
     dosingProfile,
+    resolvedCitations.pediatric_dosing,
   );
 
   const renalMissing = isMissingReferenceText(renalText);
@@ -1996,6 +2051,8 @@ export function IngredientMonographView({
                 regimens={adultRegimens}
                 fallbackText={current.adult_dosing}
                 dosingProfile={dosingProfile}
+                sectionCitations={resolvedCitations.adult_dosing}
+                ariaLabel="Daftar regimen dosis dewasa"
               />
             </MonographAccordionCard>
 
@@ -2015,6 +2072,8 @@ export function IngredientMonographView({
                 regimens={pediatricRegimens}
                 fallbackText={current.pediatric_dosing}
                 dosingProfile={dosingProfile}
+                sectionCitations={resolvedCitations.pediatric_dosing}
+                ariaLabel="Daftar regimen dosis anak (pediatrik)"
               />
             </MonographAccordionCard>
 
