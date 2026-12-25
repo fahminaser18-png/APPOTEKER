@@ -23,10 +23,6 @@ function cloneExtractedDrugs(
   }));
 }
 
-/**
- * Mengembalikan draft suntingan aktif selama sumber prop `items` belum berubah,
- * atau menyinkronkan ulang ke daftar `items` terbaru saat pemindaian baru tiba.
- */
 export function resolveConfirmationDraftItems(
   state: ConfirmationDraftState,
   items: readonly ExtractedPrescriptionDrug[],
@@ -34,10 +30,6 @@ export function resolveConfirmationDraftItems(
   return state.source === items ? state.drafts : cloneExtractedDrugs(items);
 }
 
-/**
- * Memperbarui teks nama obat pada daftar konfirmasi sambil membatasi panjang
- * maksimal 160 karakter dan melepaskan ikatan ID katalog bila nama diubah manual.
- */
 export function applyExtractedDrugNameEdit(
   drafts: readonly ExtractedPrescriptionDrug[],
   id: string,
@@ -47,7 +39,6 @@ export function applyExtractedDrugNameEdit(
 
   return drafts.map((item) => {
     if (item.id !== id) return item;
-    // Bila teks disunting manual, lepaskan ikatan ID katalog lama agar tidak terjadi ketidakcocokan zat aktif
     const changedFromMatched =
       boundedValue.trim().toLowerCase() !==
       item.suggestedName.trim().toLowerCase();
@@ -82,10 +73,8 @@ export interface ConfirmationDrugListProps {
   existingDrugCount: number;
   onConfirmAppend: (confirmed: ExtractedPrescriptionDrug[]) => void;
   onConfirmReplace: (confirmed: ExtractedPrescriptionDrug[]) => void;
-  /** Opsional: bila daftar sebelumnya kosong dan >=2 obat valid, jalankan konfirmasi sekaligus periksa interaksi */
   onConfirmAndCheck?: (confirmed: ExtractedPrescriptionDrug[]) => void;
   onCancel: () => void;
-  /** Render lega sebagai kartu halaman penuh (/interaksi/konfirmasi) */
   fullPage?: boolean;
 }
 
@@ -141,37 +130,28 @@ export function ConfirmationDrugList({
     <section
       aria-label="Konfirmasi daftar obat hasil pembacaan screenshot resep"
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border",
-        fullPage
-          ? "border-border bg-card"
-          : "gap-3 border-brand-primary/40 bg-brand-primary/5 p-3.5",
+        "flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none",
+        !fullPage && "gap-3 border-l-2 border-l-brand-primary p-4",
       )}
     >
       <div
         className={cn(
           "flex items-start justify-between gap-2",
-          fullPage && "border-b border-border bg-muted/25 px-4 py-3.5 md:px-5",
+          fullPage && "border-b border-border px-5 py-4 md:px-6",
         )}
       >
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-center gap-2">
-            <h3
-              className={cn(
-                "font-semibold uppercase tracking-wider",
-                fullPage
-                  ? "text-sm text-muted-foreground"
-                  : "text-xs text-foreground",
-              )}
-            >
+        <div className="flex flex-col gap-1">
+          <div className="flex items-baseline gap-2">
+            <h3 className="text-sm font-medium text-foreground">
               Konfirmasi Obat Hasil Bacaan
             </h3>
-            <span className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
               {validDraftItems.length} obat
             </span>
           </div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs leading-relaxed text-text-secondary">
             Periksa ejaan nama obat sebelum dimasukkan ke daftar skrining
-            interaksi.
+            interaksi
           </p>
         </div>
 
@@ -184,17 +164,17 @@ export function ConfirmationDrugList({
             aria-label="Batalkan hasil bacaan screenshot"
             className="min-h-11 min-w-11 shrink-0 text-muted-foreground hover:text-foreground md:size-8 md:min-h-8 md:min-w-8"
           >
-            <X className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            <X className="size-4" strokeWidth={1.5} aria-hidden="true" />
           </Button>
         ) : null}
       </div>
 
-      <div className={cn(fullPage && "p-4 md:p-5")}>
+      <div className={cn(fullPage && "p-5 md:p-6")}>
         {draftItems.length > 0 ? (
           <ul
             className={cn(
-              "flex flex-col gap-2.5",
-              !fullPage && "max-h-64 overflow-y-auto pr-0.5",
+              "flex flex-col gap-3",
+              !fullPage && "max-h-64 overflow-y-auto pr-1",
             )}
           >
             {draftItems.map((item, idx) => {
@@ -209,12 +189,12 @@ export function ConfirmationDrugList({
                 <li
                   key={item.id}
                   className={cn(
-                    "flex flex-col gap-2 rounded-lg border border-border p-2.5",
-                    fullPage ? "bg-background/70 p-3 md:p-3.5" : "bg-card",
+                    "flex flex-col gap-2 rounded-lg border border-border p-3",
+                    fullPage ? "bg-muted/30 p-4" : "bg-background",
                   )}
                 >
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono text-xs font-medium tabular-nums text-muted-foreground">
+                  <div className="flex items-center gap-3">
+                    <span className="w-5 shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                       {idx + 1}.
                     </span>
 
@@ -240,20 +220,16 @@ export function ConfirmationDrugList({
                       aria-label={`Hapus ${item.suggestedName || "obat"} dari hasil bacaan`}
                       className="min-h-11 min-w-11 shrink-0 text-muted-foreground hover:bg-clinical-danger-bg hover:text-clinical-danger-foreground md:min-h-9 md:min-w-9"
                     >
-                      <X
-                        className="size-4"
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
+                      <X className="size-4" strokeWidth={1.5} aria-hidden="true" />
                     </Button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                  <div className="flex flex-wrap items-center gap-2 pl-8">
                     <span
                       className={cn(
-                        "inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold",
+                        "inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium",
                         item.matchedKind === "brand"
-                          ? "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground"
+                          ? "border-border bg-card text-text-secondary"
                           : item.matchedKind === "generic"
                             ? "border-brand-primary/30 bg-brand-primary/10 text-brand-primary"
                             : "border-border bg-muted text-muted-foreground",
@@ -263,7 +239,7 @@ export function ConfirmationDrugList({
                     </span>
 
                     {item.strength || item.dosageForm ? (
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
                         {[item.strength, item.dosageForm]
                           .filter(Boolean)
                           .join(" · ")}
@@ -271,10 +247,10 @@ export function ConfirmationDrugList({
                     ) : null}
 
                     {item.confidence === "low" ? (
-                      <span className="inline-flex items-center gap-1 rounded border border-clinical-warning-border bg-clinical-warning-bg px-1.5 py-0.5 text-[10px] font-semibold text-clinical-warning-foreground">
+                      <span className="inline-flex items-center gap-1 rounded border border-clinical-warning-border bg-clinical-warning-bg px-2 py-0.5 text-xs font-medium text-clinical-warning-foreground">
                         <AlertTriangle
-                          className="size-3"
-                          strokeWidth={1.75}
+                          className="size-3.5"
+                          strokeWidth={1.5}
                           aria-hidden="true"
                         />
                         Perlu cek
@@ -283,7 +259,7 @@ export function ConfirmationDrugList({
 
                     {item.matchedKind === "brand" &&
                     item.brandIngredients.length > 0 ? (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-xs text-text-secondary">
                         Zat aktif:{" "}
                         {item.brandIngredients
                           .map((ing) => ing.innName)
@@ -296,7 +272,7 @@ export function ConfirmationDrugList({
             })}
           </ul>
         ) : (
-          <p className="rounded-lg border border-dashed border-border bg-muted/25 px-4 py-6 text-center text-xs text-muted-foreground">
+          <p className="rounded-lg border border-dashed border-border bg-muted/30 px-4 py-6 text-center text-xs text-muted-foreground">
             Seluruh baris hasil bacaan dihapus.
           </p>
         )}
@@ -304,29 +280,34 @@ export function ConfirmationDrugList({
 
       <div
         className={cn(
-          "flex flex-col gap-2.5",
+          "flex flex-col gap-3",
           fullPage
-            ? "border-t border-border bg-muted/20 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between md:px-5"
+            ? "border-t border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between md:px-6"
             : "pt-1",
         )}
       >
-        {fullPage && useFlexibleEmptyListFlow && validDraftItems.length === 1 ? (
-          <p className="text-xs text-muted-foreground">
-            Baru <span className="font-mono font-semibold tabular-nums text-foreground">1</span>{" "}
-            obat terbaca — simpan dulu ke daftar untuk menambahkan obat kedua.
+        {fullPage &&
+        useFlexibleEmptyListFlow &&
+        validDraftItems.length === 1 ? (
+          <p className="text-xs text-text-secondary">
+            Baru{" "}
+            <span className="font-mono font-medium tabular-nums text-foreground">
+              1
+            </span>{" "}
+            obat terbaca — simpan dulu ke daftar untuk menambahkan obat kedua
           </p>
         ) : fullPage ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-text-secondary">
             {existingDrugCount > 0 ? (
               <>
                 Saat ini sudah ada{" "}
-                <span className="font-mono font-semibold tabular-nums text-foreground">
+                <span className="font-mono font-medium tabular-nums text-foreground">
                   {existingDrugCount}
                 </span>{" "}
-                obat di daftar Anda.
+                obat di daftar Anda
               </>
             ) : (
-              "Pastikan seluruh ejaan obat sudah sesuai sebelum melanjutkan."
+              "Pastikan seluruh ejaan obat sudah sesuai sebelum melanjutkan"
             )}
           </p>
         ) : null}
@@ -337,11 +318,11 @@ export function ConfirmationDrugList({
               <Button
                 type="button"
                 onClick={() => onConfirmAndCheck?.(validDraftItems)}
-                className="min-h-11 gap-2 px-4 text-xs font-semibold md:min-h-10 md:text-sm"
+                className="min-h-11 gap-2 px-4 text-xs font-medium md:min-h-10 md:text-sm"
               >
                 <ArrowLeftRight
                   className="size-4"
-                  strokeWidth={1.75}
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
                 <span>
@@ -357,7 +338,7 @@ export function ConfirmationDrugList({
                 type="button"
                 variant="outline"
                 onClick={() => onConfirmAppend(validDraftItems)}
-                className="min-h-11 bg-card px-3.5 text-xs font-medium md:min-h-10"
+                className="min-h-11 px-4 text-xs font-medium md:min-h-10"
               >
                 Simpan ke Daftar Dulu
               </Button>
@@ -367,13 +348,9 @@ export function ConfirmationDrugList({
               type="button"
               disabled={validDraftItems.length === 0}
               onClick={() => onConfirmAppend(validDraftItems)}
-              className="min-h-11 gap-1.5 px-4 text-xs font-semibold md:min-h-10 md:text-sm"
+              className="min-h-11 gap-2 px-4 text-xs font-medium md:min-h-10 md:text-sm"
             >
-              <Check
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+              <Check className="size-4" strokeWidth={1.5} aria-hidden="true" />
               <span>
                 Simpan ke Daftar (
                 <span className="font-mono tabular-nums">
@@ -389,22 +366,14 @@ export function ConfirmationDrugList({
                 disabled={validDraftItems.length === 0}
                 onClick={() => onConfirmAppend(validDraftItems)}
                 className={cn(
-                  "min-h-11 gap-1.5 px-3.5 text-xs font-semibold",
+                  "min-h-11 gap-2 px-4 text-xs font-medium",
                   fullPage ? "md:min-h-10 md:text-sm" : "flex-1 md:min-h-9",
                 )}
               >
                 {existingDrugCount > 0 ? (
-                  <Plus
-                    className="size-3.5"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <Plus className="size-4" strokeWidth={1.5} aria-hidden="true" />
                 ) : (
-                  <Check
-                    className="size-3.5"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <Check className="size-4" strokeWidth={1.5} aria-hidden="true" />
                 )}
                 <span>
                   Tambahkan ke Daftar (
@@ -421,7 +390,7 @@ export function ConfirmationDrugList({
                   variant="outline"
                   onClick={() => onConfirmReplace(validDraftItems)}
                   className={cn(
-                    "min-h-11 bg-card px-3 text-xs font-medium",
+                    "min-h-11 px-3 text-xs font-medium",
                     fullPage ? "md:min-h-10" : "md:min-h-9",
                   )}
                 >
@@ -436,7 +405,7 @@ export function ConfirmationDrugList({
             variant="ghost"
             onClick={onCancel}
             className={cn(
-              "min-h-11 px-3 text-xs text-muted-foreground",
+              "min-h-11 px-3 text-xs text-text-secondary",
               fullPage ? "md:min-h-10" : "md:min-h-9",
             )}
           >

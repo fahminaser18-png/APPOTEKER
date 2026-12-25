@@ -5,22 +5,27 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  /* Typography (DESIGN.md §2) */
-  --font-sans: var(--font-plus-jakarta-sans), "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-heading: var(--font-plus-jakarta-sans), "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Typography: IBM Plex Sans + IBM Plex Mono (pharmacopoeial, exact, calm) */
+  --font-sans: var(--font-ibm-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-ibm-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* Appoteker Brand & Surface Tokens (DESIGN.md §1A) */
+  /* Easing (Single unified motion curve across app) */
+  --ease-unslop: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Brand & Neutral Surface Tokens */
   --color-brand-primary: var(--brand-primary);
   --color-brand-hover: var(--brand-hover);
   --color-bg-canvas: var(--bg-canvas);
   --color-bg-surface: var(--bg-surface);
   --color-bg-subtle: var(--bg-subtle);
   --color-border-default: var(--border-default);
+  --color-border-strong: var(--border-strong);
   --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
   --color-text-muted: var(--text-muted);
 
-  /* Clinical Risk Semantic Tokens (DESIGN.md §1B) */
+  /* Clinical Risk Semantic Tokens (toned to sit inside the neutral ramp) */
   --color-clinical-danger: var(--clinical-danger);
   --color-clinical-danger-bg: var(--clinical-danger-bg);
   --color-clinical-danger-border: var(--clinical-danger-border);
@@ -70,48 +75,55 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* Radii (Flat clinical surfaces, rounded-xl cards per DESIGN.md §3) */
-  --radius-sm: calc(var(--radius) * 0.5);
-  --radius-md: calc(var(--radius) * 0.75);
-  --radius-lg: var(--radius);
+  /* Nested Radii Scale (4px / 6px / 8px / 12px / 16px) */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
   --radius-xl: 0.75rem;
   --radius-2xl: 1rem;
 }
 
 /* ============================================================================
- * Light Mode Tokens (DESIGN.md §1)
+ * Light Mode — Warm Monograph Paper Neutral Ramp
  * ========================================================================== */
 :root {
-  /* Brand & Surface */
-  --brand-primary: #0f766e;
-  --brand-hover: #0d9488;
-  --bg-canvas: #f8fafc;
+  /* Apothecary Deep Forest-Teal Accent */
+  --brand-primary: #0f5c52;
+  --brand-hover: #0b4a42;
+
+  /* Neutral Surfaces (paper-tinted, never colored) */
+  --bg-sidebar: #f4f3ef;
+  --bg-canvas: #fafaf8;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --border-default: #e2e8f0;
-  --text-primary: #0f172a;
-  --text-muted: #475569;
+  --bg-subtle: #f2f1ed;
+  --border-default: rgba(24, 24, 22, 0.09);
+  --border-strong: rgba(24, 24, 22, 0.16);
 
-  /* Clinical Risk Colors */
+  /* Three Text Roles: primary / secondary / muted */
+  --text-primary: #181816;
+  --text-secondary: #52514c;
+  --text-muted: #706e68;
+
+  /* Clinical Risk Semantics (exclusively for real clinical safety signals) */
   --clinical-danger: #dc2626;
-  --clinical-danger-bg: #fef2f2;
-  --clinical-danger-border: #fecaca;
-  --clinical-danger-foreground: #dc2626;
+  --clinical-danger-bg: #fdf2f2;
+  --clinical-danger-border: rgba(220, 38, 38, 0.22);
+  --clinical-danger-foreground: #b91c1c;
 
-  --clinical-warning: #d97706;
-  --clinical-warning-bg: #fffbeb;
-  --clinical-warning-border: #fde68a;
-  --clinical-warning-foreground: #d97706;
+  --clinical-warning: #b45309;
+  --clinical-warning-bg: #fefaf0;
+  --clinical-warning-border: rgba(180, 83, 9, 0.24);
+  --clinical-warning-foreground: #92400e;
 
   --clinical-safe: #16a34a;
-  --clinical-safe-bg: #f0fdf4;
-  --clinical-safe-border: #bbf7d0;
-  --clinical-safe-foreground: #16a34a;
+  --clinical-safe-bg: #f2fbf5;
+  --clinical-safe-border: rgba(22, 163, 74, 0.22);
+  --clinical-safe-foreground: #15803d;
 
   --clinical-info: #2563eb;
-  --clinical-info-bg: #eff6ff;
-  --clinical-info-border: #bfdbfe;
-  --clinical-info-foreground: #2563eb;
+  --clinical-info-bg: #f4f7fe;
+  --clinical-info-border: rgba(37, 99, 235, 0.2);
+  --clinical-info-foreground: #1d4ed8;
 
   /* shadcn/ui Mapped Tokens */
   --background: var(--bg-canvas);
@@ -131,11 +143,11 @@
   --destructive: var(--clinical-danger);
   --destructive-foreground: #ffffff;
   --border: var(--border-default);
-  --input: var(--border-default);
+  --input: var(--border-strong);
   --ring: var(--brand-primary);
-  --radius: 0.625rem;
+  --radius: 0.5rem;
 
-  --sidebar: var(--bg-surface);
+  --sidebar: var(--bg-sidebar);
   --sidebar-foreground: var(--text-primary);
   --sidebar-primary: var(--brand-primary);
   --sidebar-primary-foreground: #ffffff;
@@ -146,65 +158,72 @@
 }
 
 /* ============================================================================
- * Dark Mode Tokens (DESIGN.md §1 — class-based via next-themes)
+ * Dark Mode — Pure Graphite Neutral Ramp (zero blue cast)
  * ========================================================================== */
 .dark {
-  /* Brand & Surface */
-  --brand-primary: #14b8a6;
-  --brand-hover: #2dd4bf;
-  --bg-canvas: #0f172a;
-  --bg-surface: #1e293b;
-  --bg-subtle: #0f172a;
-  --border-default: #334155;
-  --text-primary: #f8fafc;
-  --text-muted: #94a3b8;
+  /* Accent reserved for selection, signature bar, and key figures */
+  --brand-primary: #2dd4bf;
+  --brand-hover: #5eead4;
 
-  /* Clinical Risk Colors (accent locked to DESIGN.md, surface at 950/60) */
-  --clinical-danger: #dc2626;
-  --clinical-danger-bg: rgb(69 10 10 / 0.6);
-  --clinical-danger-border: rgb(220 38 38 / 0.45);
-  --clinical-danger-foreground: #fca5a5;
+  /* True Dark Surface Ladder: sidebar (deepest) < canvas < card < raised */
+  --bg-sidebar: #0f0f10;
+  --bg-canvas: #141415;
+  --bg-surface: #19191b;
+  --bg-subtle: #232325;
+  --border-default: rgba(237, 237, 237, 0.08);
+  --border-strong: rgba(237, 237, 237, 0.14);
 
-  --clinical-warning: #d97706;
-  --clinical-warning-bg: rgb(69 26 3 / 0.6);
-  --clinical-warning-border: rgb(217 119 6 / 0.45);
-  --clinical-warning-foreground: #fcd34d;
+  /* Three Text Roles: primary / secondary / muted */
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #85858b;
 
-  --clinical-safe: #16a34a;
-  --clinical-safe-bg: rgb(5 46 22 / 0.6);
-  --clinical-safe-border: rgb(22 163 74 / 0.45);
-  --clinical-safe-foreground: #86efac;
+  /* Toned Clinical Risk Semantics on Graphite */
+  --clinical-danger: #e5484d;
+  --clinical-danger-bg: rgba(229, 72, 77, 0.12);
+  --clinical-danger-border: rgba(229, 72, 77, 0.28);
+  --clinical-danger-foreground: #f49a9d;
 
-  --clinical-info: #2563eb;
-  --clinical-info-bg: rgb(23 37 84 / 0.6);
-  --clinical-info-border: rgb(37 99 235 / 0.45);
+  --clinical-warning: #e5a93c;
+  --clinical-warning-bg: rgba(229, 169, 60, 0.11);
+  --clinical-warning-border: rgba(229, 169, 60, 0.28);
+  --clinical-warning-foreground: #f2ca7e;
+
+  --clinical-safe: #4cc38a;
+  --clinical-safe-bg: rgba(76, 195, 138, 0.11);
+  --clinical-safe-border: rgba(76, 195, 138, 0.26);
+  --clinical-safe-foreground: #84dbb0;
+
+  --clinical-info: #60a5fa;
+  --clinical-info-bg: rgba(96, 165, 250, 0.1);
+  --clinical-info-border: rgba(96, 165, 250, 0.25);
   --clinical-info-foreground: #93c5fd;
 
-  /* shadcn/ui Mapped Tokens */
+  /* shadcn/ui Mapped Tokens — off-white primary button on dark for restraint */
   --background: var(--bg-canvas);
   --foreground: var(--text-primary);
   --card: var(--bg-surface);
   --card-foreground: var(--text-primary);
   --popover: var(--bg-surface);
   --popover-foreground: var(--text-primary);
-  --primary: var(--brand-primary);
-  --primary-foreground: #0f172a;
+  --primary: #ededed;
+  --primary-foreground: #141415;
   --secondary: var(--bg-subtle);
   --secondary-foreground: var(--text-primary);
   --muted: var(--bg-subtle);
   --muted-foreground: var(--text-muted);
-  --accent: #334155;
+  --accent: var(--bg-subtle);
   --accent-foreground: var(--text-primary);
   --destructive: var(--clinical-danger);
-  --destructive-foreground: #f8fafc;
+  --destructive-foreground: #ededed;
   --border: var(--border-default);
-  --input: var(--border-default);
+  --input: var(--border-strong);
   --ring: var(--brand-primary);
 
-  --sidebar: var(--bg-surface);
+  --sidebar: var(--bg-sidebar);
   --sidebar-foreground: var(--text-primary);
   --sidebar-primary: var(--brand-primary);
-  --sidebar-primary-foreground: #0f172a;
+  --sidebar-primary-foreground: #0f0f10;
   --sidebar-accent: var(--bg-subtle);
   --sidebar-accent-foreground: var(--text-primary);
   --sidebar-border: var(--border-default);
@@ -225,8 +244,12 @@
   }
 }
 
-/* Utility class untuk angka klinis, kekuatan sediaan, dosis, dan kode PCNE (DESIGN.md §2) */
+/* Utility class untuk angka klinis, kekuatan sediaan, dosis, dan kode PCNE */
 @utility clinical-numeric {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+@utility ease-unslop {
+  transition-timing-function: var(--ease-unslop);
 }

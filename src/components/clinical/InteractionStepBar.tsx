@@ -26,7 +26,7 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
 
   const steps = [
     {
-      number: "01",
+      number: "1",
       stepId: 1 as const,
       label: "Susun Obat",
       href: "/interaksi",
@@ -35,7 +35,7 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
       badge: items.length > 0 ? `${items.length} obat` : null,
     },
     {
-      number: "02",
+      number: "2",
       stepId: 2 as const,
       label: "Konfirmasi Resep",
       href: "/interaksi/konfirmasi",
@@ -46,7 +46,7 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
         : "Opsional",
     },
     {
-      number: "03",
+      number: "3",
       stepId: 3 as const,
       label: "Hasil Skrining",
       href: "/interaksi/hasil",
@@ -60,7 +60,7 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
     <nav
       aria-label="Tahapan skrining interaksi obat"
       className={cn(
-        "w-full overflow-x-auto rounded-xl border border-border bg-card px-3 py-2.5 no-scrollbar md:px-4",
+        "w-full overflow-x-auto border-b border-border pb-4 no-scrollbar",
         className,
       )}
     >
@@ -72,20 +72,16 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
             <span className="inline-flex items-center gap-2">
               <span
                 className={cn(
-                  "flex size-6 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-semibold tabular-nums",
+                  "flex size-6 shrink-0 items-center justify-center rounded-md border font-mono text-xs font-medium tabular-nums",
                   isCurrent
-                    ? "border-brand-primary bg-brand-primary text-primary-foreground"
+                    ? "border-brand-primary bg-brand-primary/10 text-brand-primary"
                     : step.completed
                       ? "border-clinical-safe-border bg-clinical-safe-bg text-clinical-safe-foreground"
                       : "border-border bg-muted text-muted-foreground",
                 )}
               >
                 {step.completed ? (
-                  <Check
-                    className="size-3.5"
-                    strokeWidth={2}
-                    aria-hidden="true"
-                  />
+                  <Check className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
                 ) : (
                   step.number
                 )}
@@ -93,27 +89,20 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
 
               <span
                 className={cn(
-                  "text-xs font-medium sm:text-sm",
+                  "text-sm",
                   isCurrent
-                    ? "font-semibold text-foreground"
+                    ? "font-medium text-foreground"
                     : step.enabled
-                      ? "text-foreground/80 group-hover:text-brand-primary"
-                      : "text-muted-foreground/70",
+                      ? "text-text-secondary group-hover:text-foreground"
+                      : "text-muted-foreground",
                 )}
               >
                 {step.label}
               </span>
 
               {step.badge ? (
-                <span
-                  className={cn(
-                    "hidden rounded-md border px-1.5 py-0.5 text-[11px] leading-none font-medium sm:inline-flex",
-                    isCurrent
-                      ? "border-brand-primary/30 bg-brand-primary/10 font-mono tabular-nums text-brand-primary"
-                      : "border-border bg-muted/60 font-mono tabular-nums text-muted-foreground",
-                  )}
-                >
-                  {step.badge}
+                <span className="hidden font-mono text-xs tabular-nums text-muted-foreground sm:inline">
+                  · {step.badge}
                 </span>
               ) : null}
             </span>
@@ -123,8 +112,8 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
             <li key={step.number} className="flex items-center gap-2 sm:gap-3">
               {idx > 0 ? (
                 <ChevronRight
-                  className="size-4 shrink-0 text-muted-foreground/50"
-                  strokeWidth={1.75}
+                  className="size-4 shrink-0 text-muted-foreground/60"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               ) : null}
@@ -132,7 +121,7 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
               {step.enabled && !isCurrent ? (
                 <Link
                   href={step.href}
-                  className="group inline-flex min-h-9 items-center rounded-lg px-2 py-1 transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="group inline-flex h-9 items-center rounded-lg px-2 transition-colors duration-150 ease-unslop outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   {inner}
                 </Link>
@@ -141,8 +130,8 @@ export function InteractionStepBar({ className }: InteractionStepBarProps) {
                   aria-current={isCurrent ? "step" : undefined}
                   aria-disabled={!step.enabled ? "true" : undefined}
                   className={cn(
-                    "inline-flex min-h-9 items-center rounded-lg px-2 py-1",
-                    isCurrent && "bg-muted/40",
+                    "inline-flex h-9 items-center rounded-lg px-2",
+                    isCurrent && "bg-muted/60",
                     !step.enabled && "cursor-default select-none",
                   )}
                 >

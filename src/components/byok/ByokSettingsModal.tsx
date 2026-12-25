@@ -12,7 +12,6 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -84,7 +83,7 @@ export function ByokSettingsModal({
 
     const trimmed = apiKeyInput.trim();
     if (!trimmed) {
-      setFieldError("Masukkan Gemini API Key Anda terlebih dahulu.");
+      setFieldError("Masukkan Gemini API key Anda terlebih dahulu");
       return;
     }
 
@@ -152,47 +151,40 @@ export function ByokSettingsModal({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent aria-describedby="byok-modal-description">
         <DialogHeader>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
-              <KeyRound
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+          <div className="flex flex-wrap items-baseline gap-2">
+            <DialogTitle>Atur Gemini API key (BYOK)</DialogTitle>
+            <span
+              className={
+                hasByokKey
+                  ? "font-mono text-xs text-clinical-safe-foreground"
+                  : "font-mono text-xs text-clinical-warning-foreground"
+              }
+            >
+              {hasByokKey ? "BYOK aktif" : "Butuh API key"}
             </span>
-            <DialogTitle>Atur Gemini API Key (BYOK)</DialogTitle>
-            {hasByokKey ? (
-              <Badge variant="safe" className="rounded-full px-2.5">
-                BYOK Aktif
-              </Badge>
-            ) : (
-              <Badge variant="warning" className="rounded-full px-2.5">
-                Butuh API Key
-              </Badge>
-            )}
           </div>
           <DialogDescription id="byok-modal-description">
-            Akun Free memerlukan Gemini API Key gratis pribadi dari Google AI
-            Studio untuk menjalankan fitur AI (kuota{" "}
-            <span className="font-mono font-medium tabular-nums text-foreground">
+            Akun Free memerlukan Gemini API key gratis pribadi dari Google AI
+            Studio untuk fitur AI (kuota{" "}
+            <span className="font-mono tabular-nums text-foreground">
               3x/fitur/hari
             </span>
             , reset{" "}
-            <span className="font-mono font-medium tabular-nums text-foreground">
+            <span className="font-mono tabular-nums text-foreground">
               00:00 WIB
             </span>
-            ).
+            )
           </DialogDescription>
         </DialogHeader>
 
         {reason ? (
           <div
             role="status"
-            className="flex items-start gap-2.5 rounded-xl border border-clinical-warning-border bg-clinical-warning-bg px-3.5 py-3 text-xs leading-relaxed text-clinical-warning-foreground"
+            className="flex items-start gap-3 rounded-lg border border-clinical-warning-border border-l-2 border-l-clinical-warning bg-clinical-warning-bg px-4 py-3 text-xs leading-relaxed text-clinical-warning-foreground"
           >
             <AlertCircle
               className="mt-0.5 size-4 shrink-0"
-              strokeWidth={1.75}
+              strokeWidth={1.5}
               aria-hidden="true"
             />
             <span>{reason}</span>
@@ -200,16 +192,16 @@ export function ByokSettingsModal({
         ) : null}
 
         {hasByokKey && maskedByokKey ? (
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg px-3.5 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-clinical-safe-border bg-clinical-safe-bg px-4 py-3 text-xs">
             <div className="flex min-w-0 items-center gap-2 text-clinical-safe-foreground">
               <CheckCircle2
                 className="size-4 shrink-0"
-                strokeWidth={1.75}
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
               <span className="font-medium">Tersimpan lokal di perangkat</span>
             </div>
-            <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-foreground">
+            <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-foreground">
               {maskedByokKey}
             </span>
           </div>
@@ -220,14 +212,14 @@ export function ByokSettingsModal({
           className="flex flex-col gap-4"
           noValidate
         >
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <label
               htmlFor={inputId}
               className="text-sm font-medium text-foreground"
             >
               {hasByokKey
-                ? "Ganti dengan Gemini API Key Baru"
-                : "Gemini API Key Pribadi"}
+                ? "Ganti Gemini API key"
+                : "Gemini API key pribadi"}
             </label>
 
             <div className="relative flex items-center">
@@ -249,7 +241,7 @@ export function ByokSettingsModal({
                 disabled={isVerifying}
                 aria-invalid={fieldError ? "true" : "false"}
                 aria-describedby={fieldError ? errorId : undefined}
-                className="h-11 pr-11 font-mono text-sm"
+                className="h-10 pr-10 font-mono text-sm"
               />
 
               <button
@@ -260,20 +252,12 @@ export function ByokSettingsModal({
                 }
                 title={showKey ? "Sembunyikan API Key" : "Tampilkan API Key"}
                 disabled={isVerifying}
-                className="absolute right-1.5 inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+                className="absolute right-1 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-unslop hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
               >
                 {showKey ? (
-                  <EyeOff
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <EyeOff className="size-4" strokeWidth={1.5} aria-hidden="true" />
                 ) : (
-                  <Eye
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <Eye className="size-4" strokeWidth={1.5} aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -282,11 +266,11 @@ export function ByokSettingsModal({
               <p
                 id={errorId}
                 role="alert"
-                className="flex items-start gap-1.5 text-xs leading-relaxed text-clinical-danger-foreground"
+                className="flex items-start gap-2 text-xs leading-relaxed text-clinical-danger-foreground"
               >
                 <AlertCircle
-                  className="mt-0.5 size-3.5 shrink-0"
-                  strokeWidth={1.75}
+                  className="mt-0.5 size-4 shrink-0"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
                 <span>{fieldError}</span>
@@ -297,14 +281,14 @@ export function ByokSettingsModal({
               <p
                 role="status"
                 aria-live="polite"
-                className="flex items-center gap-2 text-xs text-muted-foreground"
+                className="flex items-center gap-2 text-xs text-text-secondary"
               >
                 <Loader2
-                  className="size-3.5 animate-spin text-brand-primary motion-reduce:animate-none"
-                  strokeWidth={1.75}
+                  className="size-4 animate-spin text-brand-primary motion-reduce:animate-none"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
-                <span>Memeriksa keabsahan kunci ke layanan Google Gemini...</span>
+                <span>Memeriksa keabsahan kunci ke Google Gemini...</span>
               </p>
             ) : null}
 
@@ -314,13 +298,13 @@ export function ByokSettingsModal({
                 aria-live="polite"
                 className={
                   statusNotice.tone === "safe"
-                    ? "flex items-start gap-1.5 rounded-lg border border-clinical-safe-border bg-clinical-safe-bg px-3 py-2 text-xs leading-relaxed text-clinical-safe-foreground"
-                    : "flex items-start gap-1.5 rounded-lg border border-border bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+                    ? "flex items-start gap-2 rounded-lg border border-clinical-safe-border bg-clinical-safe-bg px-3 py-2 text-xs leading-relaxed text-clinical-safe-foreground"
+                    : "flex items-start gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs leading-relaxed text-text-secondary"
                 }
               >
                 <CheckCircle2
-                  className="mt-0.5 size-3.5 shrink-0"
-                  strokeWidth={1.75}
+                  className="mt-0.5 size-4 shrink-0"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
                 <span>{statusNotice.text}</span>
@@ -328,71 +312,79 @@ export function ByokSettingsModal({
             ) : null}
           </div>
 
-          {/* Panduan 3 Langkah Mengambil Kunci Gratis di Google AI Studio */}
-          <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/40 p-3.5 text-xs leading-relaxed">
+          {/* 3-Step Guide */}
+          <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-4 text-xs leading-relaxed">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-semibold text-foreground">
-                Cara ambil kunci gratis (3 langkah)
+              <p className="font-medium text-foreground">
+                Cara ambil kunci gratis
               </p>
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-brand-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="inline-flex items-center gap-1 font-medium text-brand-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
               >
                 <span>Buka Google AI Studio</span>
                 <ExternalLink
-                  className="size-3"
-                  strokeWidth={1.75}
+                  className="size-3.5"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               </a>
             </div>
-            <ol className="flex flex-col gap-1.5 text-muted-foreground">
-              <li className="flex items-start gap-2">
-                <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-card font-mono text-[10px] font-semibold tabular-nums text-foreground">
-                  1
+            <ol className="flex flex-col gap-2 text-text-secondary">
+              <li className="flex items-baseline gap-2">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  1.
                 </span>
                 <span>
-                  Buka <strong className="font-medium text-foreground">aistudio.google.com</strong>{" "}
-                  lalu masuk memakai akun Google Anda.
+                  Buka{" "}
+                  <span className="font-medium text-foreground">
+                    aistudio.google.com
+                  </span>{" "}
+                  lalu masuk memakai akun Google Anda
                 </span>
               </li>
-              <li className="flex items-start gap-2">
-                <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-card font-mono text-[10px] font-semibold tabular-nums text-foreground">
-                  2
+              <li className="flex items-baseline gap-2">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  2.
                 </span>
                 <span>
-                  Buka menu <strong className="font-medium text-foreground">Get API key</strong>, klik{" "}
-                  <strong className="font-medium text-foreground">Create API key</strong>, lalu salin kuncinya.
+                  Buka menu{" "}
+                  <span className="font-medium text-foreground">
+                    Get API key
+                  </span>
+                  , klik{" "}
+                  <span className="font-medium text-foreground">
+                    Create API key
+                  </span>
+                  , lalu salin kuncinya
                 </span>
               </li>
-              <li className="flex items-start gap-2">
-                <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-card font-mono text-[10px] font-semibold tabular-nums text-foreground">
-                  3
+              <li className="flex items-baseline gap-2">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  3.
                 </span>
                 <span>
-                  Tempel kunci pada kolom di atas dan klik{" "}
-                  <strong className="font-medium text-foreground">Uji &amp; Simpan Key</strong>.
+                  Tempel kunci di atas dan klik{" "}
+                  <span className="font-medium text-foreground">
+                    Uji &amp; simpan key
+                  </span>
                 </span>
               </li>
             </ol>
           </div>
 
-          {/* Jaminan Privasi Transparan */}
-          <div className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/50 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+          {/* Privacy Guarantee */}
+          <div className="flex items-start gap-2 text-xs leading-relaxed text-text-secondary">
             <ShieldCheck
-              className="mt-0.5 size-4 shrink-0 text-brand-primary"
-              strokeWidth={1.75}
+              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+              strokeWidth={1.5}
               aria-hidden="true"
             />
             <p>
-              <strong className="font-medium text-foreground">
-                Jaminan privasi:
-              </strong>{" "}
-              Kunci API Anda hanya tersimpan lokal di penyimpanan browser
-              perangkat ini dan tidak pernah disimpan atau dicatat di server
-              Appoteker.
+              Kunci API hanya tersimpan lokal di browser perangkat ini dan tidak
+              pernah disimpan atau dicatat di server Appoteker.
             </p>
           </div>
 
@@ -402,14 +394,10 @@ export function ByokSettingsModal({
               variant="outline"
               onClick={handleRemove}
               disabled={!hasByokKey || isVerifying}
-              className="h-11 w-full gap-2 px-4 sm:h-10 sm:w-auto"
+              className="h-10 w-full gap-2 px-4 sm:w-auto"
             >
-              <Trash2
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Hapus Key</span>
+              <Trash2 className="size-4" strokeWidth={1.5} aria-hidden="true" />
+              <span>Hapus key</span>
             </Button>
 
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
@@ -418,32 +406,32 @@ export function ByokSettingsModal({
                 variant="ghost"
                 onClick={() => handleOpenChange(false)}
                 disabled={isVerifying}
-                className="h-11 w-full px-4 sm:h-10 sm:w-auto"
+                className="h-10 w-full px-4 sm:w-auto"
               >
                 Tutup
               </Button>
               <Button
                 type="submit"
                 disabled={isVerifying}
-                className="h-11 w-full gap-2 px-4 sm:h-10 sm:w-auto"
+                className="h-10 w-full gap-2 px-4 sm:w-auto"
               >
                 {isVerifying ? (
                   <>
                     <Loader2
                       className="size-4 animate-spin motion-reduce:animate-none"
-                      strokeWidth={1.75}
+                      strokeWidth={1.5}
                       aria-hidden="true"
                     />
-                    <span>Menguji Kunci...</span>
+                    <span>Menguji kunci...</span>
                   </>
                 ) : (
                   <>
                     <KeyRound
                       className="size-4"
-                      strokeWidth={1.75}
+                      strokeWidth={1.5}
                       aria-hidden="true"
                     />
-                    <span>Uji &amp; Simpan Key</span>
+                    <span>Uji &amp; simpan key</span>
                   </>
                 )}
               </Button>

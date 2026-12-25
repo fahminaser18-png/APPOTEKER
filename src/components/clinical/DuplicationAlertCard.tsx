@@ -1,4 +1,4 @@
-import { AlertOctagon, Pill } from "lucide-react";
+import { AlertOctagon } from "lucide-react";
 import { ClinicalNumericText } from "@/components/clinical/ClinicalNumericText";
 import type { ActiveIngredientDuplication } from "@/lib/clinical/interaction-engine";
 import { cn } from "@/lib/utils";
@@ -8,10 +8,6 @@ export interface DuplicationAlertCardProps {
   className?: string;
 }
 
-/**
- * Kartu peringatan kritis Duplikasi Zat Aktif (DESIGN.md §5.5).
- * Selalu tampil terbuka paling atas dengan aksen garis tepi kiri merah 4px tanpa animasi berkedip.
- */
 export function DuplicationAlertCard({
   duplication,
   className,
@@ -35,34 +31,29 @@ export function DuplicationAlertCard({
       role="alert"
       data-card-kind="duplication"
       className={cn(
-        "flex flex-col gap-3 rounded-xl border border-clinical-danger-border border-l-4 border-l-clinical-danger bg-clinical-danger-bg p-4 md:p-5",
+        "flex flex-col gap-4 rounded-xl border border-clinical-danger-border border-l-4 border-l-clinical-danger bg-clinical-danger-bg p-5 md:p-6",
         className,
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
-        <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-clinical-danger-border bg-card text-clinical-danger-foreground">
-            <AlertOctagon
-              className="size-4"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </span>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <AlertOctagon
+            className="mt-1 size-4 shrink-0 text-clinical-danger-foreground"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
 
-          <div className="flex flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center rounded-full border border-clinical-danger-border bg-card px-2.5 py-0.5 text-xs font-semibold text-clinical-danger-foreground">
-                Duplikasi Zat Aktif
-              </span>
-              <span className="text-xs font-medium text-clinical-danger-foreground">
-                Waspada Risiko Overdosis
-              </span>
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-clinical-danger-foreground">
+              <span className="font-medium">Duplikasi Zat Aktif</span>
+              <span aria-hidden="true">·</span>
+              <span>Waspada risiko overdosis</span>
             </div>
 
-            <h3 className="mt-1 text-base font-semibold tracking-tight text-foreground md:text-lg">
+            <h3 className="text-base font-medium text-foreground md:text-lg">
               {duplication.ingredientDisplay}
               {showUsan ? (
-                <span className="ml-1.5 text-sm font-normal text-muted-foreground">
+                <span className="ml-2 text-sm font-normal text-text-secondary">
                   ({duplication.usanName})
                 </span>
               ) : null}
@@ -70,7 +61,7 @@ export function DuplicationAlertCard({
           </div>
         </div>
 
-        <span className="rounded-md border border-clinical-danger-border bg-card px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-clinical-danger-foreground">
+        <span className="font-mono text-xs font-medium tabular-nums text-clinical-danger-foreground">
           {originBadges.length} obat mengandung zat ini
         </span>
       </div>
@@ -79,32 +70,25 @@ export function DuplicationAlertCard({
         <ClinicalNumericText text={duplication.messageId} />
       </p>
 
-      <div className="flex flex-col gap-1.5 border-t border-clinical-danger-border/60 pt-2.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-clinical-danger-foreground">
-          Sumber Obat Terdeteksi
+      <div className="flex flex-col gap-2 border-t border-clinical-danger-border pt-3">
+        <span className="text-xs font-medium text-clinical-danger-foreground">
+          Sumber obat terdeteksi
         </span>
         <ul
           aria-label={`Daftar obat yang mengandung ${duplication.ingredientDisplay}`}
-          className="flex flex-wrap gap-1.5"
+          className="flex flex-wrap gap-2"
         >
           {originBadges.map((source) => (
             <li
               key={`${duplication.ingredientNorm}-${source.inputIndex}-${source.label}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-clinical-danger-border bg-card px-2.5 py-1 text-xs font-medium text-foreground"
+              className="inline-flex items-center gap-1.5 rounded-md border border-clinical-danger-border bg-card px-2 py-1 text-xs font-medium text-foreground"
             >
-              <Pill
-                className="size-3.5 shrink-0 text-clinical-danger-foreground"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
               <span>{source.label}</span>
               {source.sourceType === "brand" ? (
-                <span className="text-[11px] font-normal text-muted-foreground">
-                  (Merek)
-                </span>
+                <span className="font-normal text-muted-foreground">Merek</span>
               ) : source.sourceType === "generic" ? (
-                <span className="text-[11px] font-normal text-muted-foreground">
-                  (Generik)
+                <span className="font-normal text-muted-foreground">
+                  Generik
                 </span>
               ) : null}
             </li>

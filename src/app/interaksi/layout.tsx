@@ -10,7 +10,7 @@ export default function InteraksiLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <AppShell mainClassName="gap-5">
+    <AppShell mainClassName="gap-6">
       <InteractionSessionProvider>
         <InteractionStepBar />
         {children}

@@ -15,12 +15,6 @@ export interface DropzoneLocalErrorState {
   againstIsExtracting: boolean;
 }
 
-/**
- * Menentukan pesan error aktif pada dropzone tanpa memicu sinkronisasi state di effect:
- * - Selama `isExtracting` aktif (mis. pasca Ctrl+V), sembunyikan seluruh error lama.
- * - Bila error klien lokal lebih baru dari `serverError` saat error itu muncul, utamakan error lokal.
- * - Bila `serverError` berubah setelahnya, tampilkan `serverError` terbaru.
- */
 export function resolveDropzoneDisplayedError(params: {
   isExtracting: boolean;
   serverError: string | null;
@@ -129,45 +123,41 @@ export function PrescriptionDropzone({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={cn(
-          "flex flex-col gap-2.5 rounded-xl border border-dashed px-3.5 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between",
+          "flex flex-col gap-3 rounded-lg border border-dashed px-4 py-3 transition-colors duration-150 ease-unslop sm:flex-row sm:items-center sm:justify-between",
           isDragActive
             ? "border-brand-primary bg-brand-primary/5"
-            : "border-border bg-muted/25",
+            : "border-border-strong bg-muted/40 dark:border-border",
           isBusy && "opacity-75",
         )}
       >
-        <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 text-muted-foreground">
             {isExtracting ? (
               <Loader2
                 className="size-4 animate-spin text-brand-primary motion-reduce:animate-none"
-                strokeWidth={1.75}
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
             ) : (
-              <ImageUp
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+              <ImageUp className="size-4" strokeWidth={1.5} aria-hidden="true" />
             )}
           </span>
-          <div className="flex flex-col gap-0.5">
-            <p className="text-xs font-medium text-foreground">
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium text-foreground">
               {isExtracting
                 ? "Membaca daftar obat dari screenshot resep..."
-                : "Impor dari Screenshot Resep Elektronik"}
+                : "Impor dari screenshot resep elektronik"}
             </p>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-xs leading-relaxed text-text-secondary">
               {isExtracting ? (
-                "Daftar hasil bacaan akan ditampilkan untuk Anda konfirmasi terlebih dahulu."
+                "Daftar hasil bacaan akan ditampilkan untuk Anda konfirmasi terlebih dahulu"
               ) : (
                 <>
                   Tekan{" "}
-                  <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                  <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
                     Ctrl+V
                   </kbd>{" "}
-                  di halaman ini, seret gambar ke sini, atau pilih file.
+                  di halaman ini, seret gambar ke sini, atau pilih file
                 </>
               )}
             </p>
@@ -199,11 +189,11 @@ export function PrescriptionDropzone({
       {displayedError ? (
         <p
           role="alert"
-          className="flex items-start gap-1.5 rounded-lg border border-clinical-warning-border bg-clinical-warning-bg px-3 py-2 text-xs text-clinical-warning-foreground"
+          className="flex items-start gap-2 rounded-lg border border-clinical-warning-border bg-clinical-warning-bg px-3 py-2 text-xs text-clinical-warning-foreground"
         >
           <AlertCircle
-            className="mt-0.5 size-3.5 shrink-0"
-            strokeWidth={1.75}
+            className="mt-0.5 size-4 shrink-0"
+            strokeWidth={1.5}
             aria-hidden="true"
           />
           <span>{displayedError}</span>

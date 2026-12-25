@@ -7,9 +7,7 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   ChevronDown,
-  FlaskConical,
   Info,
-  Pill,
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
@@ -58,37 +56,34 @@ export function InteractionResultsView() {
   const hasAnyActiveState =
     isChecking || isBatching || result !== null || accessNotice !== null;
 
-  // Guard akses langsung (mis. hard refresh F5 atau dibuka tanpa menjalankan skrining)
   if (!hasAnyActiveState) {
     const hasEnoughDrugs = items.length >= MIN_INTERACTION_DRUGS;
 
     return (
       <section
         aria-labelledby="hasil-kosong-heading"
-        className="flex flex-col items-start gap-4 rounded-xl border border-border bg-card p-5 md:p-6"
+        className="flex flex-col items-start gap-4 rounded-xl border border-border bg-card p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
       >
         <div className="flex items-start gap-3">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-brand-primary">
-            <ArrowLeftRight
-              className="size-5"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </span>
+          <ArrowLeftRight
+            className="mt-1 size-4 shrink-0 text-muted-foreground"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
           <div className="flex flex-col gap-1">
             <h1
               id="hasil-kosong-heading"
-              className="text-lg font-semibold tracking-tight text-foreground md:text-xl"
+              className="text-lg font-medium text-foreground md:text-xl"
             >
               {hasEnoughDrugs
                 ? "Daftar Obat Siap Diperiksa"
                 : "Belum Ada Hasil Skrining Interaksi"}
             </h1>
-            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+            <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
               {hasEnoughDrugs ? (
                 <>
                   Saat ini terdapat{" "}
-                  <span className="font-mono font-semibold tabular-nums text-foreground">
+                  <span className="font-mono font-medium tabular-nums text-foreground">
                     {items.length}
                   </span>{" "}
                   obat di daftar Anda. Tekan tombol di bawah untuk memulai
@@ -108,38 +103,26 @@ export function InteractionResultsView() {
                 type="button"
                 disabled={!canCheck}
                 onClick={() => void handleRunCheck()}
-                className="h-11 gap-2 px-4 sm:h-10"
+                className="h-10 gap-2 px-4"
               >
                 <ArrowLeftRight
                   className="size-4"
-                  strokeWidth={1.75}
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
                 <span>Periksa Interaksi Sekarang</span>
               </Button>
-              <Button
-                asChild
-                variant="outline"
-                className="h-11 gap-2 px-4 sm:h-10"
-              >
+              <Button asChild variant="outline" className="h-10 gap-2 px-4">
                 <Link href="/interaksi">
-                  <ArrowLeft
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden="true" />
                   <span>Ubah Daftar Obat</span>
                 </Link>
               </Button>
             </>
           ) : (
-            <Button asChild className="h-11 gap-2 px-4 sm:h-10">
+            <Button asChild className="h-10 gap-2 px-4">
               <Link href="/interaksi">
-                <ArrowLeft
-                  className="size-4"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
+                <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden="true" />
                 <span>Susun Daftar Obat</span>
               </Link>
             </Button>
@@ -163,34 +146,20 @@ export function InteractionResultsView() {
     !isBatching &&
     items.length >= MIN_INTERACTION_DRUGS;
 
-  // Pastikan maksimal 1 tombol Primary (--brand-primary) dalam satu viewport (DESIGN.md §6.5)
   const recheckButtonVariant =
     showByokGate || showByokRestoredAction ? "outline" : "default";
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5">
-      {/* Header & Bar Aksi Hasil */}
+    <div className="flex w-full flex-1 flex-col gap-6">
+      {/* Header & Single Clean Edit Action (duplicate link removed) */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-1.5">
-          <div>
-            <Link
-              href="/interaksi"
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              <ArrowLeft
-                className="size-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Ubah Daftar Obat</span>
-            </Link>
-          </div>
-          <h1 className="text-balance text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-            Hasil Skrining Interaksi
+        <div className="flex flex-col gap-2">
+          <h1 className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]">
+            Hasil skrining interaksi
           </h1>
-          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-muted-foreground">
-            Urutan temuan diprioritaskan mulai dari Duplikasi Zat Aktif,
-            Interaksi Major, Moderate, hingga Minor.
+          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-text-secondary">
+            Temuan diurutkan mulai dari duplikasi zat aktif, interaksi Major,
+            Moderate, hingga Minor
           </p>
         </div>
 
@@ -198,14 +167,10 @@ export function InteractionResultsView() {
           <Button
             asChild
             variant="outline"
-            className="min-h-11 gap-1.5 bg-card px-3.5 text-xs font-medium md:min-h-9"
+            className="min-h-11 gap-2 px-4 text-xs font-medium md:min-h-9"
           >
             <Link href="/interaksi">
-              <ArrowLeft
-                className="size-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+              <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden="true" />
               <span>Ubah Daftar Obat</span>
             </Link>
           </Button>
@@ -216,69 +181,52 @@ export function InteractionResultsView() {
               variant={recheckButtonVariant}
               disabled={!canCheck}
               onClick={() => void handleRunCheck()}
-              className="min-h-11 gap-1.5 px-3.5 text-xs font-semibold md:min-h-9"
+              className="min-h-11 gap-2 px-4 text-xs font-medium md:min-h-9"
             >
-              <RefreshCw
-                className="size-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Periksa Ulang</span>
+              <RefreshCw className="size-4" strokeWidth={1.5} aria-hidden="true" />
+              <span>Periksa ulang</span>
             </Button>
           ) : null}
         </div>
       </header>
 
-      {/* Strip Ringkas Daftar Obat yang Diperiksa */}
+      {/* Checked Drug Strip */}
       {items.length > 0 ? (
         <section
           aria-label="Daftar obat yang sedang diperiksa"
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 md:px-5"
+          className="flex flex-wrap items-center gap-2 border-b border-border pb-4"
         >
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <span className="text-xs font-medium text-muted-foreground">
             Obat Diperiksa (
             <span className="font-mono tabular-nums text-foreground">
               {items.length}
             </span>
-            ):
+            )
           </span>
-          <ul className="flex flex-wrap items-center gap-1.5">
+          <ul className="flex flex-wrap items-center gap-2">
             {items.map((item) => (
               <li
                 key={item.key}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground"
+                className="inline-flex items-center rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground"
               >
-                {item.kind === "brand" ? (
-                  <Pill
-                    className="size-3 shrink-0 text-clinical-info-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                ) : item.kind === "generic" ? (
-                  <FlaskConical
-                    className="size-3 shrink-0 text-brand-primary"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                ) : null}
-                <span>{item.label}</span>
+                {item.label}
               </li>
             ))}
           </ul>
         </section>
       ) : null}
 
-      {/* Pemberitahuan Kunci BYOK Siap Dipakai Kembali */}
+      {/* BYOK Restored */}
       {isByokRestored ? (
         <div
           role="status"
           aria-live="polite"
           className="flex flex-col gap-3 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg px-4 py-3 text-xs leading-relaxed text-clinical-safe-foreground sm:flex-row sm:items-center sm:justify-between sm:text-sm"
         >
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-3">
             <CheckCircle2
               className="mt-0.5 size-4 shrink-0"
-              strokeWidth={1.75}
+              strokeWidth={1.5}
               aria-hidden="true"
             />
             <span>
@@ -291,11 +239,11 @@ export function InteractionResultsView() {
             <Button
               type="button"
               onClick={() => void handleRunCheck()}
-              className="h-10 shrink-0 gap-1.5 px-4 text-xs font-semibold"
+              className="h-9 shrink-0 gap-2 px-4 text-xs font-medium"
             >
               <ArrowLeftRight
-                className="size-3.5"
-                strokeWidth={1.75}
+                className="size-4"
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
               <span>Periksa Interaksi</span>
@@ -304,7 +252,7 @@ export function InteractionResultsView() {
         </div>
       ) : null}
 
-      {/* Gatekeeper BYOK / Kuota Harian / Error */}
+      {/* Gatekeeper Notices */}
       {showByokGate && accessNotice?.type === "byok_required" ? (
         <InteractionByokGateNotice
           message={accessNotice.message}
@@ -324,18 +272,17 @@ export function InteractionResultsView() {
       {accessNotice?.type === "error" ? (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-clinical-danger-border bg-clinical-danger-bg px-4 py-3.5 text-sm text-clinical-danger-foreground"
+          className="flex items-start gap-3 rounded-xl border border-clinical-danger-border bg-clinical-danger-bg px-4 py-3 text-sm text-clinical-danger-foreground"
         >
           <ShieldAlert
             className="mt-0.5 size-4 shrink-0"
-            strokeWidth={1.75}
+            strokeWidth={1.5}
             aria-hidden="true"
           />
           <span>{accessNotice.message}</span>
         </div>
       ) : null}
 
-      {/* State Loading dengan Skeleton & Status Progresif */}
       {isChecking ? (
         <ScreeningLoadingSkeleton
           stageText={loadingStageText}
@@ -343,9 +290,9 @@ export function InteractionResultsView() {
         />
       ) : null}
 
-      {/* Hasil Skrining Interaksi (Layar Penuh) */}
       {!isChecking && result ? (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-5">
+          {/* Moment 2 — Interaction Triage Bar */}
           <InteractionMetricBar
             result={result}
             copiedSummary={copiedSummary}
@@ -366,23 +313,23 @@ export function InteractionResultsView() {
             <section
               role="status"
               aria-live="polite"
-              className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground"
+              className="flex items-start gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-xs leading-relaxed text-text-secondary"
             >
               <Info
-                className="mt-0.5 size-4 shrink-0 text-foreground"
-                strokeWidth={1.75}
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
               <span>
                 Pemeriksaan bertahap dihentikan sebelum selesai. Sisa{" "}
-                <span className="font-mono font-semibold tabular-nums text-foreground">
+                <span className="font-mono font-medium tabular-nums text-foreground">
                   {result.pendingPairs?.length}
                 </span>{" "}
                 pasangan yang belum dicek tidak ditampilkan. Pasangan yang sudah
-                selesai telah tersimpan di cache — kembali ke daftar atau tekan{" "}
-                <strong className="font-medium text-foreground">
+                selesai tersimpan di cache — kembali ke daftar atau tekan{" "}
+                <span className="font-medium text-foreground">
                   Periksa Interaksi
-                </strong>{" "}
+                </span>{" "}
                 lagi kapan saja untuk melanjutkan.
               </span>
             </section>
@@ -392,12 +339,12 @@ export function InteractionResultsView() {
             <section
               role="status"
               aria-label="Obat yang belum dapat dipetakan"
-              className="flex flex-col gap-1.5 rounded-xl border border-clinical-warning-border bg-clinical-warning-bg p-4 text-xs text-clinical-warning-foreground"
+              className="flex flex-col gap-2 rounded-xl border border-clinical-warning-border border-l-2 border-l-clinical-warning bg-clinical-warning-bg p-4 text-xs text-clinical-warning-foreground"
             >
-              <div className="flex items-center gap-2 font-semibold">
+              <div className="flex items-center gap-2 font-medium">
                 <AlertTriangle
                   className="size-4 shrink-0"
-                  strokeWidth={1.75}
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
                 <span>
@@ -412,20 +359,20 @@ export function InteractionResultsView() {
             </section>
           ) : null}
 
-          {/* Paling Atas: Kartu Peringatan Duplikasi Zat Aktif */}
+          {/* Active Ingredient Duplications */}
           {result.duplications.length > 0 ? (
             <section
               aria-labelledby="duplikasi-heading"
               className="flex flex-col gap-3"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline justify-between gap-2">
                 <h2
                   id="duplikasi-heading"
-                  className="text-sm font-semibold uppercase tracking-wider text-clinical-danger-foreground"
+                  className="text-sm font-medium text-clinical-danger-foreground"
                 >
-                  Peringatan Duplikasi Zat Aktif
+                  Peringatan duplikasi zat aktif
                 </h2>
-                <span className="font-mono text-xs font-semibold tabular-nums text-clinical-danger-foreground">
+                <span className="font-mono text-xs tabular-nums text-clinical-danger-foreground">
                   {result.duplications.length} temuan
                 </span>
               </div>
@@ -438,24 +385,24 @@ export function InteractionResultsView() {
             </section>
           ) : null}
 
-          {/* Status Aman Ringkas bila seluruh pasangan selesai & 0 Duplikasi / 0 Signifikan */}
+          {/* All Clear Banner */}
           {showAllClearBanner ? (
             <section
               role="status"
-              className="flex items-start gap-3 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg p-4 md:p-5"
+              className="flex items-start gap-3 rounded-xl border border-clinical-safe-border border-l-2 border-l-clinical-safe bg-clinical-safe-bg p-5"
             >
               <CheckCircle2
-                className="mt-0.5 size-5 shrink-0 text-clinical-safe-foreground"
-                strokeWidth={1.75}
+                className="mt-0.5 size-4 shrink-0 text-clinical-safe-foreground"
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
               <div className="flex flex-col gap-1">
-                <h2 className="text-sm font-semibold text-clinical-safe-foreground">
+                <h2 className="text-sm font-medium text-clinical-safe-foreground">
                   Tidak Ditemukan Interaksi Klinis Bermakna
                 </h2>
                 <p className="max-w-[68ch] text-xs leading-relaxed text-foreground sm:text-sm">
                   Seluruh{" "}
-                  <span className="font-mono font-semibold tabular-nums">
+                  <span className="font-mono font-medium tabular-nums">
                     {noneInteractions.length}
                   </span>{" "}
                   pasangan zat aktif yang diperiksa tidak menunjukkan interaksi
@@ -466,20 +413,20 @@ export function InteractionResultsView() {
             </section>
           ) : null}
 
-          {/* Daftar Interaksi Terdeteksi & Belum Terverifikasi */}
+          {/* Notable Interactions */}
           {notableInteractions.length > 0 ? (
             <section
               aria-labelledby="interaksi-terdeteksi-heading"
               className="flex flex-col gap-3"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline justify-between gap-2">
                 <h2
                   id="interaksi-terdeteksi-heading"
-                  className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+                  className="text-sm font-medium text-foreground"
                 >
-                  Interaksi &amp; Verifikasi Klinis
+                  Interaksi &amp; verifikasi klinis
                 </h2>
-                <span className="font-mono text-xs font-medium tabular-nums text-muted-foreground">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
                   {notableInteractions.length} pasangan
                 </span>
               </div>
@@ -505,23 +452,22 @@ export function InteractionResultsView() {
             </section>
           ) : null}
 
-          {/* Seksi Collapsible: Pasangan Tanpa Interaksi Bermakna */}
+          {/* Collapsible None Interactions */}
           {noneInteractions.length > 0 ? (
             <section
               aria-labelledby="tanpa-interaksi-heading"
-              className="rounded-xl border border-border bg-card"
+              className="rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
             >
               <button
                 type="button"
                 onClick={() => setShowNoneSection((prev) => !prev)}
                 aria-expanded={showNoneSection}
-                className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring md:px-5"
+                className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-5 py-3 text-left transition-colors duration-150 ease-unslop outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <span className="flex items-center gap-2">
-                  <CheckCircle2
-                    className="size-4 shrink-0 text-clinical-safe-foreground"
-                    strokeWidth={1.75}
+                  <span
                     aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-clinical-safe"
                   />
                   <span
                     id="tanpa-interaksi-heading"
@@ -529,26 +475,26 @@ export function InteractionResultsView() {
                   >
                     Tidak Ditemukan Interaksi
                   </span>
-                  <span className="rounded-full border border-clinical-safe-border bg-clinical-safe-bg px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-clinical-safe-foreground">
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
                     {noneInteractions.length}
                   </span>
                 </span>
 
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                   <span>{showNoneSection ? "Tutup" : "Tampilkan"}</span>
                   <ChevronDown
                     className={cn(
-                      "size-4 transition-transform duration-150",
+                      "size-4 transition-transform duration-150 ease-unslop",
                       showNoneSection && "rotate-180",
                     )}
-                    strokeWidth={1.75}
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
                 </span>
               </button>
 
               {showNoneSection ? (
-                <div className="flex flex-col gap-2.5 border-t border-border p-4 md:p-5">
+                <div className="flex flex-col gap-3 border-t border-border p-5">
                   {noneInteractions.map((interaction) => (
                     <InteractionCard
                       key={interaction.pairKey}

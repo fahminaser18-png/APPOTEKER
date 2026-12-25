@@ -139,7 +139,7 @@ export default async function BrandDetailPage({ params }: BrandPageProps) {
   }
 
   return (
-    <AppShell mainClassName="gap-5">
+    <AppShell mainClassName="gap-6">
       <BrandDetailView data={data} />
     </AppShell>
   );

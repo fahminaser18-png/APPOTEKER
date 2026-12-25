@@ -11,16 +11,16 @@ export function DisclaimerBanner({ className }: DisclaimerBannerProps) {
       role="note"
       aria-label="Penafian klinis"
       className={cn(
-        "flex items-start gap-2.5 rounded-xl border border-clinical-info-border bg-clinical-info-bg px-3.5 py-2.5 text-xs leading-relaxed text-foreground",
+        "flex items-start gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-xs leading-relaxed text-text-secondary",
         className,
       )}
     >
       <Info
-        className="mt-0.5 size-4 shrink-0 text-clinical-info-foreground"
-        strokeWidth={1.75}
+        className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+        strokeWidth={1.5}
         aria-hidden="true"
       />
-      <p className="max-w-[68ch] text-pretty text-muted-foreground">
+      <p className="max-w-[72ch] text-pretty">
         Informasi pada Appoteker berfungsi sebagai alat bantu keputusan klinis
         (CDSS) dan edukasi kefarmasian. Seluruh keputusan terapi dan verifikasi
         dosis tetap menjadi tanggung jawab apoteker dan tenaga medis berwenang

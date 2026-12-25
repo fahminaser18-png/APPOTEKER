@@ -32,116 +32,88 @@ function AdminAccessGateCard({
     <AppShell mainClassName="gap-6">
       <section
         aria-labelledby="admin-access-heading"
-        className="flex flex-col gap-5 rounded-xl border border-border bg-card p-5 md:p-6"
+        className="flex flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
       >
-        <div className="flex items-start gap-3.5">
-          <span
-            className={
-              isForbidden
-                ? "flex size-11 shrink-0 items-center justify-center rounded-xl border border-clinical-danger-border bg-clinical-danger-bg text-clinical-danger-foreground"
-                : "flex size-11 shrink-0 items-center justify-center rounded-xl border border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground"
-            }
-          >
-            {isForbidden ? (
-              <ShieldAlert
-                className="size-5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-            ) : (
-              <Lock className="size-5" strokeWidth={1.75} aria-hidden="true" />
-            )}
-          </span>
+        <div className="flex items-start gap-3">
+          {isForbidden ? (
+            <ShieldAlert
+              className="mt-1 size-4 shrink-0 text-clinical-danger-foreground"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+          ) : (
+            <Lock
+              className="mt-1 size-4 shrink-0 text-clinical-warning-foreground"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+          )}
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <span
               className={
                 isForbidden
-                  ? "w-fit rounded-full border border-clinical-danger-border bg-clinical-danger-bg px-2.5 py-0.5 text-xs font-medium text-clinical-danger-foreground"
-                  : "w-fit rounded-full border border-clinical-warning-border bg-clinical-warning-bg px-2.5 py-0.5 text-xs font-medium text-clinical-warning-foreground"
+                  ? "font-mono text-xs text-clinical-danger-foreground"
+                  : "font-mono text-xs text-clinical-warning-foreground"
               }
             >
               {isForbidden
-                ? "Akses Ditolak"
+                ? "Akses ditolak"
                 : isUnavailable
-                  ? "Layanan Belum Siap"
-                  : "Butuh Sesi Admin"}
+                  ? "Layanan belum siap"
+                  : "Butuh sesi admin"}
             </span>
 
             <h1
               id="admin-access-heading"
-              className="text-xl font-semibold tracking-tight text-foreground md:text-2xl"
+              className="text-xl font-medium text-foreground md:text-2xl"
             >
               {isForbidden
-                ? "Halaman Khusus Apoteker Admin"
+                ? "Halaman khusus apoteker admin"
                 : isUnavailable
-                  ? "Panel Moderasi Belum Dapat Dimuat"
-                  : "Sesi Admin Diperlukan"}
+                  ? "Panel moderasi belum dapat dimuat"
+                  : "Sesi admin diperlukan"}
             </h1>
 
-            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+            <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
               {isForbidden
-                ? "Akun yang sedang aktif tidak memiliki izin untuk meninjau atau menyetujui antrean usulan merek obat lokal. Hubungi pengelola Appoteker apabila Anda memerlukan hak akses Admin."
+                ? "Akun yang sedang aktif tidak memiliki izin untuk meninjau atau menyetujui antrean usulan merek obat lokal. Hubungi pengelola Appoteker apabila Anda memerlukan hak akses admin."
                 : isUnavailable
-                  ? "Verifikasi sesi Admin sementara tidak dapat dihubungi. Silakan muat ulang halaman ini beberapa saat lagi."
-                  : "Halaman moderasi usulan merek obat lokal hanya dapat dibuka menggunakan sesi akun Admin yang terautentikasi. Masuk sebagai Admin terlebih dahulu untuk meninjau dan menerbitkan usulan merek baru."}
+                  ? "Verifikasi sesi admin sementara tidak dapat dihubungi. Silakan muat ulang halaman ini beberapa saat lagi."
+                  : "Halaman moderasi usulan merek obat lokal hanya dapat dibuka menggunakan sesi akun admin yang terautentikasi. Masuk sebagai admin terlebih dahulu untuk meninjau dan menerbitkan usulan merek baru."}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 border-t border-border pt-4">
+        <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
           {mode === "unauthenticated" ? (
             <>
-              <Button asChild className="h-11 gap-2 px-4 sm:h-10">
+              <Button asChild className="h-10 gap-2 px-4">
                 <Link href="/login?next=/admin/drugs">
-                  <LogIn
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Masuk sebagai Admin</span>
+                  <LogIn className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Masuk sebagai admin</span>
                 </Link>
               </Button>
-              <Button
-                asChild
-                variant="outline"
-                className="h-11 gap-2 px-4 sm:h-10"
-              >
+              <Button asChild variant="outline" className="h-10 gap-2 px-4">
                 <Link href="/">
-                  <ArrowLeft
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Kembali ke Pusat Informasi Obat</span>
+                  <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Kembali ke pusat informasi obat</span>
                 </Link>
               </Button>
             </>
           ) : (
             <>
-              <Button asChild className="h-11 gap-2 px-4 sm:h-10">
+              <Button asChild className="h-10 gap-2 px-4">
                 <Link href="/">
-                  <ArrowLeft
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Kembali ke Pusat Informasi Obat</span>
+                  <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Kembali ke pusat informasi obat</span>
                 </Link>
               </Button>
               {isForbidden ? (
-                <Button
-                  asChild
-                  variant="outline"
-                  className="h-11 gap-2 px-4 sm:h-10"
-                >
+                <Button asChild variant="outline" className="h-10 gap-2 px-4">
                   <Link href="/login?next=/admin/drugs">
-                    <LogIn
-                      className="size-4"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>Ganti ke Akun Admin</span>
+                    <LogIn className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Ganti ke akun admin</span>
                   </Link>
                 </Button>
               ) : null}
@@ -216,7 +188,7 @@ export default async function AdminDrugsModerationPage() {
   }
 
   return (
-    <AppShell mainClassName="gap-5">
+    <AppShell mainClassName="gap-6">
       <AdminDrugModerationWorkspace
         initialItems={pendingItems}
         initialCounts={initialCounts}

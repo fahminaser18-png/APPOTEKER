@@ -138,7 +138,7 @@ export default async function GenericDetailPage({ params }: GenericPageProps) {
   }
 
   return (
-    <AppShell mainClassName="gap-5">
+    <AppShell mainClassName="gap-6">
       <GenericDetailView data={data} />
     </AppShell>
   );

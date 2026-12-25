@@ -3,24 +3,12 @@
 import * as React from "react";
 import Link from "next/link";
 import {
-  Activity,
-  AlertCircle,
   AlertTriangle,
   ArrowRight,
-  Baby,
-  BookOpenCheck,
-  CheckCircle2,
-  ClipboardList,
   Clock,
-  FlaskConical,
-  HeartHandshake,
-  Info,
   KeyRound,
   Loader2,
-  Pill,
   RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
 } from "lucide-react";
 import {
   ClinicalNumericText,
@@ -105,39 +93,35 @@ function MonographLoadingSkeleton({
       <div
         role="status"
         aria-live="polite"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-clinical-info-border bg-clinical-info-bg px-4 py-3 text-sm text-foreground"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-5 py-4 text-sm text-foreground"
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3">
           <Loader2
             className="size-4 shrink-0 animate-spin text-brand-primary motion-reduce:animate-none"
-            strokeWidth={1.75}
+            strokeWidth={1.5}
             aria-hidden="true"
           />
           <span className="font-medium text-foreground">{statusText}</span>
         </div>
-        <span className="rounded-md border border-clinical-info-border bg-card px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-clinical-info-foreground">
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
           Tahap {safeIndex + 1}/{LAZY_CACHE_STAGES.length}
         </span>
       </div>
 
-      {/* Skeleton kartu monografi 2 kolom sesuai bentuk kartu asli (tanpa animate-pulse) */}
-      <div className="grid grid-cols-1 gap-3 md:gap-4 lg:grid-cols-2" aria-hidden="true">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-hidden="true">
         {[
-          "Indikasi Klinis",
-          "Dosis Dewasa",
-          "Dosis Anak (Pediatrik)",
-          "Penyesuaian Ginjal & Hati",
+          "Indikasi klinis",
+          "Dosis dewasa",
+          "Dosis anak (pediatrik)",
+          "Penyesuaian ginjal & hati",
         ].map((title) => (
           <div
             key={title}
-            className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 md:p-5"
+            className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 md:p-6"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                {title}
-              </span>
-              <div className="h-3.5 w-16 rounded bg-muted" />
-            </div>
+            <span className="text-sm font-medium text-muted-foreground">
+              {title}
+            </span>
             <div className="flex flex-col gap-2">
               <div className="h-4 w-11/12 rounded bg-muted" />
               <div className="h-4 w-4/5 rounded bg-muted" />
@@ -145,27 +129,6 @@ function MonographLoadingSkeleton({
             </div>
           </div>
         ))}
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 md:gap-4 lg:grid-cols-2" aria-hidden="true">
-        {["Efek Samping Umum & Serius", "Keamanan Menyusui"].map(
-          (title) => (
-            <div
-              key={title}
-              className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 md:p-5"
-            >
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                {title}
-              </span>
-              <div className="flex flex-wrap gap-2">
-                <div className="h-6 w-24 rounded-full bg-muted" />
-                <div className="h-6 w-28 rounded-full bg-muted" />
-                <div className="h-6 w-20 rounded-full bg-muted" />
-              </div>
-              <div className="h-4 w-5/6 rounded bg-muted" />
-            </div>
-          ),
-        )}
       </div>
     </div>
   );
@@ -217,57 +180,34 @@ function PregnancySafetyCard({
   const resolvedFdaUrl = details.fda.sourceUrl ?? openFdaCitation?.url ?? null;
   const fdaSummaryText = details.fda.riskSummaryId ?? details.openFdaSummary;
 
-  const HeaderIcon =
-    cardAccentTone === "danger"
-      ? ShieldAlert
-      : cardAccentTone === "warning"
-        ? AlertTriangle
-        : cardAccentTone === "safe"
-          ? ShieldCheck
-          : Info;
-
   return (
     <section
       aria-labelledby={headingId}
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border border-border bg-card",
-        cardAccentTone === "danger" && "border-l-4 border-l-clinical-danger",
-        cardAccentTone === "warning" && "border-l-4 border-l-clinical-warning",
+        "flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none",
+        cardAccentTone === "danger" && "border-l-2 border-l-clinical-danger",
+        cardAccentTone === "warning" && "border-l-2 border-l-clinical-warning",
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
-        <h2
-          id={headingId}
-          className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
-        >
-          <HeaderIcon
-            className="size-4 shrink-0 text-brand-primary"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span>Keamanan Kehamilan (TGA Australia &amp; US FDA)</span>
+      <div className="border-b border-border px-5 py-4 md:px-6">
+        <h2 id={headingId} className="text-sm font-medium text-foreground">
+          Keamanan kehamilan (TGA Australia &amp; US FDA)
         </h2>
       </div>
 
-      {/* 2 Sub-Bagian Sejajar di Desktop: TGA Australia | US FDA */}
-      <div className="grid grid-cols-1 gap-3.5 p-4 md:p-5 lg:grid-cols-2">
-        {/* Sub-bagian 1: TGA Australia */}
-        <div
-          className={cn(
-            "flex flex-col justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3.5 md:p-4",
-            tgaTone === "danger" && "border-l-4 border-l-clinical-danger",
-            tgaTone === "warning" && "border-l-4 border-l-clinical-warning",
-          )}
-        >
+      {/* Hairline-divided 2-column ledger: TGA Australia | US FDA */}
+      <div className="grid grid-cols-1 divide-y divide-border lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+        {/* Column 1: TGA Australia */}
+        <div className="flex flex-col justify-between gap-4 p-5 md:p-6">
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+              <h3 className="text-sm font-medium text-foreground">
                 TGA Australia
               </h3>
               <span
                 data-tga-status={details.category ? "available" : "unavailable"}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-semibold",
+                  "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium",
                   TONE_BADGE_CLASS[tgaTone],
                 )}
               >
@@ -288,24 +228,24 @@ function PregnancySafetyCard({
                   <ClinicalNumericText text={details.safetyStatement} />
                 </p>
               ) : (
-                <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+                <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
                   Tercatat pada basis data resmi TGA Australia sebagai Kategori{" "}
-                  <span className="font-mono font-semibold tabular-nums text-foreground">
+                  <span className="font-mono font-medium tabular-nums text-foreground">
                     {details.category}
                   </span>{" "}
                   tanpa pernyataan peringatan tambahan khusus.
                 </p>
               )
             ) : (
-              <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+              <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
                 {TGA_UNAVAILABLE_LABEL} pada basis data resmi kategori kehamilan
                 TGA Australia untuk zat aktif ini.
               </p>
             )}
 
             {showTgaRouteContextNote ? (
-              <p className="rounded-md border border-clinical-info-border bg-clinical-info-bg px-3 py-2 text-xs leading-relaxed text-clinical-info-foreground">
-                <span className="font-semibold">
+              <p className="border-l-2 border-l-brand-primary pl-3 text-xs leading-relaxed text-text-secondary">
+                <span className="font-medium text-foreground">
                   Catatan konteks rute ({resolvedRouteLabelId}):
                 </span>{" "}
                 Kategori kehamilan TGA umumnya ditetapkan berdasarkan paparan
@@ -316,24 +256,22 @@ function PregnancySafetyCard({
             ) : null}
 
             {details.entries.length > 1 ? (
-              <div className="flex flex-col gap-2 border-t border-border pt-2.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Rincian Kategori Berdasarkan Rute / Sediaan
+              <div className="flex flex-col gap-2 border-t border-border pt-3">
+                <p className="text-xs font-medium text-muted-foreground">
+                  Rincian kategori berdasarkan rute atau sediaan
                 </p>
-                <ul className="flex flex-col gap-1.5">
+                <ul className="divide-y divide-border">
                   {details.entries.map((entry, idx) => {
                     const entryTone = getTgaRiskTone(entry.category);
                     return (
                       <li
                         key={`${entry.tgaName}-${entry.category}-${idx}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
                       >
-                        <span className="font-medium text-foreground">
-                          {entry.tgaName}
-                        </span>
+                        <span className="text-foreground">{entry.tgaName}</span>
                         <span
                           className={cn(
-                            "rounded-full border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums",
+                            "rounded border px-2 py-0.5 font-mono text-xs font-medium tabular-nums",
                             TONE_BADGE_CLASS[entryTone],
                           )}
                         >
@@ -358,24 +296,15 @@ function PregnancySafetyCard({
           ) : null}
         </div>
 
-        {/* Sub-bagian 2: US FDA */}
-        <div
-          className={cn(
-            "flex flex-col justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3.5 md:p-4",
-            fdaDisplay.tone === "danger" && "border-l-4 border-l-clinical-danger",
-            fdaDisplay.tone === "warning" &&
-              "border-l-4 border-l-clinical-warning",
-          )}
-        >
+        {/* Column 2: US FDA */}
+        <div className="flex flex-col justify-between gap-4 p-5 md:p-6">
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                US FDA
-              </h3>
+              <h3 className="text-sm font-medium text-foreground">US FDA</h3>
               <span
                 data-fda-status={fdaDisplay.status}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-semibold",
+                  "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium",
                   TONE_BADGE_CLASS[fdaDisplay.tone],
                 )}
               >
@@ -391,17 +320,22 @@ function PregnancySafetyCard({
             </div>
 
             {fdaDisplay.status === "pllr" ? (
-              <p className="rounded-md border border-clinical-info-border bg-clinical-info-bg px-3 py-2 text-xs leading-relaxed text-clinical-info-foreground">
-                Sejak <span className="font-mono font-semibold tabular-nums">2015</span>,
-                US FDA mengganti kategori huruf (A/B/C/D/X) dengan ringkasan
+              <p className="border-l-2 border-l-border-strong pl-3 text-xs leading-relaxed text-text-secondary">
+                Sejak{" "}
+                <span className="font-mono font-medium tabular-nums text-foreground">
+                  2015
+                </span>
+                , US FDA mengganti kategori huruf (A/B/C/D/X) dengan ringkasan
                 risiko klinis berformat{" "}
-                <span className="font-mono font-semibold">PLLR</span>{" "}
+                <span className="font-mono font-medium text-foreground">
+                  PLLR
+                </span>{" "}
                 (Pregnancy and Lactation Labeling Rule).
               </p>
             ) : null}
 
             {fdaDisplay.status === "unavailable" ? (
-              <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+              <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
                 {FDA_UNAVAILABLE_LABEL} pada label resmi US FDA untuk zat aktif
                 ini.
               </p>
@@ -414,9 +348,9 @@ function PregnancySafetyCard({
                 <ClinicalNumericText text={details.fda.rawText} />
               </p>
             ) : (
-              <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+              <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
                 Tercatat pada label resmi US FDA sebagai Kategori{" "}
-                <span className="font-mono font-semibold tabular-nums text-foreground">
+                <span className="font-mono font-medium tabular-nums text-foreground">
                   {fdaDisplay.valueText}
                 </span>
                 .
@@ -468,15 +402,6 @@ function LactationSafetyCard({
     details.sourceType === "lactmed" ||
     Boolean(details.accessionId || details.lactMedUrl || lactMedCitation);
 
-  const StatusIcon =
-    tone === "safe"
-      ? CheckCircle2
-      : tone === "danger"
-        ? ShieldAlert
-        : tone === "warning"
-          ? AlertTriangle
-          : Info;
-
   const bodyText =
     details.summary && !isMissingReferenceText(details.summary)
       ? details.summary
@@ -488,36 +413,23 @@ function LactationSafetyCard({
     <section
       aria-labelledby={headingId}
       className={cn(
-        "flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card",
-        tone === "danger" && "border-l-4 border-l-clinical-danger",
-        tone === "warning" && "border-l-4 border-l-clinical-warning",
+        "flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none",
+        tone === "danger" && "border-l-2 border-l-clinical-danger",
+        tone === "warning" && "border-l-2 border-l-clinical-warning",
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
-        <h2
-          id={headingId}
-          className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
-        >
-          <HeartHandshake
-            className="size-4 shrink-0 text-brand-primary"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span>Keamanan Menyusui</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4 md:px-6">
+        <h2 id={headingId} className="text-sm font-medium text-foreground">
+          Keamanan Menyusui
         </h2>
 
         <span
           data-lactation-status={details.status}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-semibold",
+            "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-medium",
             TONE_BADGE_CLASS[tone],
           )}
         >
-          <StatusIcon
-            className="size-3.5 shrink-0"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
           <span>Menyusui:</span>
           <span>
             {details.status === "unavailable"
@@ -527,29 +439,29 @@ function LactationSafetyCard({
         </span>
       </div>
 
-      <div className="flex flex-1 flex-col gap-3.5 p-4 md:p-5">
+      <div className="flex flex-1 flex-col gap-4 p-5 md:p-6">
         {details.sourceType === "openfda" ? (
-          <p className="rounded-md border border-clinical-info-border bg-clinical-info-bg px-3 py-2 text-xs leading-relaxed text-clinical-info-foreground">
+          <p className="border-l-2 border-l-border-strong pl-3 text-xs leading-relaxed text-text-secondary">
             Ringkasan menyusui ini bersumber dari label resmi US FDA (openFDA)
             karena teks klinis NCBI LactMed tidak tersedia untuk zat aktif ini.
           </p>
         ) : null}
 
         {details.status === "unavailable" || !bodyText ? (
-          <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+          <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
             {LACTATION_UNAVAILABLE_LABEL} pada referensi NCBI LactMed maupun
             label resmi openFDA untuk zat aktif ini.
           </p>
         ) : (
-          <p className="max-w-[68ch] whitespace-pre-line text-sm leading-relaxed text-foreground md:text-[15px]">
+          <p className="max-w-[68ch] whitespace-pre-line text-sm leading-relaxed text-foreground">
             <ClinicalNumericText text={bodyText} />
           </p>
         )}
 
         {details.infantMonitoring ? (
-          <div className="rounded-lg border border-clinical-warning-border bg-clinical-warning-bg p-3">
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-clinical-warning-foreground">
-              Pemantauan pada Bayi Menyusu
+          <div className="rounded-lg border border-clinical-warning-border border-l-2 border-l-clinical-warning bg-clinical-warning-bg p-4">
+            <p className="mb-1 text-xs font-medium text-clinical-warning-foreground">
+              Pemantauan pada bayi menyusu
             </p>
             <p className="max-w-[68ch] text-sm leading-relaxed text-foreground">
               <ClinicalNumericText text={details.infantMonitoring} />
@@ -559,7 +471,7 @@ function LactationSafetyCard({
       </div>
 
       {showOpenFdaBadge || showLactMedBadge ? (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-4 py-3 md:px-5">
+        <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-3 md:px-6">
           {showLactMedBadge ? (
             <SourceCitationBadge
               source="NCBI LactMed"
@@ -583,19 +495,15 @@ function LactationSafetyCard({
 function ClinicalTextCard({
   id,
   title,
-  icon: Icon,
   text,
   accentTone,
+  className,
 }: {
   id: string;
   title: string;
-  icon: React.ComponentType<{
-    className?: string;
-    strokeWidth?: number;
-    "aria-hidden"?: boolean;
-  }>;
   text: string | null | undefined;
   accentTone?: "warning";
+  className?: string;
 }) {
   const missing = isMissingReferenceText(text);
 
@@ -603,33 +511,26 @@ function ClinicalTextCard({
     <section
       aria-labelledby={id}
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border border-border bg-card",
+        "flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none",
         accentTone === "warning" &&
           !missing &&
-          "border-l-4 border-l-clinical-warning",
+          "border-l-2 border-l-clinical-warning",
+        className,
       )}
     >
-      <div className="border-b border-border bg-muted/25 px-4 py-3 md:px-5">
-        <h2
-          id={id}
-          className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
-        >
-          <Icon
-            className="size-4 shrink-0 text-brand-primary"
-            strokeWidth={1.75}
-            aria-hidden={true}
-          />
-          <span>{title}</span>
+      <div className="border-b border-border px-5 py-3 md:px-6">
+        <h2 id={id} className="text-sm font-medium text-foreground">
+          {title}
         </h2>
       </div>
 
-      <div className="p-4 md:p-5">
+      <div className="p-5 md:p-6">
         {missing ? (
           <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
             {MISSING_REFERENCE_FALLBACK}
           </p>
         ) : (
-          <p className="max-w-[68ch] whitespace-pre-line text-sm leading-relaxed text-foreground md:text-[15px]">
+          <p className="max-w-[68ch] whitespace-pre-line text-sm leading-relaxed text-foreground">
             <ClinicalNumericText text={text!} />
           </p>
         )}
@@ -692,8 +593,7 @@ export function IngredientMonographView({
   const activeError =
     errorState && errorState.key === attemptKey ? errorState : null;
   const syncError = activeError?.message ?? null;
-  const stageIndex =
-    stageState.key === attemptKey ? stageState.index : 0;
+  const stageIndex = stageState.key === attemptKey ? stageState.index : 0;
   const isSyncing = !hasSyncedProfile && syncError === null;
 
   const onSyncedRef = React.useRef(onIngredientSynced);
@@ -701,7 +601,6 @@ export function IngredientMonographView({
     onSyncedRef.current = onIngredientSynced;
   }, [onIngredientSynced]);
 
-  // Pemicu Lazy Caching otomatis ketika clinical_synced_at masih null
   React.useEffect(() => {
     if (hasSyncedProfile) {
       return;
@@ -887,28 +786,23 @@ export function IngredientMonographView({
     !isMissingReferenceText(adverse.summary);
 
   return (
-    <div className="flex w-full flex-col gap-4">
-      {/* Header zat aktif per-tab (untuk obat kombinasi) */}
+    <div className="flex w-full flex-col gap-5">
+      {/* Ingredient Sub-Header (for combination tabs) */}
       {showSafetyStrip ? (
-        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 md:p-5">
+        <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] md:p-6 dark:shadow-none">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <FlaskConical
-                  className="size-4 shrink-0 text-brand-primary"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                <h2 className="text-lg font-medium text-foreground">
                   {current.inn_name}
                 </h2>
                 {isSpecificRouteGroup(effectiveRouteGroup) ? (
-                  <span className="inline-flex items-center rounded-md border border-brand-primary/30 bg-brand-primary/10 px-2 py-0.5 text-[11px] font-semibold text-brand-primary">
+                  <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-text-secondary">
                     {effectiveRouteLabelId}
                   </span>
                 ) : null}
                 {strengthText ? (
-                  <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
+                  <span className="font-mono text-xs font-medium tabular-nums text-text-secondary">
                     {strengthText}
                   </span>
                 ) : null}
@@ -932,14 +826,10 @@ export function IngredientMonographView({
             {showGenericMonographLink ? (
               <Link
                 href={`/obat/generik/${current.slug}`}
-                className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border border-border-strong bg-card px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-unslop hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none dark:border-border dark:bg-muted"
               >
-                <span>Buka Monografi Generik</span>
-                <ArrowRight
-                  className="size-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
+                <span>Buka monografi generik</span>
+                <ArrowRight className="size-4 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
               </Link>
             ) : null}
           </div>
@@ -956,20 +846,20 @@ export function IngredientMonographView({
         </div>
       ) : null}
 
-      {/* Peringatan Numeric Guardrail (Perlu Verifikasi) */}
+      {/* Numeric Guardrail Notice */}
       {hasSyncedProfile && current.needs_review ? (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg px-4 py-3 text-sm text-foreground"
+          className="flex items-start gap-3 rounded-xl border border-clinical-warning-border border-l-2 border-l-clinical-warning bg-clinical-warning-bg px-4 py-3 text-sm text-foreground"
         >
           <AlertTriangle
             className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-            strokeWidth={1.75}
+            strokeWidth={1.5}
             aria-hidden="true"
           />
-          <div className="flex flex-col gap-0.5">
-            <p className="font-semibold text-clinical-warning-foreground">
-              Perlu Verifikasi Angka Dosis oleh Apoteker
+          <div className="flex flex-col gap-1">
+            <p className="font-medium text-clinical-warning-foreground">
+              Perlu verifikasi angka dosis oleh apoteker
             </p>
             <p className="max-w-[68ch] text-xs leading-relaxed text-foreground">
               Sebagian angka dosis pada ringkasan ini ditandai untuk diperiksa
@@ -980,10 +870,9 @@ export function IngredientMonographView({
         </div>
       ) : null}
 
-      {/* Bagian Suplemen (mis. Sediaan & Kekuatan Lazim pada halaman Generik) */}
       {supplementarySection}
 
-      {/* State 1: Sedang mengambil profil klinis via Lazy Caching */}
+      {/* State 1: Syncing */}
       {!hasSyncedProfile && isSyncing ? (
         <>
           <MonographLoadingSkeleton
@@ -1002,50 +891,50 @@ export function IngredientMonographView({
         </>
       ) : null}
 
-      {/* State 2: Gagal / butuh BYOK / kuota harian habis -> tampilkan panduan + data TGA/FDA yang sudah ada */}
+      {/* State 2: Failed / BYOK / Quota */}
       {!hasSyncedProfile && !isSyncing ? (
         <div className="flex flex-col gap-4">
           <div
             role="alert"
-            className="flex flex-col gap-3 rounded-xl border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg p-4 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-3 rounded-xl border border-clinical-warning-border border-l-2 border-l-clinical-warning bg-clinical-warning-bg p-4 sm:flex-row sm:items-center sm:justify-between"
           >
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-start gap-3">
               {activeError?.kind === "byok_required" ? (
                 <KeyRound
                   className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                  strokeWidth={1.75}
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               ) : activeError?.kind === "quota_exceeded" ? (
                 <Clock
                   className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                  strokeWidth={1.75}
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               ) : (
                 <AlertTriangle
                   className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                  strokeWidth={1.75}
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               )}
               <div className="flex flex-col gap-1">
-                <p className="text-sm font-semibold text-clinical-warning-foreground">
+                <p className="text-sm font-medium text-clinical-warning-foreground">
                   {activeError?.kind === "byok_required"
-                    ? "Kunci API Gemini (BYOK) Diperlukan"
+                    ? "Kunci API Gemini (BYOK) diperlukan"
                     : activeError?.kind === "quota_exceeded"
-                      ? `Kuota Harian Fitur Tercapai (${activeError.limit ?? 3}/${activeError.limit ?? 3})`
+                      ? `Kuota harian fitur tercapai (${activeError.limit ?? 3}/${activeError.limit ?? 3})`
                       : "Profil klinis lengkap belum termuat"}
                 </p>
                 {activeError?.kind === "quota_exceeded" ? (
                   <p className="max-w-[68ch] text-xs leading-relaxed text-foreground">
                     Kuota{" "}
-                    <span className="font-mono font-semibold tabular-nums">
+                    <span className="font-mono font-medium tabular-nums">
                       {activeError.limit ?? 3}/{activeError.limit ?? 3}
                     </span>{" "}
                     untuk fitur Info Obat hari ini telah terpakai dan akan
                     direset otomatis pukul{" "}
-                    <span className="font-mono font-semibold tabular-nums">
+                    <span className="font-mono font-medium tabular-nums">
                       {activeError.resetAt ?? "00:00 WIB"}
                     </span>
                     . Data keamanan kehamilan yang sudah tersimpan tetap dapat
@@ -1065,14 +954,10 @@ export function IngredientMonographView({
                 <Button
                   type="button"
                   onClick={() => openByokModal(activeError.message)}
-                  className="h-10 gap-2 px-4"
+                  className="h-9 gap-2 px-4"
                 >
-                  <KeyRound
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Atur API Key (BYOK)</span>
+                  <KeyRound className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Atur API key (BYOK)</span>
                 </Button>
               ) : null}
 
@@ -1081,14 +966,10 @@ export function IngredientMonographView({
                   type="button"
                   variant="outline"
                   onClick={() => setRetryCounter((n) => n + 1)}
-                  className="h-10 gap-2 px-3.5"
+                  className="h-9 gap-2 px-4"
                 >
-                  <RefreshCw
-                    className="size-4"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Muat Ulang Referensi</span>
+                  <RefreshCw className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Muat ulang referensi</span>
                 </Button>
               ) : null}
             </div>
@@ -1104,82 +985,76 @@ export function IngredientMonographView({
         </div>
       ) : null}
 
-      {/* State 3: Profil klinis lengkap sudah tersedia */}
+      {/* State 3: Synced Full Monograph — Asymmetric Editorial Proportions */}
       {hasSyncedProfile ? (
         <>
-          {/* Indikasi & Dosis (2 Kolom Desktop, 1 Kolom Mobile) */}
-          <div className="grid grid-cols-1 gap-3 md:gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <ClinicalTextCard
               id={`indikasi-${current.id}`}
-              title="Indikasi Klinis"
-              icon={ClipboardList}
+              title="Indikasi klinis"
               text={current.indications}
+              className="lg:col-span-5"
             />
             <ClinicalTextCard
               id={`dosis-dewasa-${current.id}`}
-              title="Dosis Dewasa"
-              icon={Pill}
+              title="Dosis dewasa"
               text={current.adult_dosing}
+              className="lg:col-span-7"
             />
             <ClinicalTextCard
               id={`dosis-anak-${current.id}`}
-              title="Dosis Anak (Pediatrik)"
-              icon={Baby}
+              title="Dosis anak (pediatrik)"
               text={current.pediatric_dosing}
+              className="lg:col-span-6"
             />
             <ClinicalTextCard
               id={`penyesuaian-ginjal-hati-${current.id}`}
-              title="Penyesuaian Ginjal & Hati"
-              icon={Activity}
+              title="Penyesuaian ginjal & hati"
               text={current.renal_hepatic_adjustment}
               accentTone="warning"
+              className="lg:col-span-6"
             />
           </div>
 
-          {/* Efek Samping Umum & Serius */}
+          {/* Adverse Effects */}
           <section
             aria-labelledby={`efek-samping-${current.id}`}
-            className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+            className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
           >
-            <div className="border-b border-border bg-muted/25 px-4 py-3 md:px-5">
+            <div className="border-b border-border px-5 py-3 md:px-6">
               <h2
                 id={`efek-samping-${current.id}`}
-                className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+                className="text-sm font-medium text-foreground"
               >
-                <AlertCircle
-                  className="size-4 shrink-0 text-brand-primary"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span>Efek Samping Umum &amp; Serius</span>
+                Efek samping umum &amp; serius
               </h2>
             </div>
 
-            <div className="p-4 md:p-5">
+            <div className="p-5 md:p-6">
               {!hasAdverseData ? (
                 <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
                   {MISSING_REFERENCE_FALLBACK}
                 </p>
               ) : (
-                <div className="flex flex-col gap-3.5">
+                <div className="flex flex-col gap-4">
                   {adverse.summary && !isMissingReferenceText(adverse.summary) ? (
-                    <p className="max-w-[68ch] text-sm leading-relaxed text-foreground md:text-[15px]">
+                    <p className="max-w-[68ch] text-sm leading-relaxed text-foreground">
                       <ClinicalNumericText text={adverse.summary} />
                     </p>
                   ) : null}
 
                   {adverse.common.length > 0 || adverse.serious.length > 0 ? (
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3.5">
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                          Efek Samping Umum
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-4">
+                        <h3 className="text-xs font-medium text-text-secondary">
+                          Efek samping umum
                         </h3>
                         {adverse.common.length > 0 ? (
-                          <ul className="flex flex-wrap gap-1.5">
+                          <ul className="flex flex-wrap gap-2">
                             {adverse.common.map((item, idx) => (
                               <li
                                 key={`${item}-${idx}`}
-                                className="rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground"
+                                className="rounded border border-border bg-card px-2 py-1 text-xs text-foreground"
                               >
                                 {item}
                               </li>
@@ -1187,36 +1062,31 @@ export function IngredientMonographView({
                           </ul>
                         ) : (
                           <p className="text-xs text-muted-foreground">
-                            Tidak dirinci secara terpisah pada referensi.
+                            Tidak dirinci secara terpisah pada referensi
                           </p>
                         )}
                       </div>
 
                       <div
                         className={cn(
-                          "flex flex-col gap-2 rounded-lg border p-3.5",
+                          "flex flex-col gap-3 rounded-lg border p-4",
                           adverse.serious.length > 0
-                            ? "border-clinical-danger-border border-l-4 border-l-clinical-danger bg-clinical-danger-bg"
+                            ? "border-clinical-danger-border border-l-2 border-l-clinical-danger bg-clinical-danger-bg"
                             : "border-border bg-muted/40",
                         )}
                       >
                         <h3
                           className={cn(
-                            "inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider",
+                            "text-xs font-medium",
                             adverse.serious.length > 0
                               ? "text-clinical-danger-foreground"
-                              : "text-muted-foreground",
+                              : "text-text-secondary",
                           )}
                         >
-                          <ShieldAlert
-                            className="size-3.5 shrink-0"
-                            strokeWidth={1.75}
-                            aria-hidden="true"
-                          />
-                          <span>Efek Samping Serius &amp; Peringatan</span>
+                          Efek samping serius &amp; peringatan
                         </h3>
                         {adverse.serious.length > 0 ? (
-                          <ul className="flex flex-col gap-1.5 text-xs leading-relaxed text-foreground">
+                          <ul className="flex flex-col gap-2 text-xs leading-relaxed text-foreground">
                             {adverse.serious.map((item, idx) => (
                               <li
                                 key={`${item}-${idx}`}
@@ -1234,8 +1104,8 @@ export function IngredientMonographView({
                           </ul>
                         ) : (
                           <p className="text-xs text-muted-foreground">
-                            Tidak ada peringatan reaksi serius khusus yang
-                            tercatat pada ringkasan referensi.
+                            Tidak ada peringatan reaksi serius khusus pada
+                            ringkasan referensi
                           </p>
                         )}
                       </div>
@@ -1246,7 +1116,7 @@ export function IngredientMonographView({
             </div>
           </section>
 
-          {/* Keamanan Kehamilan (TGA Australia & US FDA — Full-Width 2 Sub-Bagian) */}
+          {/* Pregnancy Safety (TGA + FDA) */}
           <PregnancySafetyCard
             idPrefix={current.id}
             pregnancyProfile={current.pregnancy_profile}
@@ -1255,53 +1125,50 @@ export function IngredientMonographView({
             routeLabelId={effectiveRouteLabelId}
           />
 
-          {/* Menyusui (LactMed / openFDA Fallback) & Referensi Sitasi (2 Kolom Desktop) */}
-          <div className="grid grid-cols-1 gap-3 md:gap-4 lg:grid-cols-2">
-            <LactationSafetyCard
-              idPrefix={current.id}
-              lactationProfile={current.lactation_profile}
-              sourceCitations={current.source_citations}
-            />
+          {/* Lactation (7 col) + Citations (5 col) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <LactationSafetyCard
+                idPrefix={current.id}
+                lactationProfile={current.lactation_profile}
+                sourceCitations={current.source_citations}
+              />
+            </div>
 
             <section
               aria-labelledby={`sitasi-${current.id}`}
-              className="flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card"
+              className="flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] lg:col-span-5 dark:shadow-none"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
+              <div className="border-b border-border px-5 py-4 md:px-6">
                 <h2
                   id={`sitasi-${current.id}`}
-                  className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+                  className="text-sm font-medium text-foreground"
                 >
-                  <BookOpenCheck
-                    className="size-4 shrink-0 text-brand-primary"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Referensi &amp; Sitasi Klinis</span>
+                  Referensi &amp; sitasi klinis
                 </h2>
               </div>
 
-              <div className="flex-1 p-4 md:p-5">
+              <div className="flex-1 p-5 md:p-6">
                 {current.source_citations.length > 0 ? (
                   <SourceCitationList citations={current.source_citations} />
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Tautan referensi primer akan ditampilkan setelah sinkronisasi
-                    monografi selesai.
+                    Tautan referensi primer tampil setelah sinkronisasi
+                    monografi selesai
                   </p>
                 )}
               </div>
 
               {syncDateLabel ? (
-                <div className="flex items-center gap-1.5 border-t border-border bg-muted/20 px-4 py-3 text-xs text-muted-foreground md:px-5">
+                <div className="flex items-center gap-2 border-t border-border px-5 py-3 text-xs text-muted-foreground md:px-6">
                   <Clock
-                    className="size-3.5 shrink-0"
-                    strokeWidth={1.75}
+                    className="size-4 shrink-0"
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
                   <span>
-                    Pembaruan referensi:{" "}
-                    <span className="font-mono font-medium tabular-nums text-foreground">
+                    Diperbarui{" "}
+                    <span className="font-mono tabular-nums text-foreground">
                       {syncDateLabel}
                     </span>
                   </span>
@@ -1312,33 +1179,28 @@ export function IngredientMonographView({
         </>
       ) : null}
 
-      {/* Referensi & Sitasi Klinis saat profil belum tersinkronisasi */}
+      {/* Unsynced Citations */}
       {!hasSyncedProfile ? (
         <section
           aria-labelledby={`sitasi-${current.id}`}
-          className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+          className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
+          <div className="border-b border-border px-5 py-4 md:px-6">
             <h2
               id={`sitasi-${current.id}`}
-              className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+              className="text-sm font-medium text-foreground"
             >
-              <BookOpenCheck
-                className="size-4 shrink-0 text-brand-primary"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Referensi &amp; Sitasi Klinis</span>
+              Referensi &amp; sitasi klinis
             </h2>
           </div>
 
-          <div className="p-4 md:p-5">
+          <div className="p-5 md:p-6">
             {current.source_citations.length > 0 ? (
               <SourceCitationList citations={current.source_citations} />
             ) : (
               <p className="text-xs text-muted-foreground">
-                Tautan referensi primer akan ditampilkan setelah sinkronisasi
-                monografi selesai.
+                Tautan referensi primer tampil setelah sinkronisasi monografi
+                selesai
               </p>
             )}
           </div>

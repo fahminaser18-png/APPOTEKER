@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { FlaskConical } from "lucide-react";
 import { formatStrength } from "@/components/clinical/clinical-helpers";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
@@ -63,7 +62,7 @@ export function DrugCombinationTabs({
         <TabsList
           variant="line"
           aria-label="Daftar zat aktif penyusun obat kombinasi"
-          className="h-auto w-max min-w-full justify-start gap-1 rounded-none bg-transparent p-0"
+          className="h-auto w-max min-w-full justify-start gap-2 rounded-none bg-transparent p-0"
         >
           {ingredients.map((item) => {
             const strength =
@@ -74,16 +73,11 @@ export function DrugCombinationTabs({
               <TabsTrigger
                 key={item.id}
                 value={item.id}
-                className="min-h-11 flex-none gap-2 rounded-none px-3.5 py-2.5 text-sm font-medium text-muted-foreground after:bottom-0 after:h-0.5 data-active:text-brand-primary"
+                className="min-h-10 flex-none gap-2 rounded-none px-3 py-2 text-sm font-medium text-text-secondary after:bottom-0 after:h-0.5 data-active:text-foreground"
               >
-                <FlaskConical
-                  className="size-4 shrink-0"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
                 <span>{item.innName}</span>
                 {strength ? (
-                  <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground">
+                  <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">
                     {strength}
                   </span>
                 ) : null}

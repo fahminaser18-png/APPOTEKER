@@ -1,12 +1,4 @@
-import {
-  AlertTriangle,
-  BadgeCheck,
-  CheckCircle2,
-  Info,
-  Pill,
-  ShieldAlert,
-  ShieldCheck,
-} from "lucide-react";
+import { AlertTriangle, ShieldAlert } from "lucide-react";
 import {
   TGA_UNAVAILABLE_LABEL,
   formatStrength,
@@ -20,27 +12,16 @@ import {
 import { cn } from "@/lib/utils";
 
 export interface ClinicalSafetyStripProps {
-  /** Kategori kehamilan TGA (mis. "A", "B1", "B2", "B3", "C", "D", "X") */
   tgaCategory?: string | null;
-  /** Profil kehamilan US FDA (legacy_letter A/B/C/D/X, pllr, atau unavailable) */
   fdaPregnancy?: FdaPregnancySummary | null;
-  /** Ringkasan keamanan menyusui LactMed (mis. "Aman", "Waspada", "Hindari", "Data Terbatas") */
   lactationLevel?: string | null;
-  /** Bentuk sediaan obat (mis. "Tablet", "Sirup", "Kapsul") */
   dosageForm?: string | null;
-  /** Nilai angka kekuatan sediaan (mis. 500) */
   strengthValue?: number | null;
-  /** Satuan kekuatan sediaan (mis. "mg", "mg/5 mL") */
   strengthUnit?: string | null;
-  /** Teks kekuatan sediaan siap pakai (menggantikan strengthValue + strengthUnit bila diisi) */
   strengthText?: string | null;
-  /** Daftar nama referensi terverifikasi (mis. ["openFDA", "LactMed", "TGA"]) */
   verifiedSources?: string[];
-  /** Label kustom status sumber terverifikasi */
   verifiedLabel?: string | null;
-  /** Menandai bila hasil ringkasan klinis perlu verifikasi ulang apoteker */
   needsReview?: boolean;
-  /** Sembunyikan pill yang datanya kosong (berguna untuk ringkasan kartu pencarian) */
   compact?: boolean;
   className?: string;
 }
@@ -55,51 +36,38 @@ const TONE_CLASS_MAP: Record<ClinicalRiskTone, string> = {
   neutral: "border-border bg-muted text-muted-foreground",
 };
 
-function RiskIcon({ tone }: { tone: ClinicalRiskTone }) {
-  switch (tone) {
-    case "safe":
-      return (
-        <ShieldCheck
-          className="size-3.5 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      );
-    case "warning":
-      return (
-        <AlertTriangle
-          className="size-3.5 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      );
-    case "danger":
-      return (
-        <ShieldAlert
-          className="size-3.5 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      );
-    case "info":
-      return (
-        <BadgeCheck
-          className="size-3.5 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      );
-    default:
-      return (
-        <Info
-          className="size-3.5 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      );
+const DOT_CLASS_MAP: Record<ClinicalRiskTone, string> = {
+  safe: "bg-clinical-safe",
+  warning: "bg-clinical-warning",
+  danger: "bg-clinical-danger",
+  info: "bg-clinical-info",
+  neutral: "bg-muted-foreground/50",
+};
+
+function SafetyMarker({ tone }: { tone: ClinicalRiskTone }) {
+  if (tone === "danger") {
+    return (
+      <ShieldAlert className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+    );
   }
+  if (tone === "warning") {
+    return (
+      <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS_MAP[tone])}
+    />
+  );
 }
 
+/**
+ * Moment 1 — Pharmacopoeial Drug Safety Ledger.
+ * Calibrated structured cells (rounded-md, hairline borders, quiet dots for calm/safe states,
+ * icons strictly reserved for warning/danger signals so critical risks stand out immediately).
+ */
 export function ClinicalSafetyStrip({
   tgaCategory,
   fdaPregnancy,
@@ -140,19 +108,19 @@ export function ClinicalSafetyStrip({
       ? `Terverifikasi: ${cleanSources.slice(0, 3).join(" · ")}`
       : null);
 
-  // Kategori TGA WAJIB selalu tampil (termasuk state netral "Data tidak tersedia" saat null)
   const showTga = true;
-  // US FDA selalu tampil pada halaman detail (!compact), dan pada kartu pencarian bila sudah tersinkronisasi
   const showFda =
     !compact ||
     Boolean(
       fdaPregnancy &&
         (fdaDisplay.status !== "unavailable" || fdaPregnancy.isSynced),
     );
-  // Menyusui selalu tampil pada halaman detail (!compact), dan pada kartu pencarian bila status tersedia
   const showLactation = !compact || lactationDisplay.status !== "unavailable";
   const showVerified =
     needsReview || Boolean(resolvedVerifiedText) || !compact;
+
+  const cellBase =
+    "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-none font-normal";
 
   return (
     <div
@@ -165,15 +133,12 @@ export function ClinicalSafetyStrip({
         <span
           role="listitem"
           data-tga-status={normalizedTga ? "available" : "unavailable"}
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
-            TONE_CLASS_MAP[tgaTone],
-          )}
+          className={cn(cellBase, TONE_CLASS_MAP[tgaTone])}
         >
-          <RiskIcon tone={tgaTone} />
-          <span>TGA Hamil:</span>
+          <SafetyMarker tone={tgaTone} />
+          <span className="opacity-85">TGA Hamil:</span>
           {normalizedTga ? (
-            <span className="font-mono font-semibold tabular-nums">
+            <span className="font-mono font-medium tabular-nums">
               {normalizedTga}
             </span>
           ) : (
@@ -182,18 +147,15 @@ export function ClinicalSafetyStrip({
         </span>
       ) : null}
 
-      {/* 2. US FDA Hamil (Legacy Letter A/B/C/D/X, PLLR, atau Data tidak tersedia) */}
+      {/* 2. US FDA Hamil */}
       {showFda ? (
         <span
           role="listitem"
           data-fda-status={fdaDisplay.status}
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
-            TONE_CLASS_MAP[fdaDisplay.tone],
-          )}
+          className={cn(cellBase, TONE_CLASS_MAP[fdaDisplay.tone])}
         >
-          <RiskIcon tone={fdaDisplay.tone} />
-          <span>FDA Hamil:</span>
+          <SafetyMarker tone={fdaDisplay.tone} />
+          <span className="opacity-85">FDA Hamil:</span>
           {fdaDisplay.isMonoCode ? (
             <span className="font-mono font-semibold tabular-nums">
               {fdaDisplay.valueText}
@@ -204,51 +166,32 @@ export function ClinicalSafetyStrip({
         </span>
       ) : null}
 
-      {/* 3. Menyusui (NCBI LactMed / fallback openFDA) */}
+      {/* 3. Menyusui */}
       {showLactation ? (
         <span
           role="listitem"
           data-lactation-status={lactationDisplay.status}
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
-            TONE_CLASS_MAP[lactationTone],
-          )}
+          className={cn(cellBase, TONE_CLASS_MAP[lactationTone])}
         >
-          {lactationTone === "safe" ? (
-            <CheckCircle2
-              className="size-3.5 shrink-0"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          ) : lactationTone === "info" ? (
-            <Info
-              className="size-3.5 shrink-0"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          ) : (
-            <RiskIcon tone={lactationTone} />
-          )}
-          <span>Menyusui:</span>
+          <SafetyMarker tone={lactationTone} />
+          <span className="opacity-85">Menyusui:</span>
           {lactationDisplay.status === "unavailable" ? (
             <span>{lactationDisplay.valueText}</span>
           ) : (
-            <span className="font-semibold">{lactationDisplay.valueText}</span>
+            <span className="font-medium">{lactationDisplay.valueText}</span>
           )}
         </span>
       ) : null}
 
-      {/* 3. Sediaan & Kekuatan */}
+      {/* 4. Sediaan & Kekuatan */}
       {hasFormOrStrength ? (
         <span
           role="listitem"
-          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-xs leading-none font-medium text-foreground"
+          className={cn(
+            cellBase,
+            "border-border bg-card text-text-secondary",
+          )}
         >
-          <Pill
-            className="size-3.5 shrink-0 text-muted-foreground"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
           {cleanDosageForm ? <span>{cleanDosageForm}</span> : null}
           {cleanDosageForm && resolvedStrength ? (
             <span aria-hidden="true" className="text-muted-foreground">
@@ -256,59 +199,46 @@ export function ClinicalSafetyStrip({
             </span>
           ) : null}
           {resolvedStrength ? (
-            <span className="font-mono font-semibold tabular-nums">
+            <span className="font-mono font-medium tabular-nums text-foreground">
               {resolvedStrength}
             </span>
           ) : null}
         </span>
       ) : null}
 
-      {/* 4. Sumber Terverifikasi / Perlu Verifikasi */}
+      {/* 5. Sumber Terverifikasi / Perlu Verifikasi */}
       {showVerified ? (
         needsReview ? (
           <span
             role="listitem"
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
-              TONE_CLASS_MAP.warning,
-            )}
+            className={cn(cellBase, TONE_CLASS_MAP.warning)}
           >
             <AlertTriangle
               className="size-3.5 shrink-0"
-              strokeWidth={1.75}
+              strokeWidth={1.5}
               aria-hidden="true"
             />
-            <span>Perlu Verifikasi</span>
+            <span className="font-medium">Perlu verifikasi</span>
           </span>
         ) : resolvedVerifiedText ? (
           <span
             role="listitem"
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
-              TONE_CLASS_MAP.info,
+              cellBase,
+              "border-border bg-transparent text-muted-foreground",
             )}
           >
-            <BadgeCheck
-              className="size-3.5 shrink-0"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
             <span>{resolvedVerifiedText}</span>
           </span>
         ) : (
           <span
             role="listitem"
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs leading-none font-medium",
-              TONE_CLASS_MAP.info,
+              cellBase,
+              "border-border bg-transparent text-muted-foreground",
             )}
           >
-            <BadgeCheck
-              className="size-3.5 shrink-0"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>Sumber Terverifikasi</span>
+            <span>Sumber terverifikasi</span>
           </span>
         )
       ) : null}

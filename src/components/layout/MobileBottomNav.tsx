@@ -19,11 +19,11 @@ export function MobileBottomNav({ className }: MobileBottomNavProps) {
     <nav
       aria-label="Navigasi bawah seluler"
       className={cn(
-        "fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xs md:hidden",
+        "fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden",
         className,
       )}
     >
-      <ul className="grid h-16 w-full grid-cols-5 items-center px-1">
+      <ul className="grid h-16 w-full grid-cols-5 items-center px-2">
         {MOBILE_BOTTOM_NAV_ITEMS.map((item) => {
           const active = isNavItemActive(pathname, item);
           const Icon = item.icon;
@@ -38,24 +38,20 @@ export function MobileBottomNav({ className }: MobileBottomNavProps) {
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   aria-label="Scan Resep"
-                  className="group flex min-h-11 min-w-12 flex-col items-center justify-center gap-0.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-h-11 w-full flex-col items-center justify-center gap-1 rounded-lg px-1 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <span
                     className={cn(
-                      "-mt-4 flex size-11 items-center justify-center rounded-xl border-2 border-card bg-brand-primary text-primary-foreground transition-colors group-hover:bg-brand-hover group-active:translate-y-px",
+                      "flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground transition-colors duration-150 ease-unslop",
                       active && "ring-2 ring-brand-primary/30",
                     )}
                   >
-                    <Icon
-                      className="size-5"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
+                    <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
                   </span>
                   <span
                     className={cn(
-                      "text-[11px] leading-none font-semibold",
-                      active ? "text-brand-primary" : "text-foreground",
+                      "text-xs leading-none font-medium",
+                      active ? "text-foreground" : "text-text-secondary",
                     )}
                   >
                     {item.shortLabel}
@@ -74,13 +70,9 @@ export function MobileBottomNav({ className }: MobileBottomNavProps) {
                 <span
                   role="link"
                   aria-disabled="true"
-                  className="flex min-h-11 w-full cursor-not-allowed flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] leading-none font-medium text-muted-foreground/50 select-none"
+                  className="flex min-h-11 w-full cursor-not-allowed flex-col items-center justify-center gap-1 rounded-lg px-1 py-1 text-xs leading-none text-muted-foreground/50 select-none"
                 >
-                  <Icon
-                    className="size-5 shrink-0"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <Icon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                   <span className="truncate">{item.shortLabel}</span>
                 </span>
               </li>
@@ -96,17 +88,13 @@ export function MobileBottomNav({ className }: MobileBottomNavProps) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex min-h-11 w-full flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] leading-none font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex min-h-11 w-full flex-col items-center justify-center gap-1 rounded-lg px-1 py-1 text-xs leading-none font-medium transition-colors duration-150 ease-unslop outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   active
                     ? "text-brand-primary"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <Icon
-                  className="size-5 shrink-0"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
+                <Icon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 <span className="truncate">{item.shortLabel}</span>
               </Link>
             </li>

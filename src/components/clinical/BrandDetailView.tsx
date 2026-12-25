@@ -2,18 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Building2,
-  ChevronRight,
-  FileText,
-  FlaskConical,
-  Hash,
-  Layers,
-  Package,
-  Pill,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import {
   CatalogSourceBadge,
   ClinicalSafetyStrip,
@@ -138,27 +127,24 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
     product.manufacturer
       ? {
           id: "manufacturer",
-          label: "Industri Farmasi",
+          label: "Industri farmasi",
           value: product.manufacturer,
-          icon: Building2,
           mono: false,
         }
       : null,
     product.dosage_form
       ? {
           id: "dosage_form",
-          label: "Bentuk Sediaan",
+          label: "Bentuk sediaan",
           value: product.dosage_form,
-          icon: Pill,
           mono: false,
         }
       : null,
     formattedStrengths.length > 0
       ? {
           id: "strength",
-          label: "Kekuatan Sediaan",
+          label: "Kekuatan sediaan",
           value: formattedStrengths.join(" + "),
-          icon: FlaskConical,
           mono: true,
         }
       : null,
@@ -167,7 +153,6 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           id: "packaging",
           label: "Kemasan",
           value: product.packaging,
-          icon: Package,
           mono: false,
         }
       : null,
@@ -176,7 +161,6 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           id: "nie_bpom",
           label: "NIE BPOM",
           value: product.nie_bpom,
-          icon: FileText,
           mono: true,
         }
       : null,
@@ -185,7 +169,6 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           id: "kfa_code",
           label: "Kode KFA",
           value: product.kfa_code,
-          icon: Hash,
           mono: true,
         }
       : null,
@@ -203,83 +186,52 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
             : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5";
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5">
-      {/* Breadcrumb & Aksi Kembali */}
-      <nav
-        aria-label="Navigasi lokasi halaman"
-        className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
-      >
-        <ol className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <li>
-            <Link
-              href="/"
-              className="inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              <ArrowLeft
-                className="size-3.5 shrink-0"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Pusat Informasi Obat</span>
-            </Link>
-          </li>
-          <li aria-hidden="true">
-            <ChevronRight className="size-3.5" strokeWidth={1.75} />
-          </li>
-          <li>
-            <Link
-              href="/?mode=brand"
-              className="rounded-sm hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              Mode Merek
-            </Link>
-          </li>
-          <li aria-hidden="true">
-            <ChevronRight className="size-3.5" strokeWidth={1.75} />
-          </li>
-          <li
-            aria-current="page"
-            className="truncate font-medium text-foreground"
-          >
-            {product.brand_name}
-          </li>
-        </ol>
+    <div className="flex w-full flex-1 flex-col gap-6">
+      {/* Quiet Single Back Link (no duplicated desktop breadcrumb trail) */}
+      <nav aria-label="Navigasi kembali" className="flex items-center">
+        <Link
+          href="/?mode=brand"
+          className="inline-flex h-8 items-center gap-2 rounded-lg text-sm text-text-secondary transition-colors duration-150 ease-unslop hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        >
+          <ArrowLeft className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+          <span>Kembali ke pencarian merek</span>
+        </Link>
       </nav>
 
-      {/* Header Obat + Metadata Hairline Grid + ClinicalSafetyStrip (Aturan 3 Detik) */}
+      {/* Monograph Header + Hairline Metadata Ledger + Drug Safety Strip */}
       <section
         aria-labelledby="brand-detail-heading"
-        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
       >
-        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between md:p-5">
+        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:justify-between md:p-6">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <h1
                 id="brand-detail-heading"
-                className="text-balance text-2xl font-semibold tracking-tight text-foreground md:text-3xl"
+                className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]"
               >
                 {product.brand_name}
               </h1>
-              {product.is_generic_branded ? (
-                <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                  Generik Berlogo
+              {hasSpecificBrandRoute ? (
+                <span className="inline-flex items-center rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium text-foreground">
+                  {inferredRouteLabelId}
                 </span>
               ) : null}
-              {hasSpecificBrandRoute ? (
-                <span className="inline-flex items-center rounded-md border border-brand-primary/35 bg-brand-primary/10 px-2.5 py-0.5 text-xs font-semibold text-brand-primary">
-                  {inferredRouteLabelId}
+              {product.is_generic_branded ? (
+                <span className="text-xs text-muted-foreground">
+                  Generik berlogo
                 </span>
               ) : null}
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-3">
             <CatalogSourceBadge
               sourceType={product.source_type}
               sourceOrigin={product.source_origin}
               sourceUrl={product.source_url}
             />
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 text-xs text-text-secondary">
               <span
                 aria-hidden="true"
                 className={
@@ -293,43 +245,35 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           </div>
         </div>
 
-        {/* Metadata Terstruktur Hairline Key-Value Grid */}
+        {/* Hairline Metadata Ledger */}
         {metadataItems.length > 0 ? (
           <dl
             className={`grid gap-px border-t border-border bg-border ${metadataGridColsClass}`}
           >
-            {metadataItems.map((meta) => {
-              const Icon = meta.icon;
-              return (
-                <div
-                  key={meta.id}
-                  className="flex flex-col gap-1 bg-background px-4 py-3 md:px-5"
+            {metadataItems.map((meta) => (
+              <div
+                key={meta.id}
+                className="flex flex-col gap-1 bg-card px-5 py-3 md:px-6"
+              >
+                <dt className="text-xs font-normal text-muted-foreground">
+                  {meta.label}
+                </dt>
+                <dd
+                  className={
+                    meta.mono
+                      ? "font-mono text-sm font-medium tabular-nums text-foreground"
+                      : "text-sm font-normal text-foreground"
+                  }
                 >
-                  <dt className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <Icon
-                      className="size-3.5 shrink-0 text-brand-primary"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>{meta.label}</span>
-                  </dt>
-                  <dd
-                    className={
-                      meta.mono
-                        ? "font-mono text-xs font-semibold tabular-nums text-foreground md:text-sm"
-                        : "text-xs font-medium text-foreground md:text-sm"
-                    }
-                  >
-                    {meta.value}
-                  </dd>
-                </div>
-              );
-            })}
+                  {meta.value}
+                </dd>
+              </div>
+            ))}
           </dl>
         ) : null}
 
-        {/* ClinicalSafetyStrip tepat di bawah header obat (DESIGN.md §5.1) */}
-        <div className="border-t border-border bg-card px-4 py-3.5 md:px-5">
+        {/* Drug Safety Ledger */}
+        <div className="border-t border-border bg-muted/30 px-5 py-4 md:px-6">
           <ClinicalSafetyStrip
             tgaCategory={topTgaCategory}
             fdaPregnancy={topFdaPregnancy}
@@ -340,10 +284,9 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
             verifiedSources={topVerifiedSources}
           />
           {isCombination ? (
-            <p className="mt-2 text-xs text-muted-foreground">
-              Ringkasan keamanan di atas mencerminkan kategori risiko paling
-              ketat di antara{" "}
-              <span className="font-mono font-semibold tabular-nums text-foreground">
+            <p className="mt-2 text-xs leading-relaxed text-text-secondary">
+              Ringkasan di atas mencerminkan risiko paling ketat di antara{" "}
+              <span className="font-mono font-medium tabular-nums text-foreground">
                 {ingredients.length}
               </span>{" "}
               zat aktif penyusun. Pilih tab zat aktif di bawah untuk meninjau
@@ -353,27 +296,19 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
         </div>
       </section>
 
-      {/* Monografi Zat Aktif: Tab Otomatis untuk Kombinasi, Langsung untuk Tunggal */}
+      {/* Active Ingredient Monograph */}
       {isCombination ? (
         <section
           aria-label="Profil klinis zat aktif obat kombinasi"
-          className="flex flex-col gap-3"
+          className="flex flex-col gap-4"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-              <Layers
-                className="size-4 shrink-0 text-brand-primary"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>
-                Komposisi Kombinasi (
-                <span className="font-mono tabular-nums text-foreground">
-                  {ingredients.length}
-                </span>{" "}
-                Zat Aktif)
-              </span>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-base font-medium text-foreground">
+              Komposisi kombinasi
             </h2>
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {ingredients.length} zat aktif
+            </span>
           </div>
 
           <DrugCombinationTabs
@@ -388,7 +323,6 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
               strengthUnit: item.strength_unit,
             }))}
             renderContent={(tabItem) => {
-              // Hanya render panel tab aktif agar Lazy Caching dipicu tepat untuk zat aktif yang dibuka
               if (tabItem.id !== activeIngredientId) {
                 return null;
               }
@@ -421,22 +355,15 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           aria-label="Profil klinis zat aktif tunggal"
           className="flex flex-col gap-4"
         >
-          {/* Identitas Zat Aktif Penyusun + Tautan ke Mode Generik */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5 md:px-5">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                <FlaskConical
-                  className="size-4 shrink-0 text-brand-primary"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span>Zat Aktif:</span>
-              </span>
-              <span className="font-semibold text-foreground">
+          {/* Active Ingredient Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+              <span className="text-xs text-muted-foreground">Zat aktif</span>
+              <span className="text-base font-medium text-foreground">
                 {singleItem.ingredient.inn_name}
               </span>
               {isSpecificRouteGroup(singleItem.ingredient.route_group) ? (
-                <span className="inline-flex items-center rounded-md border border-brand-primary/30 bg-brand-primary/10 px-2 py-0.5 text-[11px] font-semibold text-brand-primary">
+                <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-text-secondary">
                   {singleItem.ingredient.route_label_id?.trim() ||
                     getRouteLabelId(
                       normalizeRouteGroup(singleItem.ingredient.route_group),
@@ -447,16 +374,16 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
               singleItem.ingredient.usan_name.toLowerCase() !==
                 singleItem.ingredient.inn_name.toLowerCase() ? (
                 <span className="text-xs text-muted-foreground">
-                  (USAN: {singleItem.ingredient.usan_name})
+                  USAN: {singleItem.ingredient.usan_name}
                 </span>
               ) : null}
               {singleItem.ingredient.drug_class ? (
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-text-secondary">
                   · {singleItem.ingredient.drug_class}
                 </span>
               ) : null}
               {singleItem.ingredient.atc_code ? (
-                <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
                   ATC {singleItem.ingredient.atc_code}
                 </span>
               ) : null}
@@ -464,14 +391,10 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
 
             <Link
               href={`/obat/generik/${singleItem.ingredient.slug}`}
-              className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-brand-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border border-border-strong bg-card px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-unslop hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none dark:border-border dark:bg-muted"
             >
-              <span>Lihat Monografi Generik</span>
-              <ArrowRight
-                className="size-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+              <span>Lihat monografi generik</span>
+              <ArrowRight className="size-4 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
             </Link>
           </div>
 
@@ -485,12 +408,12 @@ export function BrandDetailView({ data }: BrandDetailViewProps) {
           />
         </section>
       ) : (
-        <section className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
+        <section className="rounded-xl border border-border bg-card p-6 text-sm text-text-secondary">
           Komposisi zat aktif untuk merek ini belum tertaut pada katalog. Anda
           dapat mencari profil klinis berdasarkan nama zat aktif melalui{" "}
           <Link
             href="/?mode=generic"
-            className="font-semibold text-brand-primary hover:underline"
+            className="font-medium text-brand-primary hover:underline"
           >
             Mode Generik
           </Link>

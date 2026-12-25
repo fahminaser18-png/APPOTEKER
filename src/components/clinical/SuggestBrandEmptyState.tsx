@@ -6,9 +6,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  FlaskConical,
   Loader2,
-  SearchX,
   Send,
   ShieldAlert,
 } from "lucide-react";
@@ -33,13 +31,9 @@ export interface BrandRequestSuccessData {
 }
 
 export interface SuggestBrandEmptyStateProps {
-  /** Nama merek yang baru saja dicari pengguna */
   initialBrandName?: string;
-  /** Aksi 1-klik pindah ke pencarian Mode Generik */
   onSwitchToGeneric?: (suggestedGenericTerm?: string) => void;
-  /** Tautan opsional ke pencarian Mode Generik bila digunakan tanpa callback */
   genericSearchHref?: string;
-  /** Override opsional untuk pengujian atau integrasi kustom */
   onSubmitRequest?: (
     payload: BrandRequestPayload,
   ) => Promise<{
@@ -152,24 +146,24 @@ export function SuggestBrandEmptyState({
     const cleanIngredient = activeIngredientText.trim();
 
     if (cleanBrand.length < 2) {
-      errors.brand_name = "Nama merek minimal 2 karakter.";
+      errors.brand_name = "Nama merek minimal 2 karakter";
     } else if (cleanBrand.length > 150) {
-      errors.brand_name = "Nama merek maksimal 150 karakter.";
+      errors.brand_name = "Nama merek maksimal 150 karakter";
     }
 
     if (cleanIngredient.length < 2) {
       errors.active_ingredient_text =
-        "Tuliskan minimal satu zat aktif yang tertera di kemasan.";
+        "Tuliskan minimal satu zat aktif yang tertera di kemasan";
     } else if (cleanIngredient.length > 300) {
-      errors.active_ingredient_text = "Zat aktif maksimal 300 karakter.";
+      errors.active_ingredient_text = "Zat aktif maksimal 300 karakter";
     }
 
     if (manufacturer.trim().length > 150) {
-      errors.manufacturer = "Nama pabrik maksimal 150 karakter.";
+      errors.manufacturer = "Nama pabrik maksimal 150 karakter";
     }
 
     if (dosageForm.trim().length > 100) {
-      errors.dosage_form = "Bentuk sediaan maksimal 100 karakter.";
+      errors.dosage_form = "Bentuk sediaan maksimal 100 karakter";
     }
 
     return errors;
@@ -223,7 +217,7 @@ export function SuggestBrandEmptyState({
           payload.active_ingredient_text,
         message:
           result.message ??
-          "Usulan merek lokal berhasil dikirim dan menunggu verifikasi Admin.",
+          "Usulan merek lokal berhasil dikirim dan menunggu verifikasi admin.",
       });
       setActiveIngredientText("");
       setManufacturer("");
@@ -247,33 +241,28 @@ export function SuggestBrandEmptyState({
     <section
       aria-labelledby={`${formId}-heading`}
       className={cn(
-        "rounded-xl border border-border bg-card p-5 md:p-6",
+        "rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] md:p-6 dark:shadow-none",
         className,
       )}
     >
-      {/* Bagian 1: Informasi Kosong & Aksi 1-Klik Pindah ke Mode Generik */}
+      {/* Part 1: Empty explanation + quick switch to generic */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex items-start gap-3">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
-            <SearchX className="size-5" strokeWidth={1.75} aria-hidden="true" />
-          </div>
-          <div className="flex flex-col gap-1">
-            <h2
-              id={`${formId}-heading`}
-              className="text-base font-semibold tracking-tight text-foreground"
-            >
-              {cleanInitialBrand
-                ? `Merek "${cleanInitialBrand}" belum terdaftar di katalog`
-                : "Merek obat belum ditemukan di katalog"}
-            </h2>
-            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
-              Merek dagang lokal terbaru mungkin belum tercatat di katalog kami.
-              Anda dapat langsung mencari profil klinisnya lewat{" "}
-              <span className="font-medium text-foreground">Mode Generik</span>{" "}
-              menggunakan nama zat aktif di kemasan, atau mengusulkan merek ini
-              di bawah.
-            </p>
-          </div>
+        <div className="flex flex-col gap-1">
+          <h2
+            id={`${formId}-heading`}
+            className="text-base font-medium text-foreground"
+          >
+            {cleanInitialBrand
+              ? `Merek "${cleanInitialBrand}" belum terdaftar di katalog`
+              : "Merek obat belum ditemukan di katalog"}
+          </h2>
+          <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
+            Merek dagang lokal terbaru mungkin belum tercatat. Cari profil
+            klinisnya lewat{" "}
+            <span className="font-medium text-foreground">Mode Generik</span>{" "}
+            menggunakan nama zat aktif di kemasan, atau usulkan merek ini di
+            bawah.
+          </p>
         </div>
 
         {onSwitchToGeneric ? (
@@ -281,53 +270,34 @@ export function SuggestBrandEmptyState({
             type="button"
             variant="outline"
             onClick={() => onSwitchToGeneric(suggestedGenericTerm)}
-            className="h-10 shrink-0 gap-2 px-3.5"
+            className="h-9 shrink-0 gap-2 px-4"
           >
-            <FlaskConical
-              className="size-4 text-brand-primary"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
             <span>Pindah ke Mode Generik</span>
-            <ArrowRight
-              className="size-4"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
+            <ArrowRight className="size-4" strokeWidth={1.5} aria-hidden="true" />
           </Button>
         ) : genericSearchHref ? (
           <Button
             asChild
             variant="outline"
-            className="h-10 shrink-0 gap-2 px-3.5"
+            className="h-9 shrink-0 gap-2 px-4"
           >
             <Link href={genericSearchHref}>
-              <FlaskConical
-                className="size-4 text-brand-primary"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
               <span>Pindah ke Mode Generik</span>
-              <ArrowRight
-                className="size-4"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
+              <ArrowRight className="size-4" strokeWidth={1.5} aria-hidden="true" />
             </Link>
           </Button>
         ) : null}
       </div>
 
-      {/* Bagian 2: Form Ringkas Usulkan Merek Lokal Ini */}
-      <div className="mt-6 border-t border-border pt-5">
+      {/* Part 2: Compact local brand proposal form */}
+      <div className="mt-6 border-t border-border pt-6">
         <div className="mb-4 flex flex-col gap-1">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-            Usulkan Merek Lokal Ini
+          <h3 className="text-sm font-medium text-foreground">
+            Usulkan merek lokal ini
           </h3>
-          <p className="max-w-[68ch] text-xs leading-relaxed text-muted-foreground">
-            Bantu lengkapi katalog obat Indonesia. Setelah diverifikasi oleh tim
-            apoteker admin, merek ini akan otomatis terhubung ke profil dosis
-            dan keamanan zat aktifnya.
+          <p className="max-w-[68ch] text-xs leading-relaxed text-text-secondary">
+            Setelah diverifikasi apoteker admin, merek ini otomatis terhubung ke
+            profil dosis dan keamanan zat aktifnya.
           </p>
         </div>
 
@@ -335,23 +305,23 @@ export function SuggestBrandEmptyState({
           <div
             role="status"
             aria-live="polite"
-            className="flex flex-col gap-3 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg p-4 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-3 rounded-lg border border-clinical-safe-border bg-clinical-safe-bg p-4 sm:flex-row sm:items-center sm:justify-between"
           >
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-start gap-3">
               <CheckCircle2
-                className="mt-0.5 size-5 shrink-0 text-clinical-safe-foreground"
-                strokeWidth={1.75}
+                className="mt-0.5 size-4 shrink-0 text-clinical-safe-foreground"
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
               <div className="flex flex-col gap-1">
-                <p className="text-sm font-semibold text-clinical-safe-foreground">
+                <p className="text-sm font-medium text-clinical-safe-foreground">
                   Usulan merek berhasil dikirim
                 </p>
                 <p className="max-w-[68ch] text-xs leading-relaxed text-foreground">
-                  <span className="font-semibold">
+                  <span className="font-medium">
                     {submittedRecord.brand_name}
                   </span>{" "}
-                  ({submittedRecord.active_ingredient_text}) telah masuk antrean
+                  ({submittedRecord.active_ingredient_text}) masuk antrean
                   verifikasi. {submittedRecord.message}
                 </p>
               </div>
@@ -363,7 +333,7 @@ export function SuggestBrandEmptyState({
               onClick={() => setSubmittedRecord(null)}
               className="h-9 shrink-0 px-3 text-xs"
             >
-              Usulkan Merek Lain
+              Usulkan merek lain
             </Button>
           </div>
         ) : (
@@ -372,7 +342,7 @@ export function SuggestBrandEmptyState({
               <div
                 role="alert"
                 className={cn(
-                  "flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed",
+                  "flex items-start gap-2 rounded-lg border px-3 py-3 text-xs leading-relaxed",
                   retryAfterSeconds
                     ? "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground"
                     : "border-clinical-danger-border bg-clinical-danger-bg text-clinical-danger-foreground",
@@ -381,13 +351,13 @@ export function SuggestBrandEmptyState({
                 {retryAfterSeconds ? (
                   <AlertTriangle
                     className="mt-0.5 size-4 shrink-0"
-                    strokeWidth={1.75}
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
                 ) : (
                   <ShieldAlert
                     className="mt-0.5 size-4 shrink-0"
-                    strokeWidth={1.75}
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
                 )}
@@ -397,7 +367,7 @@ export function SuggestBrandEmptyState({
                     <>
                       {" "}
                       Coba kembali dalam{" "}
-                      <span className="font-mono font-semibold tabular-nums">
+                      <span className="font-mono font-medium tabular-nums">
                         {retryAfterSeconds} detik
                       </span>
                       .
@@ -408,12 +378,12 @@ export function SuggestBrandEmptyState({
             ) : null}
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <label
                   htmlFor={`${formId}-brand-name`}
                   className="text-xs font-medium text-foreground"
                 >
-                  Nama Merek Obat{" "}
+                  Nama merek obat{" "}
                   <span className="text-clinical-danger-foreground">*</span>
                 </label>
                 <Input
@@ -439,7 +409,6 @@ export function SuggestBrandEmptyState({
                       ? `${formId}-brand-name-error`
                       : undefined
                   }
-                  className="h-10 bg-background"
                 />
                 {fieldErrors.brand_name ? (
                   <p
@@ -451,12 +420,12 @@ export function SuggestBrandEmptyState({
                 ) : null}
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <label
                   htmlFor={`${formId}-active-ingredient`}
                   className="text-xs font-medium text-foreground"
                 >
-                  Zat Aktif pada Kemasan{" "}
+                  Zat aktif pada kemasan{" "}
                   <span className="text-clinical-danger-foreground">*</span>
                 </label>
                 <Input
@@ -475,14 +444,13 @@ export function SuggestBrandEmptyState({
                       }));
                     }
                   }}
-                  placeholder="Nama zat aktif dan kekuatan pada kemasan"
+                  placeholder="Nama zat aktif dan kekuatan"
                   aria-invalid={Boolean(fieldErrors.active_ingredient_text)}
                   aria-describedby={
                     fieldErrors.active_ingredient_text
                       ? `${formId}-active-ingredient-error`
                       : undefined
                   }
-                  className="h-10 bg-background"
                 />
                 {fieldErrors.active_ingredient_text ? (
                   <p
@@ -494,14 +462,14 @@ export function SuggestBrandEmptyState({
                 ) : null}
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <label
                   htmlFor={`${formId}-manufacturer`}
                   className="text-xs font-medium text-foreground"
                 >
-                  Pabrik / Industri Farmasi{" "}
+                  Industri farmasi{" "}
                   <span className="font-normal text-muted-foreground">
-                    (Opsional)
+                    (opsional)
                   </span>
                 </label>
                 <Input
@@ -510,14 +478,13 @@ export function SuggestBrandEmptyState({
                   type="text"
                   value={manufacturer}
                   onChange={(e) => setManufacturer(e.target.value)}
-                  placeholder="Nama industri farmasi"
+                  placeholder="Nama pabrik"
                   aria-invalid={Boolean(fieldErrors.manufacturer)}
                   aria-describedby={
                     fieldErrors.manufacturer
                       ? `${formId}-manufacturer-error`
                       : undefined
                   }
-                  className="h-10 bg-background"
                 />
                 {fieldErrors.manufacturer ? (
                   <p
@@ -529,14 +496,14 @@ export function SuggestBrandEmptyState({
                 ) : null}
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <label
                   htmlFor={`${formId}-dosage-form`}
                   className="text-xs font-medium text-foreground"
                 >
-                  Bentuk Sediaan{" "}
+                  Bentuk sediaan{" "}
                   <span className="font-normal text-muted-foreground">
-                    (Opsional)
+                    (opsional)
                   </span>
                 </label>
                 <Input
@@ -545,14 +512,13 @@ export function SuggestBrandEmptyState({
                   type="text"
                   value={dosageForm}
                   onChange={(e) => setDosageForm(e.target.value)}
-                  placeholder="Contoh: Tablet, Sirup, Kapsul"
+                  placeholder="Tablet, sirup, kapsul"
                   aria-invalid={Boolean(fieldErrors.dosage_form)}
                   aria-describedby={
                     fieldErrors.dosage_form
                       ? `${formId}-dosage-form-error`
                       : undefined
                   }
-                  className="h-10 bg-background"
                 />
                 {fieldErrors.dosage_form ? (
                   <p
@@ -565,12 +531,11 @@ export function SuggestBrandEmptyState({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-xs text-muted-foreground">
-                Kolom bertanda <span className="text-clinical-danger-foreground">*</span> wajib diisi.
+                Kolom bertanda <span className="text-clinical-danger-foreground">*</span> wajib diisi
               </p>
 
-              {/* Satu-satunya tombol Primary (--brand-primary) pada empty state */}
               <Button
                 type="submit"
                 disabled={isSubmitting}
@@ -579,20 +544,16 @@ export function SuggestBrandEmptyState({
                 {isSubmitting ? (
                   <>
                     <Loader2
-                      className="size-4 animate-spin"
-                      strokeWidth={1.75}
+                      className="size-4 animate-spin motion-reduce:animate-none"
+                      strokeWidth={1.5}
                       aria-hidden="true"
                     />
-                    <span>Mengirim usulan merek...</span>
+                    <span>Mengirim usulan...</span>
                   </>
                 ) : (
                   <>
-                    <Send
-                      className="size-4"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>Kirim Usulan Merek</span>
+                    <Send className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Kirim usulan merek</span>
                   </>
                 )}
               </Button>

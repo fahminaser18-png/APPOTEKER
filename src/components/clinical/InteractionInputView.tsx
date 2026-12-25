@@ -25,7 +25,6 @@ import {
   SelectedDrugRow,
 } from "@/components/clinical/InteractionSharedCards";
 import { PrescriptionDropzone } from "@/components/clinical/PrescriptionDropzone";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { QUOTA_RESET_AT_LABEL } from "@/lib/auth/features";
 import { cn } from "@/lib/utils";
@@ -70,68 +69,61 @@ export function InteractionInputView() {
   const showOcrErrorBanner =
     accessNotice?.type === "error" && byokNoticeSource === "ocr";
 
-  // Pastikan maksimal 1 tombol Primary (--brand-primary) dalam satu viewport (DESIGN.md §6.5)
   const hasOtherPrimaryCta = showOcrByokGate;
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5">
-      {/* Header Halaman Susun Daftar Obat */}
+    <div className="flex w-full flex-1 flex-col gap-6">
+      {/* Page Header */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-balance text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
+        <div className="flex flex-col gap-2">
+          <h1 className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]">
             Cek Interaksi Obat
           </h1>
-          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-muted-foreground md:text-[15px]">
+          <p className="max-w-[68ch] text-pretty text-sm leading-relaxed text-text-secondary">
             Susun daftar obat pasien (termasuk resep polifarmasi) atau tempel
             screenshot e-resep untuk mendeteksi duplikasi zat aktif serta
-            interaksi mayor, moderat, dan minor.
+            interaksi mayor, moderat, dan minor
           </p>
         </div>
 
-        {/* Indikator Kuota Harian Cek Interaksi */}
+        {/* Quiet Inline Quota Meta */}
         {isFree ? (
           <div
             role="status"
             aria-label={`Sisa kuota Cek Interaksi ${interactionQuota.remaining} dari ${interactionQuota.limit} hari ini`}
             className={cn(
-              "inline-flex w-fit shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs",
+              "inline-flex w-fit shrink-0 items-center gap-2 text-xs",
               interactionQuota.remaining === 0
-                ? "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground"
-                : "border-border bg-card text-muted-foreground",
+                ? "text-clinical-warning-foreground"
+                : "text-text-secondary",
             )}
           >
-            <span className="font-medium">Kuota Cek Interaksi</span>
-            <span className="font-mono font-semibold tabular-nums text-foreground">
+            <span>Kuota Cek Interaksi</span>
+            <span className="font-mono font-medium tabular-nums text-foreground">
               {interactionQuota.remaining}/{interactionQuota.limit} hari ini
             </span>
           </div>
         ) : isPro ? (
-          <Badge
-            variant="outline"
-            className="h-7 w-fit shrink-0 rounded-lg border-brand-primary/30 bg-brand-primary/10 px-2.5 text-xs text-brand-primary"
-          >
-            Pro Aktif · Tanpa Batas Harian
-          </Badge>
+          <span className="shrink-0 font-mono text-xs text-brand-primary">
+            Pro aktif · Tanpa batas harian
+          </span>
         ) : isAdmin ? (
-          <Badge
-            variant="info"
-            className="h-7 w-fit shrink-0 rounded-lg px-2.5 text-xs"
-          >
-            Akses Admin
-          </Badge>
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+            Akses admin
+          </span>
         ) : null}
       </header>
 
-      {/* Pemberitahuan OCR BYOK / Kuota bila terjadi saat unggah screenshot */}
+      {/* OCR BYOK / Quota / Error Notices */}
       {showOcrByokRestored ? (
         <div
           role="status"
           aria-live="polite"
-          className="flex items-start gap-2.5 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg px-4 py-3 text-xs leading-relaxed text-clinical-safe-foreground sm:text-sm"
+          className="flex items-start gap-3 rounded-xl border border-clinical-safe-border bg-clinical-safe-bg px-4 py-3 text-xs leading-relaxed text-clinical-safe-foreground sm:text-sm"
         >
           <CheckCircle2
             className="mt-0.5 size-4 shrink-0"
-            strokeWidth={1.75}
+            strokeWidth={1.5}
             aria-hidden="true"
           />
           <span>
@@ -161,26 +153,26 @@ export function InteractionInputView() {
       {showOcrErrorBanner && accessNotice?.type === "error" ? (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-clinical-danger-border bg-clinical-danger-bg px-4 py-3.5 text-sm text-clinical-danger-foreground"
+          className="flex items-start gap-3 rounded-xl border border-clinical-danger-border bg-clinical-danger-bg px-4 py-3 text-sm text-clinical-danger-foreground"
         >
           <ShieldAlert
             className="mt-0.5 size-4 shrink-0"
-            strokeWidth={1.75}
+            strokeWidth={1.5}
             aria-hidden="true"
           />
           <span>{accessNotice.message}</span>
         </div>
       ) : null}
 
-      {/* KARTU 1 — Input Pencarian Katalog & Impor Screenshot Resep (Full-Width) */}
+      {/* Section 1: Drug Input & Screenshot Dropzone */}
       <section
         aria-labelledby="tambah-obat-heading"
-        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+        className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] md:p-6 dark:shadow-none"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2
             id="tambah-obat-heading"
-            className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+            className="text-sm font-medium text-foreground"
           >
             Tambah Obat ke Daftar
           </h2>
@@ -189,51 +181,49 @@ export function InteractionInputView() {
           </span>
         </div>
 
-        <div className="flex flex-col gap-4 p-4 md:p-5">
-          <InteractionDrugPicker
-            disabled={
-              items.length >= MAX_INTERACTION_DRUGS ||
-              isChecking ||
-              isBatching ||
-              isExtractingOcr
-            }
-            disabledPlaceholder={
-              items.length >= MAX_INTERACTION_DRUGS
-                ? `Batas maksimal ${MAX_INTERACTION_DRUGS} obat tercapai`
-                : isExtractingOcr
-                  ? "Membaca daftar obat dari screenshot..."
-                  : "Menunggu pemeriksaan interaksi selesai..."
-            }
-            existingKeys={existingKeys}
-            onSelectItem={handleAddItem}
-            onUnauthorized={handleUnauthorized}
-          />
+        <InteractionDrugPicker
+          disabled={
+            items.length >= MAX_INTERACTION_DRUGS ||
+            isChecking ||
+            isBatching ||
+            isExtractingOcr
+          }
+          disabledPlaceholder={
+            items.length >= MAX_INTERACTION_DRUGS
+              ? `Batas maksimal ${MAX_INTERACTION_DRUGS} obat tercapai`
+              : isExtractingOcr
+                ? "Membaca daftar obat dari screenshot..."
+                : "Menunggu pemeriksaan interaksi selesai..."
+          }
+          existingKeys={existingKeys}
+          onSelectItem={handleAddItem}
+          onUnauthorized={handleUnauthorized}
+        />
 
-          <PrescriptionDropzone
-            disabled={isChecking || isBatching}
-            isExtracting={isExtractingOcr}
-            onFileSelected={(file) => void handlePrescriptionImageFile(file)}
-            errorMessage={effectiveOcrError}
-          />
-        </div>
+        <PrescriptionDropzone
+          disabled={isChecking || isBatching}
+          isExtracting={isExtractingOcr}
+          onFileSelected={(file) => void handlePrescriptionImageFile(file)}
+          errorMessage={effectiveOcrError}
+        />
       </section>
 
-      {/* KARTU 2 — Daftar Obat Terpilih (Layar Penuh Lega + Preset Cepat + CTA Utama) */}
+      {/* Section 2: Selected Drug List & Primary Action */}
       <section
         aria-labelledby="daftar-obat-heading"
-        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4 md:px-6">
+          <div className="flex items-baseline gap-2">
             <h2
               id="daftar-obat-heading"
-              className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+              className="text-sm font-medium text-foreground"
             >
-              Daftar Obat
+              Daftar obat
             </h2>
             <span
               data-drug-count={items.length}
-              className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground"
+              className="font-mono text-xs tabular-nums text-muted-foreground"
             >
               {items.length} obat
             </span>
@@ -245,16 +235,16 @@ export function InteractionInputView() {
                 asChild
                 variant="outline"
                 size="sm"
-                className="min-h-11 gap-1.5 bg-card px-3 text-xs font-medium md:min-h-8"
+                className="min-h-11 gap-2 px-3 text-xs font-medium md:min-h-8"
               >
                 <Link href="/interaksi/konfirmasi">
                   <ClipboardCheck
-                    className="size-3.5 text-brand-primary"
-                    strokeWidth={1.75}
+                    className="size-4 text-muted-foreground"
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
                   <span>
-                    Lanjutkan Konfirmasi (
+                    Lanjutkan konfirmasi (
                     <span className="font-mono tabular-nums">
                       {stagedOcrItems.length}
                     </span>
@@ -270,40 +260,36 @@ export function InteractionInputView() {
               size="sm"
               disabled={items.length === 0 || isChecking || isExtractingOcr}
               onClick={handleClearList}
-              className="min-h-11 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground md:min-h-8"
+              className="min-h-11 gap-2 px-3 text-xs text-text-secondary hover:text-foreground md:min-h-8"
             >
-              <Trash2
-                className="size-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Bersihkan Daftar</span>
+              <Trash2 className="size-4" strokeWidth={1.5} aria-hidden="true" />
+              <span>Bersihkan daftar</span>
             </Button>
           </div>
         </div>
 
-        <div className="flex flex-col gap-4 p-4 md:p-5">
+        <div className="flex flex-col gap-5 p-5 md:p-6">
           {builderFeedback ? (
             <p
               role="status"
               aria-live="polite"
               className={cn(
-                "flex items-start gap-1.5 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
                 builderFeedback.tone === "info"
-                  ? "border-clinical-info-border bg-clinical-info-bg text-clinical-info-foreground"
+                  ? "border-border bg-muted/60 text-text-secondary"
                   : "border-clinical-warning-border bg-clinical-warning-bg text-clinical-warning-foreground",
               )}
             >
               {builderFeedback.tone === "info" ? (
                 <Info
-                  className="mt-0.5 size-3.5 shrink-0"
-                  strokeWidth={1.75}
+                  className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               ) : (
                 <AlertCircle
-                  className="mt-0.5 size-3.5 shrink-0"
-                  strokeWidth={1.75}
+                  className="mt-0.5 size-4 shrink-0"
+                  strokeWidth={1.5}
                   aria-hidden="true"
                 />
               )}
@@ -314,7 +300,7 @@ export function InteractionInputView() {
           {items.length > 0 ? (
             <ul
               aria-label="Daftar obat terpilih untuk cek interaksi"
-              className="grid max-h-[420px] grid-cols-1 gap-2.5 overflow-y-auto pr-1 md:grid-cols-2 2xl:grid-cols-3"
+              className="grid max-h-[420px] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2 2xl:grid-cols-3"
             >
               {items.map((item, idx) => (
                 <SelectedDrugRow
@@ -327,53 +313,53 @@ export function InteractionInputView() {
               ))}
             </ul>
           ) : (
-            <div className="flex flex-col gap-4">
-              <div className="rounded-xl border border-dashed border-border bg-muted/25 px-4 py-6 text-center">
-                <p className="text-sm font-semibold text-foreground">
+            <div className="flex flex-col gap-5">
+              <div className="flex flex-col gap-1 py-2">
+                <p className="text-sm font-medium text-foreground">
                   Belum ada obat dipilih
                 </p>
-                <p className="mx-auto mt-1 max-w-[56ch] text-xs leading-relaxed text-muted-foreground">
+                <p className="max-w-[60ch] text-xs leading-relaxed text-text-secondary">
                   Tambahkan minimal{" "}
-                  <span className="font-mono font-semibold tabular-nums text-foreground">
+                  <span className="font-mono font-medium tabular-nums text-foreground">
                     {MIN_INTERACTION_DRUGS}
                   </span>{" "}
-                  obat lewat pencarian katalog di atas, tempel screenshot
-                  e-resep (Ctrl+V), atau pilih salah satu contoh cepat di bawah.
+                  obat lewat pencarian di atas, tempel screenshot e-resep
+                  (Ctrl+V), atau pilih contoh pasangan klinis di bawah
                 </p>
               </div>
 
-              {/* Contoh Cepat Preset (3 Kolom Penuh) */}
-              <div className="flex flex-col gap-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Contoh Cepat — Klik untuk Mengisi Daftar
+              {/* Clean Hairline Preset List (replaces 3 nested rounded-xl cards) */}
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-xs font-medium text-muted-foreground">
+                    Contoh cepat
                   </h3>
                   <span className="text-xs text-muted-foreground">
                     Merek kombinasi otomatis dipecah ke zat aktif penyusunnya
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
                   {QUICK_INTERACTION_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => handleApplyPreset(preset)}
-                      className="group flex min-h-11 flex-col items-start justify-between gap-1.5 rounded-xl border border-border bg-background/70 p-3.5 text-left transition-colors duration-150 outline-none hover:border-brand-primary/50 hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+                      className="group flex min-h-11 w-full items-center justify-between gap-4 bg-background/50 px-4 py-3 text-left transition-colors duration-150 ease-unslop outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/40"
                     >
-                      <div className="flex w-full items-start justify-between gap-2">
-                        <span className="text-sm font-semibold text-foreground transition-colors group-hover:text-brand-primary">
+                      <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
+                        <span className="text-sm font-medium text-foreground transition-colors duration-150 ease-unslop group-hover:text-brand-primary">
                           {preset.label}
                         </span>
-                        <ArrowRight
-                          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-brand-primary motion-reduce:transform-none"
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        />
+                        <span className="text-xs text-text-secondary">
+                          {preset.description}
+                        </span>
                       </div>
-                      <span className="text-xs leading-relaxed text-muted-foreground">
-                        {preset.description}
-                      </span>
+                      <ArrowRight
+                        className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-unslop group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transform-none"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
                     </button>
                   ))}
                 </div>
@@ -382,25 +368,25 @@ export function InteractionInputView() {
           )}
         </div>
 
-        {/* Footer Aksi Utama — Maksimal 1 Tombol Primary per Viewport */}
-        <div className="flex flex-col gap-3 border-t border-border bg-muted/20 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between md:px-5">
-          <div className="text-xs text-muted-foreground">
+        {/* Footer Primary Action */}
+        <div className="flex flex-col gap-3 border-t border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between md:px-6">
+          <div className="text-xs text-text-secondary">
             {items.length === 1 ? (
               <span>
                 Tambahkan minimal{" "}
-                <span className="font-mono font-semibold tabular-nums text-foreground">
+                <span className="font-mono font-medium tabular-nums text-foreground">
                   1
                 </span>{" "}
-                obat lagi untuk mengaktifkan pemeriksaan.
+                obat lagi untuk mengaktifkan pemeriksaan
               </span>
             ) : hasUnsyncedListChange && !isChecking && !isBatching ? (
               <span className="text-clinical-warning-foreground">
                 Daftar obat berubah — tekan Periksa Interaksi untuk memperbarui
-                hasil.
+                hasil
               </span>
             ) : isFree && interactionQuota.remaining === 0 ? (
               <span>
-                Reset kuota baru pukul{" "}
+                Reset kuota pukul{" "}
                 <span className="font-mono tabular-nums text-foreground">
                   {QUOTA_RESET_AT_LABEL}
                 </span>
@@ -409,18 +395,18 @@ export function InteractionInputView() {
             ) : items.length >= MIN_INTERACTION_DRUGS ? (
               <span>
                 Siap memeriksa{" "}
-                <span className="font-mono font-semibold tabular-nums text-foreground">
+                <span className="font-mono font-medium tabular-nums text-foreground">
                   {items.length}
                 </span>{" "}
-                obat pada halaman hasil skrining penuh.
+                obat pada halaman hasil skrining
               </span>
             ) : (
               <span>
                 Minimal{" "}
-                <span className="font-mono font-semibold tabular-nums text-foreground">
+                <span className="font-mono font-medium tabular-nums text-foreground">
                   {MIN_INTERACTION_DRUGS}
                 </span>{" "}
-                obat diperlukan untuk memulai skrining interaksi.
+                obat diperlukan untuk memulai skrining
               </span>
             )}
           </div>
@@ -430,15 +416,11 @@ export function InteractionInputView() {
               <Button
                 asChild
                 variant="outline"
-                className="h-11 gap-1.5 bg-card px-4 text-xs font-medium sm:h-10"
+                className="h-10 gap-2 px-4 text-xs font-medium"
               >
                 <Link href="/interaksi/hasil">
-                  <span>Lihat Hasil Terakhir</span>
-                  <ArrowRight
-                    className="size-3.5"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
+                  <span>Lihat hasil terakhir</span>
+                  <ArrowRight className="size-4" strokeWidth={1.5} aria-hidden="true" />
                 </Link>
               </Button>
             ) : null}
@@ -448,31 +430,31 @@ export function InteractionInputView() {
               variant={hasOtherPrimaryCta ? "outline" : "default"}
               disabled={!canCheck}
               onClick={() => void handleRunCheck()}
-              className="h-11 w-full gap-2 px-5 text-sm font-semibold sm:h-10 sm:w-auto"
+              className="h-10 w-full gap-2 px-5 text-sm font-medium sm:w-auto"
             >
               {isChecking ? (
                 <>
                   <Loader2
                     className="size-4 animate-spin motion-reduce:animate-none"
-                    strokeWidth={1.75}
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
-                  <span>Memeriksa Interaksi...</span>
+                  <span>Memeriksa interaksi...</span>
                 </>
               ) : isBatching ? (
                 <>
                   <Loader2
                     className="size-4 animate-spin motion-reduce:animate-none"
-                    strokeWidth={1.75}
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
-                  <span>Melanjutkan Verifikasi...</span>
+                  <span>Melanjutkan verifikasi...</span>
                 </>
               ) : (
                 <>
                   <ArrowLeftRight
                     className="size-4"
-                    strokeWidth={1.75}
+                    strokeWidth={1.5}
                     aria-hidden="true"
                   />
                   <span>Periksa Interaksi</span>

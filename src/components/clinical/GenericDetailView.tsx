@@ -7,13 +7,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  ChevronRight,
   Clock,
-  FlaskConical,
   KeyRound,
   Loader2,
-  Pill,
-  Tag,
 } from "lucide-react";
 import {
   ClinicalSafetyStrip,
@@ -55,59 +51,51 @@ function DosagePresentationsCard({
   return (
     <section
       aria-labelledby="sediaan-lazim-heading"
-      className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+      className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3 md:px-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-5 py-4 md:px-6">
         <h2
           id="sediaan-lazim-heading"
-          className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+          className="text-sm font-medium text-foreground"
         >
-          <Pill
-            className="size-4 shrink-0 text-brand-primary"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span>Bentuk Sediaan &amp; Kekuatan Lazim</span>
+          Bentuk sediaan &amp; kekuatan lazim
         </h2>
 
         {presentations.length > 0 ? (
-          <span className="text-xs text-muted-foreground">
-            <span className="font-mono font-semibold tabular-nums text-foreground">
-              {presentations.length}
-            </span>{" "}
-            kelompok sediaan tercatat
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            {presentations.length} kelompok sediaan
           </span>
         ) : null}
       </div>
 
-      <div className="p-4 md:p-5">
+      <div className="p-5 md:p-6">
         {presentations.length === 0 ? (
-          <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+          <p className="max-w-[68ch] text-sm leading-relaxed text-text-secondary">
             Belum ada daftar bentuk sediaan dan kekuatan lokal yang teragregasi
-            untuk zat aktif ini.
+            untuk zat aktif ini
           </p>
         ) : (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {presentations.map((group) => (
               <div
                 key={group.dosageForm}
-                className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3.5"
+                className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-4"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-foreground">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-medium text-foreground">
                     {group.dosageForm}
                   </span>
-                  <span className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
                     {group.productCount} entri
                   </span>
                 </div>
 
                 {group.strengths.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {group.strengths.map((strength) => (
                       <span
                         key={strength}
-                        className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground"
+                        className="rounded border border-border bg-card px-2 py-0.5 font-mono text-xs tabular-nums text-foreground"
                       >
                         {strength}
                       </span>
@@ -115,7 +103,7 @@ function DosagePresentationsCard({
                   </div>
                 ) : (
                   <span className="text-xs text-muted-foreground">
-                    Kekuatan sediaan bervariasi sesuai formulasi.
+                    Kekuatan sediaan bervariasi sesuai formulasi
                   </span>
                 )}
               </div>
@@ -271,72 +259,29 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
   }
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5">
-      {/* Breadcrumb & Aksi Kembali */}
-      <nav
-        aria-label="Navigasi lokasi halaman"
-        className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
-      >
-        <ol className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <li>
-            <Link
-              href="/"
-              className="inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              <ArrowLeft
-                className="size-3.5 shrink-0"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>Pusat Informasi Obat</span>
-            </Link>
-          </li>
-          <li aria-hidden="true">
-            <ChevronRight className="size-3.5" strokeWidth={1.75} />
-          </li>
-          <li>
-            <Link
-              href="/?mode=generic"
-              className="rounded-sm hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              Mode Generik
-            </Link>
-          </li>
-          <li aria-hidden="true">
-            <ChevronRight className="size-3.5" strokeWidth={1.75} />
-          </li>
-          <li
-            aria-current="page"
-            className="truncate font-medium text-foreground"
-          >
-            {ingredient.inn_name}
-            {isSpecificRoute ? ` — ${routeLabelId}` : ""}
-          </li>
-        </ol>
+    <div className="flex w-full flex-1 flex-col gap-6">
+      {/* Quiet Single Back Link */}
+      <nav aria-label="Navigasi kembali" className="flex items-center">
+        <Link
+          href="/?mode=generic"
+          className="inline-flex h-8 items-center gap-2 rounded-lg text-sm text-text-secondary transition-colors duration-150 ease-unslop hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        >
+          <ArrowLeft className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+          <span>Kembali ke pencarian generik</span>
+        </Link>
       </nav>
 
-      {/* Header Zat Aktif Generik (TANPA Nama Pabrik) + Lencana Rute + ClinicalSafetyStrip */}
+      {/* Monograph Header + Route Switcher + Safety Strip */}
       <section
         aria-labelledby="generic-detail-heading"
-        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+        className="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
       >
-        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between md:p-5">
+        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:justify-between md:p-6">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md border border-brand-primary/25 bg-brand-primary/10 px-2 py-0.5 text-xs font-semibold text-brand-primary">
-                <FlaskConical
-                  className="size-3.5 shrink-0"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span>Monografi Generik</span>
-              </span>
-            </div>
-
-            <div className="mt-2 flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
               <h1
                 id="generic-detail-heading"
-                className="text-balance text-2xl font-semibold tracking-tight text-foreground md:text-3xl"
+                className="text-balance text-[28px] leading-[1.15] font-medium text-foreground md:text-[32px]"
               >
                 {ingredient.inn_name}
               </h1>
@@ -344,44 +289,35 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
                 data-active-route={routeGroup}
                 className={
                   isSpecificRoute
-                    ? "inline-flex items-center rounded-md border border-brand-primary/35 bg-brand-primary/10 px-2.5 py-1 text-xs font-semibold text-brand-primary"
-                    : "inline-flex items-center rounded-md border border-border bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
+                    ? "inline-flex items-center rounded-md border border-brand-primary/30 bg-brand-primary/10 px-2 py-1 text-xs font-medium text-brand-primary"
+                    : "inline-flex items-center rounded-md border border-border bg-muted px-2 py-1 text-xs font-normal text-text-secondary"
                 }
               >
                 {routeLabelId}
               </span>
             </div>
 
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground md:text-sm">
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-secondary">
               {ingredient.usan_name &&
               ingredient.usan_name.toLowerCase() !==
                 ingredient.inn_name.toLowerCase() ? (
                 <span>
-                  Nama USAN:{" "}
+                  USAN{" "}
                   <span className="font-medium text-foreground">
                     {ingredient.usan_name}
                   </span>
                 </span>
               ) : null}
-              {ingredient.drug_class ? (
-                <span>{ingredient.drug_class}</span>
-              ) : null}
+              {ingredient.drug_class ? <span>{ingredient.drug_class}</span> : null}
             </div>
 
             {data.synonyms.length > 0 ? (
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  <Tag
-                    className="size-3.5 shrink-0"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>Sinonim:</span>
-                </span>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-muted-foreground">Sinonim</span>
                 {data.synonyms.slice(0, 8).map((syn) => (
                   <span
                     key={syn}
-                    className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs text-foreground"
+                    className="rounded border border-border bg-muted/60 px-2 py-0.5 text-text-secondary"
                   >
                     {syn}
                   </span>
@@ -389,23 +325,23 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
               </div>
             ) : null}
 
-            {/* Tautan / Chip Cepat Pindah Rute Sediaan Lain */}
+            {/* Sibling Route Switcher */}
             {data.siblingRoutes.length > 0 ? (
-              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
-                <span className="text-xs font-medium text-muted-foreground">
-                  Rute sediaan lain:
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-4">
+                <span className="text-xs text-muted-foreground">
+                  Rute sediaan lain
                 </span>
                 {data.siblingRoutes.map((sibling) =>
                   sibling.isCachedInDb ? (
                     <Link
                       key={sibling.routeGroup}
                       href={`/obat/generik/${sibling.slug}`}
-                      className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-semibold text-brand-primary transition-colors hover:border-brand-primary/50 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-card px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-unslop hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none dark:border-border dark:bg-muted"
                     >
                       <span>Lihat sediaan {sibling.routeLabelId}</span>
                       <ArrowRight
-                        className="size-3.5 shrink-0"
-                        strokeWidth={1.75}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        strokeWidth={1.5}
                         aria-hidden="true"
                       />
                     </Link>
@@ -415,20 +351,20 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
                       type="button"
                       disabled={switchingRoute !== null}
                       onClick={() => void handleSwitchUncachedRoute(sibling)}
-                      className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-semibold text-brand-primary transition-colors hover:border-brand-primary/50 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-strong bg-card px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-unslop hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-border dark:bg-muted"
                     >
                       {switchingRoute === sibling.routeGroup ? (
                         <Loader2
                           className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-                          strokeWidth={1.75}
+                          strokeWidth={1.5}
                           aria-hidden="true"
                         />
                       ) : null}
                       <span>Lihat sediaan {sibling.routeLabelId}</span>
                       {switchingRoute !== sibling.routeGroup ? (
                         <ArrowRight
-                          className="size-3.5 shrink-0"
-                          strokeWidth={1.75}
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          strokeWidth={1.5}
                           aria-hidden="true"
                         />
                       ) : null}
@@ -441,25 +377,25 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
             {routeSwitchError ? (
               <div
                 role="alert"
-                className="mt-3 flex flex-col gap-2.5 rounded-lg border border-clinical-warning-border border-l-4 border-l-clinical-warning bg-clinical-warning-bg px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                className="mt-4 flex flex-col gap-3 rounded-lg border border-clinical-warning-border border-l-2 border-l-clinical-warning bg-clinical-warning-bg px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="flex items-start gap-2">
                   {routeSwitchError.kind === "byok_required" ? (
                     <KeyRound
                       className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                      strokeWidth={1.75}
+                      strokeWidth={1.5}
                       aria-hidden="true"
                     />
                   ) : routeSwitchError.kind === "quota_exceeded" ? (
                     <Clock
                       className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                      strokeWidth={1.75}
+                      strokeWidth={1.5}
                       aria-hidden="true"
                     />
                   ) : (
                     <AlertTriangle
                       className="mt-0.5 size-4 shrink-0 text-clinical-warning-foreground"
-                      strokeWidth={1.75}
+                      strokeWidth={1.5}
                       aria-hidden="true"
                     />
                   )}
@@ -472,32 +408,25 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
                     type="button"
                     size="sm"
                     onClick={() => openByokModal(routeSwitchError.message)}
-                    className="h-9 shrink-0 gap-1.5 px-3"
+                    className="h-8 shrink-0 gap-2 px-3"
                   >
-                    <KeyRound
-                      className="size-3.5"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>Atur API Key (BYOK)</span>
+                    <KeyRound className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Atur API key (BYOK)</span>
                   </Button>
                 ) : null}
               </div>
             ) : null}
           </div>
 
-          {/* Identitas Kode Klinis ATC (font-mono tabular-nums) */}
           {ingredient.atc_code ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <span className="rounded-md border border-border bg-muted px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-foreground">
-                ATC {ingredient.atc_code}
-              </span>
-            </div>
+            <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-muted-foreground">
+              ATC {ingredient.atc_code}
+            </span>
           ) : null}
         </div>
 
-        {/* ClinicalSafetyStrip tepat di bawah header obat */}
-        <div className="border-t border-border bg-muted/20 px-4 py-3.5 md:px-5">
+        {/* Drug Safety Ledger */}
+        <div className="border-t border-border bg-muted/30 px-5 py-4 md:px-6">
           <ClinicalSafetyStrip
             tgaCategory={tgaCategory}
             fdaPregnancy={fdaPregnancy}
@@ -510,7 +439,7 @@ export function GenericDetailView({ data }: GenericDetailViewProps) {
         </div>
       </section>
 
-      {/* Monografi Klinis Lengkap + Sediaan Lazim + Dukungan Lazy Caching Otomatis */}
+      {/* Complete Clinical Monograph */}
       <IngredientMonographView
         ingredient={ingredient}
         onIngredientSynced={setSyncedOverride}

@@ -1,4 +1,4 @@
-import { Database, ExternalLink, Globe, ShieldCheck } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import {
   getBrandProvenanceDisplay,
   isSafeHttpUrl,
@@ -18,10 +18,8 @@ export interface CatalogSourceBadgeProps {
 }
 
 /**
- * Label provenance asal katalog untuk transparansi halaman Mode Merek:
- * - KFA Kemenkes (tautan klik keluar terverifikasi bila `sourceUrl` tersedia)
- * - Katalog Farmasi Indonesia (tautan klik keluar terverifikasi bila `sourceUrl` tersedia)
- * - Indeks Obat (2021) / openFDA Global / Terverifikasi Admin (DESIGN.md §5.6)
+ * Quiet provenance tag for brand catalog origin (KFA Kemenkes, Katalog Farmasi Indonesia,
+ * Indeks Obat 2021, openFDA Global, Terverifikasi Admin). Neutral chrome, never alarm blue.
  */
 export function CatalogSourceBadge({
   sourceType,
@@ -31,15 +29,8 @@ export function CatalogSourceBadge({
 }: CatalogSourceBadgeProps) {
   const provenance = getBrandProvenanceDisplay(sourceType, sourceOrigin);
 
-  const Icon =
-    provenance.kind === "kfa" || provenance.kind === "admin_verified"
-      ? ShieldCheck
-      : provenance.kind === "bpom_fallback" || provenance.kind === "openfda_global"
-        ? Globe
-        : Database;
-
   const badgeClass = cn(
-    "inline-flex items-center gap-1.5 rounded-full border border-clinical-info-border bg-clinical-info-bg px-2.5 py-0.5 text-xs leading-tight font-medium text-clinical-info-foreground",
+    "inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 py-1 text-xs leading-none font-normal text-text-secondary",
     className,
   );
 
@@ -57,14 +48,13 @@ export function CatalogSourceBadge({
         aria-label={`Sumber komposisi: ${provenance.label} (buka di tab baru)`}
         className={cn(
           badgeClass,
-          "transition-colors hover:border-clinical-info/60 hover:bg-clinical-info/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          "transition-colors duration-150 ease-unslop hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
         )}
       >
-        <Icon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span>{provenance.label}</span>
         <ExternalLink
-          className="size-3 shrink-0"
-          strokeWidth={1.75}
+          className="size-3.5 shrink-0 text-muted-foreground"
+          strokeWidth={1.5}
           aria-hidden="true"
         />
       </a>
@@ -73,7 +63,6 @@ export function CatalogSourceBadge({
 
   return (
     <span className={badgeClass}>
-      <Icon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
       <span>
         {provenance.label}
         {provenance.year ? (
@@ -89,13 +78,9 @@ export function CatalogSourceBadge({
 }
 
 export interface SourceCitationBadgeProps {
-  /** Nama referensi eksternal (mis. openFDA, LactMed, TGA, DDInter, PubMed, OpenAlex) */
   source?: string;
-  /** URL sumber eksternal (hanya http/https yang dirender sebagai tautan) */
   url?: string | null;
-  /** Catatan opsional untuk tooltip/aria-label (mis. nomor akses atau DOI) */
   note?: string | null;
-  /** Mode non-tautan untuk menampilkan asal katalog obat */
   catalogSource?: DrugProductSourceType;
   className?: string;
 }
@@ -120,7 +105,7 @@ export function SourceCitationBadge({
 
   const titleText = note ? `${label} — ${note}` : `Buka referensi ${label}`;
   const baseClass = cn(
-    "inline-flex items-center gap-1 rounded-full border border-clinical-info-border bg-clinical-info-bg px-2.5 py-0.5 text-xs leading-tight font-medium text-clinical-info-foreground transition-colors",
+    "inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 py-1 text-xs leading-none font-normal text-text-secondary transition-colors duration-150 ease-unslop",
     className,
   );
 
@@ -134,13 +119,13 @@ export function SourceCitationBadge({
         aria-label={`${label} (buka di tab baru)`}
         className={cn(
           baseClass,
-          "hover:border-clinical-info/60 hover:bg-clinical-info/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          "hover:border-border-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
         )}
       >
         <span>{label}</span>
         <ExternalLink
-          className="size-3 shrink-0"
-          strokeWidth={1.75}
+          className="size-3.5 shrink-0 text-muted-foreground"
+          strokeWidth={1.5}
           aria-hidden="true"
         />
       </a>
@@ -182,7 +167,7 @@ export function SourceCitationList({
   return (
     <div
       aria-label="Daftar sumber referensi klinis"
-      className={cn("flex flex-wrap items-center gap-1.5", className)}
+      className={cn("flex flex-wrap items-center gap-2", className)}
     >
       {catalogSource ? (
         <CatalogSourceBadge sourceType={catalogSource} />

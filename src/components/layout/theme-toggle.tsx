@@ -24,26 +24,27 @@ export function ThemeToggle({
     return (
       <Button
         type="button"
-        variant="outline"
+        variant="ghost"
+        size="sm"
         onClick={handleToggle}
         aria-label="Ganti tema terang atau gelap"
         className={cn(
-          "h-9 w-full justify-start gap-2.5 px-3 text-xs font-medium text-foreground",
+          "h-8 w-full justify-start gap-2 px-2 text-xs font-normal text-text-secondary hover:text-foreground",
           className,
         )}
       >
         <Moon
           className="size-4 shrink-0 text-muted-foreground dark:hidden"
-          strokeWidth={1.75}
+          strokeWidth={1.5}
           aria-hidden="true"
         />
         <Sun
           className="hidden size-4 shrink-0 text-muted-foreground dark:block"
-          strokeWidth={1.75}
+          strokeWidth={1.5}
           aria-hidden="true"
         />
-        <span className="truncate dark:hidden">Mode Gelap</span>
-        <span className="hidden truncate dark:inline">Mode Terang</span>
+        <span className="truncate dark:hidden">Mode gelap</span>
+        <span className="hidden truncate dark:inline">Mode terang</span>
       </Button>
     );
   }
@@ -51,23 +52,15 @@ export function ThemeToggle({
   return (
     <Button
       type="button"
-      variant="outline"
-      size="icon"
+      variant="ghost"
+      size="icon-sm"
       onClick={handleToggle}
       aria-label="Ganti tema terang atau gelap"
       title="Ganti tema terang atau gelap"
-      className={cn("size-9 shrink-0", className)}
+      className={cn("size-8 shrink-0 text-muted-foreground hover:text-foreground", className)}
     >
-      <Moon
-        className="size-4 dark:hidden"
-        strokeWidth={1.75}
-        aria-hidden="true"
-      />
-      <Sun
-        className="hidden size-4 dark:block"
-        strokeWidth={1.75}
-        aria-hidden="true"
-      />
+      <Moon className="size-4 dark:hidden" strokeWidth={1.5} aria-hidden="true" />
+      <Sun className="hidden size-4 dark:block" strokeWidth={1.5} aria-hidden="true" />
     </Button>
   );
 }
