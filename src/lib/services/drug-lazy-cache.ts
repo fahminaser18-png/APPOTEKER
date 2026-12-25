@@ -42,6 +42,7 @@ import {
   type DrugProductSourceType,
   type SourceCitation,
 } from "@/lib/drugs/normalize";
+import { extractHtmlTableToClinicalText } from "@/lib/services/dosing-grounding";
 
 export const CLINICAL_REFRESH_TTL_DAYS = 180;
 export const LOCK_TTL_SECONDS = 30;
@@ -189,7 +190,9 @@ export interface OpenFdaLabelData {
   rxcui: string | null;
   indicationsAndUsage: string;
   dosageAndAdministration: string;
+  dosageAndAdministrationTable?: string;
   pediatricUse: string;
+  geriatricUse?: string;
   specificPopulations: string;
   adverseReactions: string;
   pregnancy: string;
@@ -801,8 +804,16 @@ function buildCombinedSourceText(
     if (openFda.dosageAndAdministration) {
       sections.push(`DOSAGE AND ADMINISTRATION (openFDA):\n${openFda.dosageAndAdministration}`);
     }
+    if (openFda.dosageAndAdministrationTable) {
+      sections.push(
+        `DOSAGE AND ADMINISTRATION TABLE (openFDA):\n${openFda.dosageAndAdministrationTable}`,
+      );
+    }
     if (openFda.pediatricUse) {
       sections.push(`PEDIATRIC USE (openFDA):\n${openFda.pediatricUse}`);
+    }
+    if (openFda.geriatricUse) {
+      sections.push(`GERIATRIC USE (openFDA):\n${openFda.geriatricUse}`);
     }
     if (openFda.specificPopulations) {
       sections.push(`USE IN SPECIFIC POPULATIONS (openFDA):\n${openFda.specificPopulations}`);
@@ -1729,8 +1740,10 @@ export interface RawOpenFdaResult {
   };
   indications_and_usage?: string[];
   dosage_and_administration?: string[];
+  dosage_and_administration_table?: string[];
   dosage_forms_and_strengths?: string[];
   pediatric_use?: string[];
+  geriatric_use?: string[];
   use_in_specific_populations?: string[];
   adverse_reactions?: string[];
   pregnancy?: string[];
@@ -1764,8 +1777,13 @@ function mapRawOpenFdaLabel(raw: RawOpenFdaResult, fallbackQueryUrl: string): Op
     pharmClass: raw.openfda?.pharm_class_epc?.[0] ?? null,
     rxcui: raw.openfda?.rxcui?.[0] ?? null,
     indicationsAndUsage: joinOpenFdaField(raw.indications_and_usage, 2500),
-    dosageAndAdministration: joinOpenFdaField(raw.dosage_and_administration, 4000),
+    dosageAndAdministration: joinOpenFdaField(raw.dosage_and_administration, 9000),
+    dosageAndAdministrationTable: extractHtmlTableToClinicalText(
+      raw.dosage_and_administration_table,
+      4000,
+    ),
     pediatricUse: joinOpenFdaField(raw.pediatric_use, 2000),
+    geriatricUse: joinOpenFdaField(raw.geriatric_use, 1500),
     specificPopulations: joinOpenFdaField(raw.use_in_specific_populations, 2500),
     adverseReactions: joinOpenFdaField(raw.adverse_reactions, 2500),
     pregnancy: joinOpenFdaField(raw.pregnancy, 2500),
