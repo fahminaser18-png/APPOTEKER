@@ -102,9 +102,11 @@ export function ContextualInteractionCard({
     sourceTier: item.sourceTier,
     primarySource: item.primarySource,
   });
+  const isUnverified = item.verificationStatus === "unverified";
   const sortedLinks = React.useMemo(
-    () => selectFocusedDisplayReferenceLinks(item.referenceLinks),
-    [item.referenceLinks],
+    () =>
+      isUnverified ? [] : selectFocusedDisplayReferenceLinks(item.referenceLinks),
+    [isUnverified, item.referenceLinks],
   );
 
   const initialOpen = severityMeta.isAlwaysExpanded || defaultExpanded;
@@ -112,7 +114,6 @@ export function ContextualInteractionCard({
   const contentId = React.useId();
 
   const isExpanded = severityMeta.isAlwaysExpanded ? true : expanded;
-  const isUnverified = item.verificationStatus === "unverified";
   const hasTarget = item.kind !== "drug_status" && Boolean(item.targetLabelId);
   const hasBrandOrigin = item.sourceBrands.length > 0;
   const contextLabel =
@@ -163,7 +164,9 @@ export function ContextualInteractionCard({
           ) : null}
 
           {item.fromCache ? (
-            <span className="text-xs text-muted-foreground">· Tersimpan</span>
+            <span className="text-xs text-muted-foreground">
+              {sourceMeta ? "· Tersimpan" : "Tersimpan"}
+            </span>
           ) : null}
         </div>
 

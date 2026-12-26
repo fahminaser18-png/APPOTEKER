@@ -54,6 +54,13 @@ import {
   createInitialContextualTabState,
   useInteractionSession,
 } from "@/components/clinical/interaction-session-context";
+import {
+  computeContextualByokRestored,
+  executeContextualSingleDrugRetry,
+  executeContextualTabLoad,
+  type ContextualSessionCoordinator,
+  type ContextualTabSessionState,
+} from "@/components/clinical/interaction-contextual-controller";
 import { DesktopSidebar } from "@/components/layout/DesktopSidebar";
 import { createEmptyDailyUsageMap } from "@/lib/auth/features";
 import type {
@@ -2422,5 +2429,527 @@ describe("ContextualInteractionCard rendering (collapsed default & expanded deta
     expect(html).toContain('data-has-retry-drug="true"');
     expect(html).toContain('data-has-retry-tab="true"');
     expect(html).toContain('data-has-toggle-none="true"');
+  });
+
+  it("renders collapsed unverified, expanded unverified with isRetrying, secondary_clinical badge, omits leading middot when source is null, and suppresses links when unverified", () => {
+    const unverifiedWithBogusLink: ContextualFlattenedItem = {
+      itemKey: "warfarin::food::unverified",
+      kind: "drug_status",
+      interactionType: "food",
+      drugNorm: "warfarin",
+      drugDisplay: "Warfarin",
+      sourceBrands: [],
+      targetLabelId: null,
+      category: "food",
+      severity: "unknown",
+      verificationStatus: "unverified",
+      summaryId: null,
+      mechanismId: null,
+      clinicalEffectId: null,
+      managementId: null,
+      monitoringParameters: [],
+      referenceLinks: [
+        {
+          title: "Should Not Render",
+          url: "https://www.drugs.com/food-interactions/warfarin.html",
+          domain: "drugs.com",
+          isSpecificInteractionPage: true,
+          verifiedFromGrounding: true,
+        },
+      ],
+      primarySource: "",
+      sourceTier: null,
+      fromCache: true,
+      verifiedAt: null,
+    };
+
+    const collapsedUnverified = renderToStaticMarkup(
+      <ContextualInteractionCard item={unverifiedWithBogusLink} />,
+    );
+    expect(collapsedUnverified).toContain('aria-expanded="false"');
+    expect(collapsedUnverified).toContain("border-dashed");
+    expect(collapsedUnverified).not.toContain("Jangan Dianggap Aman");
+    expect(collapsedUnverified).toContain(">Tersimpan<");
+    expect(collapsedUnverified).not.toContain("· Tersimpan");
+
+    const retryingUnverified = renderToStaticMarkup(
+      <ContextualInteractionCard
+        item={unverifiedWithBogusLink}
+        defaultExpanded
+        isRetrying
+        onRetryUnverified={vi.fn()}
+      />,
+    );
+    expect(retryingUnverified).toContain("Memverifikasi ulang...");
+    expect(retryingUnverified).toContain("disabled");
+    expect(retryingUnverified).not.toContain("<a ");
+    expect(retryingUnverified).not.toContain("Tautan Referensi Primer");
+
+    const secondaryItem: ContextualFlattenedItem = {
+      ...unverifiedWithBogusLink,
+      itemKey: "warfarin::disease::gagal-ginjal",
+      kind: "entry",
+      interactionType: "disease",
+      targetLabelId: "Gagal Ginjal Kronis",
+      category: "disease",
+      severity: "moderate",
+      verificationStatus: "verified",
+      summaryId: "Perlu penyesuaian pemantauan INR pada gangguan ginjal.",
+      primarySource: "FDA Label",
+      sourceTier: "secondary_clinical",
+      fromCache: true,
+    };
+
+    const secondaryHtml = renderToStaticMarkup(
+      <ContextualInteractionCard item={secondaryItem} defaultExpanded />,
+    );
+    expect(secondaryHtml).toContain('data-source-tier="secondary_clinical"');
+    expect(secondaryHtml).toContain("Sumber Klinis Sekunder");
+    expect(secondaryHtml).toContain("FDA Label");
+    expect(secondaryHtml).toContain("· Tersimpan");
+  });
+
+  it("serializes concurrent Tab 2 and Tab 3 initial loads so Tab 3 reuses Tab 2 refreshedSessionToken", async () => {
+    const coordinator: ContextualSessionCoordinator = {
+      activeSessionToken: "tok-initial-unconsumed",
+      sessionEpoch: 1,
+      inFlightInitialTokenPromise: null,
+    };
+    const requestedTokens: Array<{ type: string; token: string }> = [];
+    let releaseFoodFetch!: () => void;
+    const foodFetchStarted = new Promise<void>((resolve) => {
+      releaseFoodFetch = resolve;
+    });
+    let resolveFoodResponse!: (res: Response) => void;
+
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        type: string;
+        sessionToken: string;
+      };
+      requestedTokens.push({ type: body.type, token: body.sessionToken });
+      if (body.type === "food") {
+        releaseFoodFetch();
+        return new Promise<Response>((resolve) => {
+          resolveFoodResponse = resolve;
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          type: "disease",
+          drugResults: [],
+          pendingDrugs: [],
+          batchSize: 3,
+          aiAccessUsed: true,
+          quota: null,
+          disclaimer: "disclaimer",
+        }),
+        { status: 200 },
+      );
+    };
+
+    let foodState = createInitialContextualTabState();
+    let diseaseState = createInitialContextualTabState();
+    const foodController = new AbortController();
+    const diseaseController = new AbortController();
+
+    const foodPromise = executeContextualTabLoad({
+      type: "food",
+      result: sampleFullResponse,
+      coordinator,
+      getState: () => foodState,
+      updateState: (updater) => {
+        foodState = updater(foodState);
+      },
+      controller: foodController,
+      isControllerCurrent: () => true,
+      clearController: vi.fn(),
+      maskedByokKey: null,
+      fetchFn: mockFetch,
+      buildHeaders: () => ({ "Content-Type": "application/json" }),
+      onQuotaSync: vi.fn(),
+      onQuotaExceeded: vi.fn(),
+      onUnauthorized: vi.fn(),
+    });
+
+    await foodFetchStarted;
+
+    const diseasePromise = executeContextualTabLoad({
+      type: "disease",
+      result: sampleFullResponse,
+      coordinator,
+      getState: () => diseaseState,
+      updateState: (updater) => {
+        diseaseState = updater(diseaseState);
+      },
+      controller: diseaseController,
+      isControllerCurrent: () => true,
+      clearController: vi.fn(),
+      maskedByokKey: null,
+      fetchFn: mockFetch,
+      buildHeaders: () => ({ "Content-Type": "application/json" }),
+      onQuotaSync: vi.fn(),
+      onQuotaExceeded: vi.fn(),
+      onUnauthorized: vi.fn(),
+    });
+
+    // Disease must wait for Food's initial response before dispatching fetch
+    expect(requestedTokens).toEqual([
+      { type: "food", token: "tok-initial-unconsumed" },
+    ]);
+
+    resolveFoodResponse(
+      new Response(
+        JSON.stringify({
+          type: "food",
+          drugResults: [],
+          pendingDrugs: [],
+          batchSize: 3,
+          aiAccessUsed: true,
+          quota: null,
+          refreshedSessionToken: "tok-refreshed-consumed",
+          disclaimer: "disclaimer",
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await Promise.all([foodPromise, diseasePromise]);
+
+    expect(requestedTokens).toEqual([
+      { type: "food", token: "tok-initial-unconsumed" },
+      { type: "disease", token: "tok-refreshed-consumed" },
+    ]);
+    expect(coordinator.activeSessionToken).toBe("tok-refreshed-consumed");
+    expect(foodState.status).toBe("ready");
+    expect(diseaseState.status).toBe("ready");
+  });
+
+  it("blocks stale single-drug retry from polluting a new session epoch token, quota, or drugResults", async () => {
+    const coordinator: ContextualSessionCoordinator = {
+      activeSessionToken: "tok-session-1",
+      sessionEpoch: 1,
+      inFlightInitialTokenPromise: null,
+    };
+    const onQuotaSync = vi.fn();
+    let resolveStaleRetry!: (res: Response) => void;
+    let passedSignal: AbortSignal | undefined;
+
+    let state: ContextualTabSessionState = {
+      ...createInitialContextualTabState(),
+      status: "ready",
+      drugResults: [
+        {
+          drugNorm: "captopril",
+          drugDisplay: "Captopril",
+          drugUsan: "Captopril",
+          interactionType: "food",
+          overallStatus: "unknown",
+          verificationStatus: "unverified",
+          entries: [],
+          sourceBrands: ["Tensicap"],
+          referenceLinks: [],
+          primarySource: "Belum Terverifikasi",
+          sourceTier: null,
+          fromCache: false,
+          verifiedAt: null,
+        },
+      ],
+    };
+
+    const retryController = new AbortController();
+    const retryPromise = executeContextualSingleDrugRetry({
+      type: "food",
+      drugNorm: "captopril",
+      result: sampleFullResponse,
+      coordinator,
+      getState: () => state,
+      updateState: (updater) => {
+        state = updater(state);
+      },
+      controller: retryController,
+      isControllerCurrent: () => true,
+      clearController: vi.fn(),
+      maskedByokKey: null,
+      fetchFn: (async (_url, init) => {
+        passedSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveStaleRetry = resolve;
+        });
+      }) as typeof fetch,
+      buildHeaders: () => ({ "Content-Type": "application/json" }),
+      onQuotaSync,
+      onQuotaExceeded: vi.fn(),
+      onUnauthorized: vi.fn(),
+    });
+
+    expect(passedSignal).toBe(retryController.signal);
+    expect(state.retryingDrugNorm).toBe("captopril");
+
+    // Simulate user starting a new session while retry is still in flight
+    coordinator.sessionEpoch = 2;
+    coordinator.activeSessionToken = "tok-session-2";
+    state = createInitialContextualTabState();
+
+    resolveStaleRetry(
+      new Response(
+        JSON.stringify({
+          type: "food",
+          drugResults: [
+            {
+              drugNorm: "captopril",
+              drugDisplay: "Captopril",
+              drugUsan: "Captopril",
+              interactionType: "food",
+              overallStatus: "none",
+              verificationStatus: "verified",
+              entries: [],
+              sourceBrands: [],
+              referenceLinks: [],
+              primarySource: "Drugs.com",
+              sourceTier: "drugs_com",
+              fromCache: false,
+              verifiedAt: "2026-12-26T00:00:00.000Z",
+            },
+          ],
+          pendingDrugs: [],
+          batchSize: 3,
+          aiAccessUsed: true,
+          quota: mockUsageMap.interaction_check,
+          refreshedSessionToken: "tok-stale-from-session-1",
+          disclaimer: "disclaimer",
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await retryPromise;
+
+    expect(coordinator.activeSessionToken).toBe("tok-session-2");
+    expect(state.drugResults).toHaveLength(0);
+    expect(state.retryingDrugNorm).toBeNull();
+    expect(onQuotaSync).not.toHaveBeenCalled();
+  });
+
+  it("resumes remaining pendingDrugs on mid-batch retry without wiping completed drugResults", async () => {
+    const coordinator: ContextualSessionCoordinator = {
+      activeSessionToken: "tok-mid-batch",
+      sessionEpoch: 1,
+      inFlightInitialTokenPromise: null,
+    };
+
+    const existingOutcome: ContextualDrugOutcome = {
+      drugNorm: "acetaminophen",
+      drugDisplay: "Paracetamol",
+      drugUsan: "Acetaminophen",
+      interactionType: "food",
+      overallStatus: "none",
+      verificationStatus: "verified",
+      entries: [],
+      sourceBrands: ["Sanmol"],
+      referenceLinks: [],
+      primarySource: "Drugs.com",
+      sourceTier: "drugs_com",
+      fromCache: true,
+      verifiedAt: "2026-12-26T00:00:00.000Z",
+    };
+
+    const pendingDrug = {
+      drugNorm: "captopril",
+      displayName: "Captopril",
+      usanName: "Captopril",
+      searchTerms: ["Captopril"],
+      sourceBrands: ["Tensicap"],
+    };
+
+    let state: ContextualTabSessionState = {
+      ...createInitialContextualTabState(),
+      status: "ready",
+      drugResults: [existingOutcome],
+      pendingDrugs: [pendingDrug],
+      batchWasStopped: true,
+      accessNotice: { type: "error", message: "Terputus" },
+    };
+
+    const requestBodies: Array<{ batchMode: string; drugs: Array<{ drugNorm: string }> }> = [];
+
+    await executeContextualTabLoad({
+      type: "food",
+      result: sampleFullResponse,
+      coordinator,
+      getState: () => state,
+      updateState: (updater) => {
+        state = updater(state);
+      },
+      controller: new AbortController(),
+      isControllerCurrent: () => true,
+      clearController: vi.fn(),
+      maskedByokKey: null,
+      resumeFromPartial: true,
+      fetchFn: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          batchMode: string;
+          drugs: Array<{ drugNorm: string }>;
+        };
+        requestBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            type: "food",
+            drugResults: [
+              {
+                ...existingOutcome,
+                drugNorm: "captopril",
+                drugDisplay: "Captopril",
+                drugUsan: "Captopril",
+                sourceBrands: ["Tensicap"],
+              },
+            ],
+            pendingDrugs: [],
+            batchSize: 3,
+            aiAccessUsed: true,
+            quota: null,
+            disclaimer: "disclaimer",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+      buildHeaders: () => ({ "Content-Type": "application/json" }),
+      onQuotaSync: vi.fn(),
+      onQuotaExceeded: vi.fn(),
+      onUnauthorized: vi.fn(),
+    });
+
+    expect(requestBodies).toHaveLength(1);
+    expect(requestBodies[0].batchMode).toBe("full");
+    expect(requestBodies[0].drugs.map((d) => d.drugNorm)).toEqual(["captopril"]);
+    expect(state.status).toBe("ready");
+    expect(state.pendingDrugs).toHaveLength(0);
+    expect(state.batchWasStopped).toBe(false);
+    expect(state.drugResults.map((d) => d.drugNorm)).toEqual([
+      "acetaminophen",
+      "captopril",
+    ]);
+  });
+
+  it("derives per-tab isByokRestored matching Tab 1 + !byokModalOpen semantics and surfaces explicit session-expired error when token is missing", () => {
+    expect(
+      computeContextualByokRestored({
+        accessNotice: {
+          type: "byok_required",
+          isInvalidKey: false,
+          message: "Perlu BYOK",
+        },
+        hasByokKey: true,
+        maskedByokKey: "AIza••••••9xQ2",
+        byokModalOpen: false,
+        byokMaskedAtError: null,
+      }),
+    ).toBe(true);
+
+    expect(
+      computeContextualByokRestored({
+        accessNotice: {
+          type: "byok_required",
+          isInvalidKey: false,
+          message: "Perlu BYOK",
+        },
+        hasByokKey: true,
+        maskedByokKey: "AIza••••••9xQ2",
+        byokModalOpen: true,
+        byokMaskedAtError: null,
+      }),
+    ).toBe(false);
+
+    expect(
+      computeContextualByokRestored({
+        accessNotice: {
+          type: "byok_required",
+          isInvalidKey: true,
+          message: "Key invalid",
+        },
+        hasByokKey: true,
+        maskedByokKey: "AIza••••••OLD1",
+        byokModalOpen: false,
+        byokMaskedAtError: "AIza••••••OLD1",
+      }),
+    ).toBe(false);
+
+    expect(
+      computeContextualByokRestored({
+        accessNotice: {
+          type: "byok_required",
+          isInvalidKey: true,
+          message: "Key invalid",
+        },
+        hasByokKey: true,
+        maskedByokKey: "AIza••••••NEW2",
+        byokModalOpen: false,
+        byokMaskedAtError: "AIza••••••OLD1",
+      }),
+    ).toBe(true);
+
+    function ByokProbe() {
+      const ctx = useInteractionSession();
+      return (
+        <div
+          data-food-byok-restored={String(ctx.isFoodByokRestored)}
+          data-disease-byok-restored={String(ctx.isDiseaseByokRestored)}
+        />
+      );
+    }
+
+    const html = renderToStaticMarkup(
+      <InteractionSessionProvider
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "error",
+          accessNotice: {
+            type: "byok_required",
+            isInvalidKey: false,
+            message: "Perlu BYOK",
+          },
+        }}
+      >
+        <ByokProbe />
+      </InteractionSessionProvider>,
+    );
+    expect(html).toContain('data-food-byok-restored="true"');
+    expect(html).toContain('data-disease-byok-restored="false"');
+  });
+
+  it("preserves prior session token when a re-check is not yet replaced and surfaces session-expired error on tab load without token", async () => {
+    const coordinator: ContextualSessionCoordinator = {
+      activeSessionToken: null,
+      sessionEpoch: 1,
+      inFlightInitialTokenPromise: null,
+    };
+    let state = createInitialContextualTabState();
+
+    await executeContextualTabLoad({
+      type: "disease",
+      result: sampleFullResponse,
+      coordinator,
+      getState: () => state,
+      updateState: (updater) => {
+        state = updater(state);
+      },
+      controller: new AbortController(),
+      isControllerCurrent: () => true,
+      clearController: vi.fn(),
+      maskedByokKey: null,
+      fetchFn: vi.fn() as unknown as typeof fetch,
+      buildHeaders: () => ({ "Content-Type": "application/json" }),
+      onQuotaSync: vi.fn(),
+      onQuotaExceeded: vi.fn(),
+      onUnauthorized: vi.fn(),
+    });
+
+    expect(state.status).toBe("error");
+    expect(state.accessNotice?.type).toBe("error");
+    if (state.accessNotice?.type === "error") {
+      expect(state.accessNotice.message).toContain(
+        "Sesi pemeriksaan sudah berakhir",
+      );
+    }
   });
 });

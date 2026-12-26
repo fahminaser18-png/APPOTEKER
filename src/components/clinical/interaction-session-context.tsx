@@ -3,6 +3,16 @@
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  CONTEXTUAL_SESSION_EXPIRED_MESSAGE,
+  computeContextualByokRestored,
+  createInitialContextualTabState,
+  executeContextualSingleDrugRetry,
+  executeContextualTabLoad,
+  type ContextualSessionCoordinator,
+  type ContextualTabSessionState,
+  type InteractionResultTab,
+} from "@/components/clinical/interaction-contextual-controller";
+import {
   MAX_INTERACTION_DRUGS,
   MIN_INTERACTION_DRUGS,
   addInteractionBuilderItem,
@@ -10,7 +20,6 @@ import {
   formatInteractionSummaryForClipboard,
   mapInteractionApiError,
   mergeBatchResultsIntoInteractionResponse,
-  mergeContextualDrugOutcomes,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
   toBuilderItemFromExtractedDrug,
@@ -23,7 +32,6 @@ import {
 import {
   SCREENING_LOADING_STAGES,
   mapPrescriptionOcrApiError,
-  runProgressiveContextualBatchLoop,
   runProgressiveInteractionBatchLoop,
   shouldShowAllClearInteractionBanner,
 } from "@/components/clinical/InteractionSharedCards";
@@ -35,12 +43,7 @@ import {
   preparePrescriptionImageForUpload,
   validateClientPrescriptionFile,
 } from "@/lib/client/prescription-image";
-import type {
-  ContextualDrugOutcome,
-  ContextualInteractionResponse,
-  ContextualInteractionType,
-  PendingContextualDrug,
-} from "@/lib/clinical/contextual-interactions";
+import type { ContextualInteractionType } from "@/lib/clinical/contextual-interactions";
 import {
   sortInteractionResults,
   type InteractionCheckResponse,
@@ -48,47 +51,12 @@ import {
 } from "@/lib/clinical/interaction-engine";
 import type { ExtractedPrescriptionDrug } from "@/lib/services/prescription-ocr";
 
-export type InteractionResultTab = "drug" | "food" | "disease";
-
-export interface ContextualTabSessionState {
-  status: "idle" | "loading" | "batching" | "ready" | "error";
-  drugResults: ContextualDrugOutcome[];
-  pendingDrugs: PendingContextualDrug[];
-  batchProgress: { completed: number; total: number } | null;
-  batchWasStopped: boolean;
-  accessNotice: MappedInteractionApiError | null;
-  retryingDrugNorm: string | null;
-  showNoneSection: boolean;
-}
-
-export function createInitialContextualTabState(): ContextualTabSessionState {
-  return {
-    status: "idle",
-    drugResults: [],
-    pendingDrugs: [],
-    batchProgress: null,
-    batchWasStopped: false,
-    accessNotice: null,
-    retryingDrugNorm: null,
-    showNoneSection: false,
-  };
-}
-
-function buildPendingContextualDrugs(
-  targetResult: InteractionCheckResponse,
-): PendingContextualDrug[] {
-  return targetResult.resolvedIngredients.map((ing) => ({
-    drugNorm: ing.norm,
-    displayName: ing.displayName,
-    usanName: ing.usanName,
-    searchTerms: ing.searchTerms,
-    sourceBrands: ing.sourceBrands,
-  }));
-}
-
-function getContextualLabel(type: ContextualInteractionType): string {
-  return type === "food" ? "obat–makanan" : "obat–penyakit";
-}
+export {
+  computeContextualByokRestored,
+  createInitialContextualTabState,
+  type ContextualTabSessionState,
+  type InteractionResultTab,
+};
 
 export interface InteractionSessionInitialState {
   initialItems?: InteractionBuilderItem[];
@@ -152,6 +120,8 @@ export interface InteractionSessionContextValue {
   activeResultTab: InteractionResultTab;
   foodTabState: ContextualTabSessionState;
   diseaseTabState: ContextualTabSessionState;
+  isFoodByokRestored: boolean;
+  isDiseaseByokRestored: boolean;
   handleSelectResultTab: (tab: InteractionResultTab) => void;
   handleStopContextualBatch: (type: ContextualInteractionType) => void;
   handleRetryContextualTab: (type: ContextualInteractionType) => Promise<void>;
@@ -263,9 +233,17 @@ export function InteractionSessionProvider({
     React.useRef<ContextualTabSessionState>(diseaseTabState);
   const foodAbortControllerRef = React.useRef<AbortController | null>(null);
   const diseaseAbortControllerRef = React.useRef<AbortController | null>(null);
-  const activeContextualSessionTokenRef = React.useRef<string | null>(
-    initialResult?.contextualSessionToken ?? null,
+  const foodRetryAbortControllerRef = React.useRef<AbortController | null>(
+    null,
   );
+  const diseaseRetryAbortControllerRef = React.useRef<AbortController | null>(
+    null,
+  );
+  const coordinatorRef = React.useRef<ContextualSessionCoordinator>({
+    activeSessionToken: initialResult?.contextualSessionToken ?? null,
+    sessionEpoch: 0,
+    inFlightInitialTokenPromise: null,
+  });
   const lastSyncedResultTokenRef = React.useRef<string | null>(
     initialResult?.contextualSessionToken ?? null,
   );
@@ -274,7 +252,7 @@ export function InteractionSessionProvider({
     const incoming = result?.contextualSessionToken ?? null;
     if (incoming !== lastSyncedResultTokenRef.current) {
       lastSyncedResultTokenRef.current = incoming;
-      activeContextualSessionTokenRef.current = incoming;
+      coordinatorRef.current.activeSessionToken = incoming;
     }
   }, [result?.contextualSessionToken]);
 
@@ -294,11 +272,19 @@ export function InteractionSessionProvider({
 
   const abortContextualTab = React.useCallback(
     (type: ContextualInteractionType) => {
-      const ref =
+      const loadRef =
         type === "food" ? foodAbortControllerRef : diseaseAbortControllerRef;
-      const activeController = ref.current;
-      ref.current = null;
-      activeController?.abort();
+      const activeLoad = loadRef.current;
+      loadRef.current = null;
+      activeLoad?.abort();
+
+      const retryRef =
+        type === "food"
+          ? foodRetryAbortControllerRef
+          : diseaseRetryAbortControllerRef;
+      const activeRetry = retryRef.current;
+      retryRef.current = null;
+      activeRetry?.abort();
     },
     [],
   );
@@ -323,6 +309,22 @@ export function InteractionSessionProvider({
     hasByokKey &&
     (!accessNotice.isInvalidKey || maskedByokKey !== byokMaskedAtError);
 
+  const isFoodByokRestored = computeContextualByokRestored({
+    accessNotice: foodTabState.accessNotice,
+    hasByokKey,
+    maskedByokKey,
+    byokModalOpen,
+    byokMaskedAtError: foodTabState.byokMaskedAtError,
+  });
+
+  const isDiseaseByokRestored = computeContextualByokRestored({
+    accessNotice: diseaseTabState.accessNotice,
+    hasByokKey,
+    maskedByokKey,
+    byokModalOpen,
+    byokMaskedAtError: diseaseTabState.byokMaskedAtError,
+  });
+
   const effectiveOcrError =
     byokNoticeSource === "ocr" && isByokRestored ? null : ocrError;
 
@@ -333,7 +335,10 @@ export function InteractionSessionProvider({
   }, []);
 
   React.useEffect(() => {
+    const coordinator = coordinatorRef.current;
     return () => {
+      coordinator.sessionEpoch += 1;
+      coordinator.inFlightInitialTokenPromise = null;
       const activeController = batchAbortControllerRef.current;
       batchAbortControllerRef.current = null;
       activeController?.abort();
@@ -343,6 +348,12 @@ export function InteractionSessionProvider({
       const diseaseController = diseaseAbortControllerRef.current;
       diseaseAbortControllerRef.current = null;
       diseaseController?.abort();
+      const foodRetryController = foodRetryAbortControllerRef.current;
+      foodRetryAbortControllerRef.current = null;
+      foodRetryController?.abort();
+      const diseaseRetryController = diseaseRetryAbortControllerRef.current;
+      diseaseRetryAbortControllerRef.current = null;
+      diseaseRetryController?.abort();
     };
   }, []);
 
@@ -416,10 +427,12 @@ export function InteractionSessionProvider({
   }, [isBatching]);
 
   const handleClearList = React.useCallback(() => {
+    coordinatorRef.current.sessionEpoch += 1;
+    coordinatorRef.current.inFlightInitialTokenPromise = null;
+    coordinatorRef.current.activeSessionToken = null;
+    lastSyncedResultTokenRef.current = null;
     abortActiveBatch();
     abortContextualTabs();
-    activeContextualSessionTokenRef.current = null;
-    lastSyncedResultTokenRef.current = null;
     resetContextualTabs();
     setItems([]);
     setBuilderFeedback(null);
@@ -438,10 +451,12 @@ export function InteractionSessionProvider({
 
   const handleApplyPreset = React.useCallback(
     (preset: QuickInteractionPreset) => {
+      coordinatorRef.current.sessionEpoch += 1;
+      coordinatorRef.current.inFlightInitialTokenPromise = null;
+      coordinatorRef.current.activeSessionToken = null;
+      lastSyncedResultTokenRef.current = null;
       abortActiveBatch();
       abortContextualTabs();
-      activeContextualSessionTokenRef.current = null;
-      lastSyncedResultTokenRef.current = null;
       resetContextualTabs();
       setItems([...preset.items]);
       setBuilderFeedback({
@@ -487,10 +502,10 @@ export function InteractionSessionProvider({
         return;
       }
 
+      coordinatorRef.current.sessionEpoch += 1;
+      coordinatorRef.current.inFlightInitialTokenPromise = null;
       abortActiveBatch();
       abortContextualTabs();
-      activeContextualSessionTokenRef.current = null;
-      lastSyncedResultTokenRef.current = null;
       resetContextualTabs();
       setLoadingStageIndex(0);
       setIsChecking(true);
@@ -558,7 +573,7 @@ export function InteractionSessionProvider({
           interactions: sortInteractionResults(data.interactions),
         };
 
-        activeContextualSessionTokenRef.current =
+        coordinatorRef.current.activeSessionToken =
           sortedResponse.contextualSessionToken ?? null;
         lastSyncedResultTokenRef.current =
           sortedResponse.contextualSessionToken ?? null;
@@ -1018,12 +1033,25 @@ export function InteractionSessionProvider({
     ],
   );
 
+  const handleContextualQuotaExceeded = React.useCallback(
+    (quota: DailyFeatureQuotaSnapshot | null) => {
+      if (quota) {
+        updateFeatureQuota(quota);
+      } else {
+        void refreshAccount();
+      }
+    },
+    [refreshAccount, updateFeatureQuota],
+  );
+
   const loadContextualTab = React.useCallback(
-    async (type: ContextualInteractionType) => {
+    async (
+      type: ContextualInteractionType,
+      options?: { resumeFromPartial?: boolean },
+    ) => {
       const stateRef = type === "food" ? foodTabStateRef : diseaseTabStateRef;
       const controllerRef =
         type === "food" ? foodAbortControllerRef : diseaseAbortControllerRef;
-      const contextLabel = getContextualLabel(type);
 
       if (
         stateRef.current.status === "loading" ||
@@ -1032,238 +1060,42 @@ export function InteractionSessionProvider({
         return;
       }
 
-      const sessionToken = activeContextualSessionTokenRef.current;
-      if (!result || !sessionToken) {
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          status: "error",
-          batchProgress: null,
-          accessNotice: {
-            type: "error",
-            message:
-              "Sesi pemeriksaan sudah berakhir atau tidak tersedia. Jalankan Periksa Interaksi kembali untuk memulai sesi baru.",
-          },
-        }));
-        return;
-      }
-
-      const requestedDrugs = buildPendingContextualDrugs(result);
-      if (requestedDrugs.length === 0) {
-        updateContextualTabState(type, () => ({
-          ...createInitialContextualTabState(),
-          status: "ready",
-        }));
-        return;
-      }
-
       abortContextualTab(type);
       const controller = new AbortController();
       controllerRef.current = controller;
 
-      setLoadingStageIndex(0);
-      updateContextualTabState(type, () => ({
-        status: "loading",
-        drugResults: [],
-        pendingDrugs: [],
-        batchProgress: null,
-        batchWasStopped: false,
-        accessNotice: null,
-        retryingDrugNorm: null,
-        showNoneSection: false,
-      }));
-
-      try {
-        const response = await fetch("/api/interactions/contextual", {
-          method: "POST",
-          headers: buildAiRequestHeaders({
-            "Content-Type": "application/json",
-          }),
-          body: JSON.stringify({
-            type,
-            sessionToken,
-            drugs: requestedDrugs,
-            batchMode: "progressive",
-          }),
-          signal: controller.signal,
-          cache: "no-store",
-        });
-
-        const payload = (await response.json().catch(() => ({}))) as
-          | ContextualInteractionResponse
-          | InteractionApiErrorPayload;
-
-        if (controllerRef.current !== controller) {
-          return;
-        }
-
-        if (!response.ok) {
-          controllerRef.current = null;
-          const mapped = mapInteractionApiError(
-            response.status,
-            payload as InteractionApiErrorPayload,
-          );
-
-          if (mapped.type === "auth_required") {
-            handleUnauthorized();
-            return;
+      await executeContextualTabLoad({
+        type,
+        result,
+        coordinator: coordinatorRef.current,
+        getState: () => stateRef.current,
+        updateState: (updater) => updateContextualTabState(type, updater),
+        controller,
+        isControllerCurrent: () => controllerRef.current === controller,
+        clearController: () => {
+          if (controllerRef.current === controller) {
+            controllerRef.current = null;
           }
-
-          if (mapped.type === "quota_exceeded") {
-            if (mapped.quota) {
-              updateFeatureQuota(mapped.quota);
-            } else {
-              void refreshAccount();
-            }
-          }
-
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            status: "error",
-            batchProgress: null,
-            accessNotice: mapped,
-          }));
-          return;
-        }
-
-        const data = payload as ContextualInteractionResponse;
-        if (data.refreshedSessionToken) {
-          activeContextualSessionTokenRef.current = data.refreshedSessionToken;
-        }
-        syncQuotaAfterAiUse(data);
-
-        const initialOutcomes = Array.isArray(data.drugResults)
-          ? data.drugResults
-          : [];
-        const remainingPending = Array.isArray(data.pendingDrugs)
-          ? data.pendingDrugs
-          : [];
-
-        if (remainingPending.length === 0) {
-          controllerRef.current = null;
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            status: "ready",
-            drugResults: initialOutcomes,
-            pendingDrugs: [],
-            batchProgress: null,
-            batchWasStopped: false,
-            accessNotice: null,
-          }));
-          return;
-        }
-
-        setLoadingStageIndex(0);
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          status: "batching",
-          drugResults: initialOutcomes,
-          pendingDrugs: remainingPending,
-          batchProgress: { completed: 0, total: remainingPending.length },
-          batchWasStopped: false,
-          accessNotice: null,
-        }));
-
-        const loopOutcome = await runProgressiveContextualBatchLoop({
-          type,
-          pendingDrugs: remainingPending,
-          sessionToken:
-            activeContextualSessionTokenRef.current ?? sessionToken,
-          batchSize: data.batchSize,
-          signal: controller.signal,
-          onChunkSuccess: (outcomes, completed, total, refreshedToken) => {
-            if (controllerRef.current !== controller) return;
-            if (refreshedToken) {
-              activeContextualSessionTokenRef.current = refreshedToken;
-            }
-            const completedNorms = new Set(outcomes.map((o) => o.drugNorm));
-            updateContextualTabState(type, (prev) => ({
-              ...prev,
-              drugResults: mergeContextualDrugOutcomes(
-                prev.drugResults,
-                outcomes,
-              ),
-              pendingDrugs: prev.pendingDrugs.filter(
-                (drug) => !completedNorms.has(drug.drugNorm),
-              ),
-              batchProgress: { completed, total },
-            }));
-          },
-        });
-
-        if (controllerRef.current !== controller) {
-          return;
-        }
-
-        controllerRef.current = null;
-
-        if (loopOutcome.status === "completed") {
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            status: "ready",
-            pendingDrugs: [],
-            batchProgress: null,
-            batchWasStopped: false,
-          }));
-        } else if (loopOutcome.status === "aborted") {
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            status: "ready",
-            batchProgress: null,
-            batchWasStopped: true,
-          }));
-        } else if (loopOutcome.status === "auth_required") {
-          handleUnauthorized();
-        } else if (loopOutcome.status === "error") {
-          if (loopOutcome.mappedError.type === "quota_exceeded") {
-            if (loopOutcome.mappedError.quota) {
-              updateFeatureQuota(loopOutcome.mappedError.quota);
-            } else {
-              void refreshAccount();
-            }
-          }
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            status: prev.drugResults.length > 0 ? "ready" : "error",
-            batchProgress: null,
-            batchWasStopped: true,
-            accessNotice: loopOutcome.mappedError,
-          }));
-        } else if (loopOutcome.status === "network_error") {
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            status: prev.drugResults.length > 0 ? "ready" : "error",
-            batchProgress: null,
-            batchWasStopped: true,
-            accessNotice: {
-              type: "error",
-              message: `Koneksi terputus saat melanjutkan verifikasi interaksi ${contextLabel}. Hasil yang sudah terverifikasi tetap ditampilkan.`,
-            },
-          }));
-        }
-      } catch {
-        if (controller.signal.aborted || controllerRef.current !== controller) {
-          return;
-        }
-        controllerRef.current = null;
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          status: "error",
-          batchProgress: null,
-          accessNotice: {
-            type: "error",
-            message: `Koneksi terputus saat memeriksa interaksi ${contextLabel}. Periksa jaringan internet Anda lalu coba kembali.`,
-          },
-        }));
-      }
+        },
+        maskedByokKey,
+        resumeFromPartial: options?.resumeFromPartial ?? false,
+        fetchFn: fetch,
+        buildHeaders: () =>
+          buildAiRequestHeaders({ "Content-Type": "application/json" }),
+        onLoadingStageReset: () => setLoadingStageIndex(0),
+        onQuotaSync: syncQuotaAfterAiUse,
+        onQuotaExceeded: handleContextualQuotaExceeded,
+        onUnauthorized: handleUnauthorized,
+      });
     },
     [
       abortContextualTab,
+      handleContextualQuotaExceeded,
       handleUnauthorized,
-      refreshAccount,
+      maskedByokKey,
       result,
       syncQuotaAfterAiUse,
       updateContextualTabState,
-      updateFeatureQuota,
     ],
   );
 
@@ -1273,15 +1105,27 @@ export function InteractionSessionProvider({
       if (tab === "drug") return;
 
       const stateRef = tab === "food" ? foodTabStateRef : diseaseTabStateRef;
-      if (
-        stateRef.current.status === "idle" &&
-        result &&
-        activeContextualSessionTokenRef.current
-      ) {
-        void loadContextualTab(tab);
+      if (stateRef.current.status !== "idle" || !result) {
+        return;
       }
+
+      if (!coordinatorRef.current.activeSessionToken) {
+        updateContextualTabState(tab, (prev) => ({
+          ...prev,
+          status: "error",
+          batchProgress: null,
+          accessNotice: {
+            type: "error",
+            message: CONTEXTUAL_SESSION_EXPIRED_MESSAGE,
+          },
+          byokMaskedAtError: null,
+        }));
+        return;
+      }
+
+      void loadContextualTab(tab);
     },
-    [loadContextualTab, result],
+    [loadContextualTab, result, updateContextualTabState],
   );
 
   const handleStopContextualBatch = React.useCallback(
@@ -1306,20 +1150,31 @@ export function InteractionSessionProvider({
 
   const handleRetryContextualTab = React.useCallback(
     async (type: ContextualInteractionType) => {
+      const stateRef = type === "food" ? foodTabStateRef : diseaseTabStateRef;
+      if (
+        stateRef.current.status === "loading" ||
+        stateRef.current.status === "batching"
+      ) {
+        return;
+      }
       updateContextualTabState(type, (prev) => ({
         ...prev,
         accessNotice: null,
+        byokMaskedAtError: null,
       }));
-      await loadContextualTab(type);
+      await loadContextualTab(type, { resumeFromPartial: true });
     },
     [loadContextualTab, updateContextualTabState],
   );
 
   const handleRetryUnverifiedContextualDrug = React.useCallback(
     async (type: ContextualInteractionType, drugNorm: string) => {
-      if (!result) return;
-
       const stateRef = type === "food" ? foodTabStateRef : diseaseTabStateRef;
+      const retryControllerRef =
+        type === "food"
+          ? foodRetryAbortControllerRef
+          : diseaseRetryAbortControllerRef;
+
       if (
         stateRef.current.retryingDrugNorm !== null ||
         stateRef.current.status === "loading" ||
@@ -1328,112 +1183,40 @@ export function InteractionSessionProvider({
         return;
       }
 
-      const sessionToken = activeContextualSessionTokenRef.current;
-      if (!sessionToken) {
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          accessNotice: {
-            type: "error",
-            message:
-              "Sesi pemeriksaan sudah berakhir. Tekan Periksa Interaksi kembali untuk memulai sesi baru.",
-          },
-        }));
-        return;
-      }
+      retryControllerRef.current?.abort();
+      const controller = new AbortController();
+      retryControllerRef.current = controller;
 
-      const normalizedNorm = drugNorm.trim().toLowerCase();
-      const targetDrug = buildPendingContextualDrugs(result).find(
-        (d) => d.drugNorm === normalizedNorm,
-      );
-      if (!targetDrug) return;
-
-      const contextLabel = getContextualLabel(type);
-      updateContextualTabState(type, (prev) => ({
-        ...prev,
-        retryingDrugNorm: targetDrug.drugNorm,
-        accessNotice: null,
-      }));
-
-      try {
-        const response = await fetch("/api/interactions/contextual", {
-          method: "POST",
-          headers: buildAiRequestHeaders({
-            "Content-Type": "application/json",
-          }),
-          body: JSON.stringify({
-            type,
-            sessionToken,
-            drugs: [targetDrug],
-            batchMode: "full",
-          }),
-          cache: "no-store",
-        });
-
-        const payload = (await response.json().catch(() => ({}))) as
-          | ContextualInteractionResponse
-          | InteractionApiErrorPayload;
-
-        if (!response.ok) {
-          const mapped = mapInteractionApiError(
-            response.status,
-            payload as InteractionApiErrorPayload,
-          );
-          if (mapped.type === "auth_required") {
-            handleUnauthorized();
-            return;
+      await executeContextualSingleDrugRetry({
+        type,
+        drugNorm,
+        result,
+        coordinator: coordinatorRef.current,
+        getState: () => stateRef.current,
+        updateState: (updater) => updateContextualTabState(type, updater),
+        controller,
+        isControllerCurrent: () => retryControllerRef.current === controller,
+        clearController: () => {
+          if (retryControllerRef.current === controller) {
+            retryControllerRef.current = null;
           }
-          if (mapped.type === "quota_exceeded") {
-            if (mapped.quota) {
-              updateFeatureQuota(mapped.quota);
-            } else {
-              void refreshAccount();
-            }
-          }
-          updateContextualTabState(type, (prev) => ({
-            ...prev,
-            accessNotice: mapped,
-          }));
-          return;
-        }
-
-        const retryData = payload as ContextualInteractionResponse;
-        if (retryData.refreshedSessionToken) {
-          activeContextualSessionTokenRef.current =
-            retryData.refreshedSessionToken;
-        }
-        const incomingOutcomes = Array.isArray(retryData.drugResults)
-          ? retryData.drugResults
-          : [];
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          drugResults: mergeContextualDrugOutcomes(
-            prev.drugResults,
-            incomingOutcomes,
-          ),
-        }));
-        syncQuotaAfterAiUse(retryData);
-      } catch {
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          accessNotice: {
-            type: "error",
-            message: `Koneksi terganggu saat memverifikasi ulang interaksi ${contextLabel}. Silakan coba kembali.`,
-          },
-        }));
-      } finally {
-        updateContextualTabState(type, (prev) => ({
-          ...prev,
-          retryingDrugNorm: null,
-        }));
-      }
+        },
+        maskedByokKey,
+        fetchFn: fetch,
+        buildHeaders: () =>
+          buildAiRequestHeaders({ "Content-Type": "application/json" }),
+        onQuotaSync: syncQuotaAfterAiUse,
+        onQuotaExceeded: handleContextualQuotaExceeded,
+        onUnauthorized: handleUnauthorized,
+      });
     },
     [
+      handleContextualQuotaExceeded,
       handleUnauthorized,
-      refreshAccount,
+      maskedByokKey,
       result,
       syncQuotaAfterAiUse,
       updateContextualTabState,
-      updateFeatureQuota,
     ],
   );
 
@@ -1579,6 +1362,8 @@ export function InteractionSessionProvider({
       activeResultTab,
       foodTabState,
       diseaseTabState,
+      isFoodByokRestored,
+      isDiseaseByokRestored,
       handleSelectResultTab,
       handleStopContextualBatch,
       handleRetryContextualTab,
@@ -1622,7 +1407,9 @@ export function InteractionSessionProvider({
       isBatching,
       isByokRestored,
       isChecking,
+      isDiseaseByokRestored,
       isExtractingOcr,
+      isFoodByokRestored,
       isFree,
       isPro,
       items,
