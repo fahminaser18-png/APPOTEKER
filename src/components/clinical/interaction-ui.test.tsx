@@ -8,6 +8,7 @@ import {
   resolveConfirmationDraftItems,
 } from "@/components/clinical/ConfirmationDrugList";
 import { DuplicationAlertCard } from "@/components/clinical/DuplicationAlertCard";
+import { ContextualInteractionCard } from "@/components/clinical/ContextualInteractionCard";
 import {
   MAX_INTERACTION_DRUGS,
   addInteractionBuilderItem,
@@ -48,7 +49,11 @@ import { InteractionDrugPicker } from "@/components/clinical/InteractionDrugPick
 import { InteractionInputView } from "@/components/clinical/InteractionInputView";
 import { InteractionResultsView } from "@/components/clinical/InteractionResultsView";
 import { InteractionStepBar } from "@/components/clinical/InteractionStepBar";
-import { InteractionSessionProvider } from "@/components/clinical/interaction-session-context";
+import {
+  InteractionSessionProvider,
+  createInitialContextualTabState,
+  useInteractionSession,
+} from "@/components/clinical/interaction-session-context";
 import { DesktopSidebar } from "@/components/layout/DesktopSidebar";
 import { createEmptyDailyUsageMap } from "@/lib/auth/features";
 import type {
@@ -56,7 +61,10 @@ import type {
   InteractionCheckResponse,
   InteractionPairOutcome,
 } from "@/lib/clinical/interaction-engine";
-import type { ContextualDrugOutcome } from "@/lib/clinical/contextual-interactions";
+import type {
+  ContextualDrugOutcome,
+  ContextualFlattenedItem,
+} from "@/lib/clinical/contextual-interactions";
 import type {
   BrandSearchItem,
   GenericSearchItem,
@@ -2265,5 +2273,154 @@ describe("Contextual Food & Disease helpers, progressive loop, and SOAP export",
 
     expect(seenChunkSizes).toEqual([3]);
     expect(outcome).toEqual({ status: "aborted" });
+  });
+});
+
+describe("ContextualInteractionCard rendering (collapsed default & expanded detail)", () => {
+  it("renders Food/Disease interaction cards collapsed by default and reveals clinical details & links when expanded", () => {
+    const sampleFoodItem: ContextualFlattenedItem = {
+      itemKey: "warfarin::food::alkohol",
+      kind: "entry",
+      interactionType: "food",
+      drugNorm: "warfarin",
+      drugDisplay: "Warfarin",
+      sourceBrands: ["Simarc-2"],
+      targetLabelId: "Alkohol",
+      category: "alcohol",
+      severity: "major",
+      verificationStatus: "verified",
+      summaryId: "Alkohol meningkatkan risiko perdarahan pada terapi warfarin.",
+      mechanismId: "Modulasi aktivitas enzim CYP2C9 hepatik.",
+      clinicalEffectId: "Peningkatan INR dan risiko perdarahan saluran cerna.",
+      managementId:
+        "Hindari konsumsi alkohol berlebihan dan pantau INR tiap 1–2 minggu.",
+      monitoringParameters: ["INR", "Tanda perdarahan"],
+      referenceLinks: [
+        {
+          title: "Warfarin Food Interactions — Drugs.com",
+          url: "https://www.drugs.com/food-interactions/warfarin.html",
+          resolvedUrl: "https://www.drugs.com/food-interactions/warfarin.html",
+          domain: "drugs.com",
+          isSpecificInteractionPage: true,
+          verifiedFromGrounding: true,
+        },
+      ],
+      primarySource: "Drugs.com",
+      sourceTier: "drugs_com",
+      fromCache: true,
+      verifiedAt: "2026-12-26T00:00:00.000Z",
+    };
+
+    const collapsedHtml = renderToStaticMarkup(
+      <ContextualInteractionCard item={sampleFoodItem} />,
+    );
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).toContain("Lihat detail");
+    expect(collapsedHtml).toContain("Warfarin");
+    expect(collapsedHtml).toContain("Alkohol");
+    expect(collapsedHtml).toContain("border-l-4 border-l-clinical-danger");
+    expect(collapsedHtml).toContain("· Tersimpan");
+    expect(collapsedHtml).not.toContain("Ringkasan Klinis");
+    expect(collapsedHtml).not.toContain(sampleFoodItem.summaryId!);
+
+    const expandedHtml = renderToStaticMarkup(
+      <ContextualInteractionCard item={sampleFoodItem} defaultExpanded />,
+    );
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain("Ringkasan Klinis");
+    expect(expandedHtml).toContain("Rekomendasi Manajemen Apoteker");
+    expect(expandedHtml).toContain("border-l-brand-primary");
+    expect(expandedHtml).toContain("Simarc-2");
+    expect(expandedHtml).toContain(
+      'href="https://www.drugs.com/food-interactions/warfarin.html"',
+    );
+    expect(expandedHtml).toContain('target="_blank"');
+    expect(expandedHtml).toContain('rel="noopener noreferrer"');
+  });
+
+  it("renders unverified drug_status card without target separator, with retry CTA and zero fake links", () => {
+    const unverifiedItem: ContextualFlattenedItem = {
+      itemKey: "warfarin::disease::unverified",
+      kind: "drug_status",
+      interactionType: "disease",
+      drugNorm: "warfarin",
+      drugDisplay: "Warfarin",
+      sourceBrands: ["Simarc-2"],
+      targetLabelId: null,
+      category: "disease",
+      severity: "unknown",
+      verificationStatus: "unverified",
+      summaryId: null,
+      mechanismId: null,
+      clinicalEffectId: null,
+      managementId: null,
+      monitoringParameters: [],
+      referenceLinks: [],
+      primarySource: "Belum Terverifikasi",
+      sourceTier: null,
+      fromCache: false,
+      verifiedAt: null,
+    };
+
+    const html = renderToStaticMarkup(
+      <ContextualInteractionCard
+        item={unverifiedItem}
+        defaultExpanded
+        onRetryUnverified={vi.fn()}
+      />,
+    );
+    expect(html).toContain('data-verification-status="unverified"');
+    expect(html).toContain("border-dashed");
+    expect(html).toContain("Warfarin");
+    expect(html).not.toContain("×");
+    expect(html).toContain("Jangan Dianggap Aman");
+    expect(html).toContain("Coba Verifikasi Ulang");
+    expect(html).not.toContain("Tautan Referensi Primer");
+    expect(html).not.toContain("<a ");
+  });
+
+  it("exposes 3-tab lazy contextual state and handlers from InteractionSessionProvider with deterministic SSR initial props", () => {
+    function Probe() {
+      const ctx = useInteractionSession();
+      return (
+        <div
+          data-active-tab={ctx.activeResultTab}
+          data-food-status={ctx.foodTabState.status}
+          data-disease-status={ctx.diseaseTabState.status}
+          data-has-select={String(typeof ctx.handleSelectResultTab === "function")}
+          data-has-stop={String(typeof ctx.handleStopContextualBatch === "function")}
+          data-has-retry-drug={String(
+            typeof ctx.handleRetryUnverifiedContextualDrug === "function",
+          )}
+          data-has-retry-tab={String(
+            typeof ctx.handleRetryContextualTab === "function",
+          )}
+          data-has-toggle-none={String(
+            typeof ctx.setShowContextualNoneSection === "function",
+          )}
+        />
+      );
+    }
+
+    const html = renderToStaticMarkup(
+      <InteractionSessionProvider
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "ready",
+        }}
+      >
+        <Probe />
+      </InteractionSessionProvider>,
+    );
+
+    expect(html).toContain('data-active-tab="food"');
+    expect(html).toContain('data-food-status="ready"');
+    expect(html).toContain('data-disease-status="idle"');
+    expect(html).toContain('data-has-select="true"');
+    expect(html).toContain('data-has-stop="true"');
+    expect(html).toContain('data-has-retry-drug="true"');
+    expect(html).toContain('data-has-retry-tab="true"');
+    expect(html).toContain('data-has-toggle-none="true"');
   });
 });

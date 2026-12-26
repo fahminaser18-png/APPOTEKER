@@ -36,6 +36,10 @@ export {
   type DuplicationAlertCardProps,
 } from "@/components/clinical/DuplicationAlertCard";
 export {
+  ContextualInteractionCard,
+  type ContextualInteractionCardProps,
+} from "@/components/clinical/ContextualInteractionCard";
+export {
   InteractionCard,
   type InteractionCardProps,
 } from "@/components/clinical/InteractionCard";
