@@ -46,11 +46,21 @@ import {
 } from "@/components/ui/tabs";
 import {
   flattenAndSortContextualOutcomes,
+  type ContextualDrugOutcome,
+  type ContextualFlattenedItem,
   type ContextualInteractionType,
 } from "@/lib/clinical/contextual-interactions";
 import { cn } from "@/lib/utils";
 
-function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
+function ContextualTabPanel({
+  type,
+  notableItems,
+  noneDrugs,
+}: {
+  type: ContextualInteractionType;
+  notableItems: ContextualFlattenedItem[];
+  noneDrugs: ContextualDrugOutcome[];
+}) {
   const {
     isChecking,
     isBatching,
@@ -85,11 +95,6 @@ function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
     ? "Tidak Ditemukan Interaksi Obat–Makanan Bermakna"
     : "Tidak Ditemukan Interaksi Obat–Penyakit Bermakna";
 
-  const { notableItems, noneDrugs } = React.useMemo(
-    () => flattenAndSortContextualOutcomes(tabState.drugResults),
-    [tabState.drugResults],
-  );
-
   const isTabBusy =
     tabState.status === "loading" || tabState.status === "batching";
   const hasVisibleResults = notableItems.length > 0 || noneDrugs.length > 0;
@@ -100,12 +105,17 @@ function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
   const showTabStoppedBanner =
     !isTabBusy &&
     tabState.batchWasStopped &&
+    tabState.accessNotice === null &&
     (tabState.pendingDrugs.length > 0 || tabState.drugResults.length === 0);
-  const showStoppedResumeButton =
-    showTabStoppedBanner &&
-    !showTabByokGate &&
-    !showTabByokRestoredAction &&
-    tabState.accessNotice?.type !== "quota_exceeded";
+  const showTabErrorBanner =
+    tabState.accessNotice?.type === "error" ||
+    (tabState.status === "error" &&
+      tabState.accessNotice === null &&
+      !showTabStoppedBanner);
+  const showUncheckedPendingNote =
+    tabState.accessNotice !== null &&
+    !isTabBusy &&
+    tabState.pendingDrugs.length > 0;
   const showTabAllClearBanner =
     tabState.status === "ready" &&
     !tabState.batchWasStopped &&
@@ -225,8 +235,7 @@ function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
         />
       ) : null}
 
-      {tabState.accessNotice?.type === "error" ||
-      (tabState.status === "error" && tabState.accessNotice === null) ? (
+      {showTabErrorBanner ? (
         <div
           role="alert"
           className="flex flex-col gap-3 rounded-xl border border-clinical-danger-border bg-clinical-danger-bg px-4 py-3 text-sm text-clinical-danger-foreground sm:flex-row sm:items-center sm:justify-between"
@@ -244,22 +253,45 @@ function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
             </span>
           </div>
 
-          {!showTabStoppedBanner ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void handleRetryContextualTab(type)}
-              className="min-h-11 shrink-0 gap-2 border-border-strong bg-card px-4 text-xs font-medium text-foreground hover:bg-muted md:min-h-9"
-            >
-              <RefreshCw
-                className="size-4"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <span>Coba muat ulang</span>
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void handleRetryContextualTab(type)}
+            className="min-h-11 shrink-0 gap-2 border-border-strong bg-card px-4 text-xs font-medium text-foreground hover:bg-muted md:min-h-9"
+          >
+            <RefreshCw
+              className="size-4"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+            <span>
+              {isResumablePartial
+                ? "Lanjutkan pemeriksaan"
+                : "Coba muat ulang"}
+            </span>
+          </Button>
         </div>
+      ) : null}
+
+      {showUncheckedPendingNote ? (
+        <section
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-xs leading-relaxed text-text-secondary"
+        >
+          <Info
+            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
+          <span>
+            Masih ada{" "}
+            <span className="font-mono font-medium tabular-nums text-foreground">
+              {tabState.pendingDrugs.length}
+            </span>{" "}
+            zat aktif yang belum selesai diperiksa.
+          </span>
+        </section>
       ) : null}
 
       {showTabStoppedBanner ? (
@@ -290,25 +322,23 @@ function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
             </span>
           </div>
 
-          {showStoppedResumeButton ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void handleRetryContextualTab(type)}
-              className="min-h-11 shrink-0 gap-2 px-4 text-xs font-medium text-foreground md:min-h-9"
-            >
-              <RefreshCw
-                className="size-4"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <span>
-                {tabState.pendingDrugs.length > 0
-                  ? "Lanjutkan pemeriksaan"
-                  : "Coba lagi"}
-              </span>
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void handleRetryContextualTab(type)}
+            className="min-h-11 shrink-0 gap-2 px-4 text-xs font-medium text-foreground md:min-h-9"
+          >
+            <RefreshCw
+              className="size-4"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+            <span>
+              {tabState.pendingDrugs.length > 0
+                ? "Lanjutkan pemeriksaan"
+                : "Coba lagi"}
+            </span>
+          </Button>
         </section>
       ) : null}
 
@@ -492,7 +522,7 @@ function ContextualTabPanel({ type }: { type: ContextualInteractionType }) {
                         href={primaryLink.href}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-9 shrink-0 items-center gap-1.5 text-xs font-medium text-brand-primary hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                        className="inline-flex min-h-11 shrink-0 items-center gap-1.5 text-xs font-medium text-brand-primary hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none md:min-h-9"
                       >
                         <span className="font-mono">
                           {primaryLink.isDrugsCom
@@ -551,22 +581,22 @@ export function InteractionResultsView() {
     handleSelectResultTab,
   } = useInteractionSession();
 
-  const foodNotableCount = React.useMemo(
+  const foodOutcomes = React.useMemo(
     () =>
       foodTabState.drugResults.length > 0
         ? flattenAndSortContextualOutcomes(foodTabState.drugResults)
-            .notableItems.length
-        : 0,
+        : { notableItems: [], noneDrugs: [] },
     [foodTabState.drugResults],
   );
-  const diseaseNotableCount = React.useMemo(
+  const diseaseOutcomes = React.useMemo(
     () =>
       diseaseTabState.drugResults.length > 0
         ? flattenAndSortContextualOutcomes(diseaseTabState.drugResults)
-            .notableItems.length
-        : 0,
+        : { notableItems: [], noneDrugs: [] },
     [diseaseTabState.drugResults],
   );
+  const foodNotableCount = foodOutcomes.notableItems.length;
+  const diseaseNotableCount = diseaseOutcomes.notableItems.length;
 
   const hasAnyActiveState =
     isChecking || isBatching || result !== null || accessNotice !== null;
@@ -1097,11 +1127,19 @@ export function InteractionResultsView() {
           </TabsContent>
 
           <TabsContent value="food">
-            <ContextualTabPanel type="food" />
+            <ContextualTabPanel
+              type="food"
+              notableItems={foodOutcomes.notableItems}
+              noneDrugs={foodOutcomes.noneDrugs}
+            />
           </TabsContent>
 
           <TabsContent value="disease">
-            <ContextualTabPanel type="disease" />
+            <ContextualTabPanel
+              type="disease"
+              notableItems={diseaseOutcomes.notableItems}
+              noneDrugs={diseaseOutcomes.noneDrugs}
+            />
           </TabsContent>
         </Tabs>
       ) : null}

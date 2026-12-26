@@ -3006,6 +3006,17 @@ describe("3-Tab InteractionResultsView (Obat–Obat, Obat–Makanan, Obat–Peny
               verificationStatus: "verified",
               entries: [
                 {
+                  entryKey: "ibuprofen::disease::retensi-cairan",
+                  targetLabelId: "Retensi Cairan",
+                  category: "disease",
+                  severity: "moderate",
+                  summaryId: "NSAID dapat menurunkan ekskresi natrium.",
+                  mechanismId: null,
+                  clinicalEffectId: null,
+                  managementId: "Pantau tekanan darah dan tanda edema.",
+                  monitoringParameters: [],
+                },
+                {
                   entryKey: "ibuprofen::disease::tukak-lambung",
                   targetLabelId: "Tukak Lambung",
                   category: "disease",
@@ -3052,7 +3063,23 @@ describe("3-Tab InteractionResultsView (Obat–Obat, Obat–Makanan, Obat–Peny
     );
     expect(readyDiseaseHtml).toContain("Ibuprofen");
     expect(readyDiseaseHtml).toContain("Tukak Lambung");
-    expect(readyDiseaseHtml).toContain('aria-expanded="false"');
+    expect(readyDiseaseHtml).toContain("Retensi Cairan");
+    const majorIdx = readyDiseaseHtml.indexOf(
+      'data-contextual-item="ibuprofen::disease::tukak-lambung"',
+    );
+    const moderateIdx = readyDiseaseHtml.indexOf(
+      'data-contextual-item="ibuprofen::disease::retensi-cairan"',
+    );
+    expect(majorIdx).toBeGreaterThan(-1);
+    expect(moderateIdx).toBeGreaterThan(-1);
+    expect(majorIdx).toBeLessThan(moderateIdx);
+    expect(readyDiseaseHtml).toMatch(
+      /data-contextual-item="ibuprofen::disease::tukak-lambung"[^>]*>.*?<button[^>]*aria-expanded="false"/,
+    );
+    expect(readyDiseaseHtml).toMatch(
+      /data-contextual-item="ibuprofen::disease::retensi-cairan"[^>]*>.*?<button[^>]*aria-expanded="false"/,
+    );
+    expect(readyDiseaseHtml).not.toContain('aria-expanded="true"');
     expect(readyDiseaseHtml).toContain("Tidak Ditemukan Interaksi Penyakit");
     expect(readyDiseaseHtml).not.toContain("cache instan");
 
@@ -3192,6 +3219,77 @@ describe("3-Tab InteractionResultsView (Obat–Obat, Obat–Makanan, Obat–Peny
       "Koneksi terputus saat memeriksa interaksi obat–makanan.",
     );
     expect(errorFoodHtml).toContain("Coba muat ulang");
+
+    const failedBatchEmptyHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "error",
+          batchWasStopped: true,
+          drugResults: [],
+          pendingDrugs: [],
+          accessNotice: {
+            type: "error",
+            message: "Koneksi terputus saat melanjutkan verifikasi interaksi obat–makanan.",
+          },
+        }}
+      />,
+    );
+    expect(failedBatchEmptyHtml).not.toContain("dihentikan sebelum selesai");
+    expect(failedBatchEmptyHtml).toMatch(
+      /<div role="alert"[^>]*><div[^>]*>.*?Koneksi terputus saat melanjutkan verifikasi interaksi obat–makanan\..*?<\/div><button[^>]*>.*?Coba muat ulang.*?<\/button><\/div>/,
+    );
+
+    const failedBatchPartialHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "ready",
+          batchWasStopped: true,
+          drugResults: [
+            {
+              drugNorm: "paracetamol",
+              drugDisplay: "Paracetamol",
+              drugUsan: "Acetaminophen",
+              interactionType: "food",
+              overallStatus: "none",
+              verificationStatus: "verified",
+              entries: [],
+              sourceBrands: [],
+              referenceLinks: [],
+              primarySource: "Drugs.com",
+              sourceTier: "drugs_com",
+              fromCache: true,
+              verifiedAt: "2026-12-26T00:00:00.000Z",
+            },
+          ],
+          pendingDrugs: [
+            {
+              drugNorm: "ibuprofen",
+              displayName: "Ibuprofen",
+              usanName: "Ibuprofen",
+              searchTerms: ["Ibuprofen"],
+              sourceBrands: [],
+            },
+          ],
+          accessNotice: {
+            type: "error",
+            message: "Koneksi terputus saat melanjutkan verifikasi interaksi obat–makanan.",
+          },
+        }}
+      />,
+    );
+    expect(failedBatchPartialHtml).not.toContain("dihentikan sebelum selesai");
+    expect(failedBatchPartialHtml).toMatch(
+      /<div role="alert"[^>]*><div[^>]*>.*?Koneksi terputus saat melanjutkan verifikasi interaksi obat–makanan\..*?<\/div><button[^>]*>.*?Lanjutkan pemeriksaan.*?<\/button><\/div>/,
+    );
+    expect(failedBatchPartialHtml).toMatch(
+      /Masih ada\s*<span[^>]*>1<\/span>\s*zat aktif yang belum selesai diperiksa\./,
+    );
 
     const byokRestoredFoodHtml = renderToStaticMarkup(
       <InteractionCheckerWorkspace
