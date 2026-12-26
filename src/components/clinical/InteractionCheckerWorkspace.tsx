@@ -47,6 +47,9 @@ export function InteractionCheckerWorkspace({
   initialBatchProgress = null,
   initialBatchWasStopped = false,
   initialAccessNotice = null,
+  initialActiveResultTab = "drug",
+  initialFoodTabState,
+  initialDiseaseTabState,
 }: InteractionCheckerWorkspaceProps = {}) {
   const resolvedView =
     activeView ??
@@ -66,6 +69,9 @@ export function InteractionCheckerWorkspace({
       initialBatchProgress={initialBatchProgress}
       initialBatchWasStopped={initialBatchWasStopped}
       initialAccessNotice={initialAccessNotice}
+      initialActiveResultTab={initialActiveResultTab}
+      initialFoodTabState={initialFoodTabState}
+      initialDiseaseTabState={initialDiseaseTabState}
     >
       {resolvedView === "confirm" ? (
         <InteractionConfirmView />

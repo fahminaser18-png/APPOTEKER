@@ -2959,3 +2959,297 @@ describe("ContextualInteractionCard rendering (collapsed default & expanded deta
     }
   });
 });
+
+describe("3-Tab InteractionResultsView (Obat–Obat, Obat–Makanan, Obat–Penyakit)", () => {
+  it("renders 3 tabs, unified ClinicalLoadingCard during Food tab load, and collapsed severity-sorted Disease cards", () => {
+    const defaultHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace initialResult={sampleFullResponse} />,
+    );
+    expect(defaultHtml).toContain("Obat–Obat");
+    expect(defaultHtml).toContain("Obat–Makanan");
+    expect(defaultHtml).toContain("Obat–Penyakit");
+
+    const loadingFoodHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          status: "loading",
+          drugResults: [],
+          pendingDrugs: [],
+          batchProgress: null,
+          batchWasStopped: false,
+          accessNotice: null,
+          byokMaskedAtError: null,
+          retryingDrugNorm: null,
+          showNoneSection: false,
+        }}
+      />,
+    );
+    expect(loadingFoodHtml).toContain("Memeriksa interaksi obat–makanan");
+    expect(loadingFoodHtml).toContain("clinical-indeterminate-bar");
+    expect(loadingFoodHtml).not.toContain("Salin Ringkasan Interaksi");
+
+    const readyDiseaseHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="disease"
+        initialDiseaseTabState={{
+          status: "ready",
+          drugResults: [
+            {
+              drugNorm: "ibuprofen",
+              drugDisplay: "Ibuprofen",
+              drugUsan: "Ibuprofen",
+              interactionType: "disease",
+              overallStatus: "has_interactions",
+              verificationStatus: "verified",
+              entries: [
+                {
+                  entryKey: "ibuprofen::disease::tukak-lambung",
+                  targetLabelId: "Tukak Lambung",
+                  category: "disease",
+                  severity: "major",
+                  summaryId: "Risiko perdarahan lambung.",
+                  mechanismId: null,
+                  clinicalEffectId: null,
+                  managementId: "Hindari pada tukak lambung aktif.",
+                  monitoringParameters: [],
+                },
+              ],
+              sourceBrands: [],
+              referenceLinks: [],
+              primarySource: "Drugs.com",
+              sourceTier: "drugs_com",
+              fromCache: true,
+              verifiedAt: "2026-12-26T00:00:00.000Z",
+            },
+            {
+              drugNorm: "paracetamol",
+              drugDisplay: "Paracetamol",
+              drugUsan: "Acetaminophen",
+              interactionType: "disease",
+              overallStatus: "none",
+              verificationStatus: "verified",
+              entries: [],
+              sourceBrands: [],
+              referenceLinks: [],
+              primarySource: "Drugs.com",
+              sourceTier: "drugs_com",
+              fromCache: true,
+              verifiedAt: "2026-12-26T00:00:00.000Z",
+            },
+          ],
+          pendingDrugs: [],
+          batchProgress: null,
+          batchWasStopped: false,
+          accessNotice: null,
+          byokMaskedAtError: null,
+          retryingDrugNorm: null,
+          showNoneSection: false,
+        }}
+      />,
+    );
+    expect(readyDiseaseHtml).toContain("Ibuprofen");
+    expect(readyDiseaseHtml).toContain("Tukak Lambung");
+    expect(readyDiseaseHtml).toContain('aria-expanded="false"');
+    expect(readyDiseaseHtml).toContain("Tidak Ditemukan Interaksi Penyakit");
+    expect(readyDiseaseHtml).not.toContain("cache instan");
+
+    const expandedNoneDiseaseHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="disease"
+        initialDiseaseTabState={{
+          ...createInitialContextualTabState(),
+          status: "ready",
+          showNoneSection: true,
+          drugResults: [
+            {
+              drugNorm: "paracetamol",
+              drugDisplay: "Paracetamol",
+              drugUsan: "Acetaminophen",
+              interactionType: "disease",
+              overallStatus: "none",
+              verificationStatus: "verified",
+              entries: [],
+              sourceBrands: ["Sanmol"],
+              referenceLinks: [],
+              primarySource: "Drugs.com",
+              sourceTier: "drugs_com",
+              fromCache: true,
+              verifiedAt: "2026-12-26T00:00:00.000Z",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(expandedNoneDiseaseHtml).toContain("Paracetamol");
+    expect(expandedNoneDiseaseHtml).toContain("Sanmol");
+    expect(expandedNoneDiseaseHtml).toContain("Drugs.com");
+    expect(expandedNoneDiseaseHtml).toContain("Tersimpan");
+    expect(expandedNoneDiseaseHtml).not.toContain("cache instan");
+  });
+
+  it("handles stopped contextual tabs, batching, error retry, BYOK gate/restored banners, and max 1 primary CTA", () => {
+    const batchingFoodHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "batching",
+          batchProgress: { completed: 1, total: 3 },
+          pendingDrugs: [
+            {
+              drugNorm: "ibuprofen",
+              displayName: "Ibuprofen",
+              usanName: "Ibuprofen",
+              searchTerms: ["Ibuprofen"],
+              sourceBrands: [],
+            },
+          ],
+        }}
+      />,
+    );
+    expect(batchingFoodHtml).toContain("Hentikan");
+    expect(batchingFoodHtml).not.toContain("Salin Ringkasan Interaksi");
+
+    const stoppedWithPendingHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "ready",
+          batchWasStopped: true,
+          drugResults: [
+            {
+              drugNorm: "paracetamol",
+              drugDisplay: "Paracetamol",
+              drugUsan: "Acetaminophen",
+              interactionType: "food",
+              overallStatus: "none",
+              verificationStatus: "verified",
+              entries: [],
+              sourceBrands: [],
+              referenceLinks: [],
+              primarySource: "Drugs.com",
+              sourceTier: "drugs_com",
+              fromCache: true,
+              verifiedAt: "2026-12-26T00:00:00.000Z",
+            },
+          ],
+          pendingDrugs: [
+            {
+              drugNorm: "ibuprofen",
+              displayName: "Ibuprofen",
+              usanName: "Ibuprofen",
+              searchTerms: ["Ibuprofen"],
+              sourceBrands: [],
+            },
+          ],
+        }}
+      />,
+    );
+    expect(stoppedWithPendingHtml).toContain("dihentikan sebelum selesai");
+    expect(stoppedWithPendingHtml).toContain("Lanjutkan pemeriksaan");
+    expect(stoppedWithPendingHtml).not.toContain(
+      "Tidak Ditemukan Interaksi Obat–Makanan Bermakna",
+    );
+
+    const stoppedEmptyHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="disease"
+        initialDiseaseTabState={{
+          ...createInitialContextualTabState(),
+          status: "ready",
+          batchWasStopped: true,
+          drugResults: [],
+          pendingDrugs: [],
+        }}
+      />,
+    );
+    expect(stoppedEmptyHtml).toContain("dihentikan sebelum selesai");
+    expect(stoppedEmptyHtml).toContain("Coba lagi");
+
+    const errorFoodHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "error",
+          accessNotice: {
+            type: "error",
+            message: "Koneksi terputus saat memeriksa interaksi obat–makanan.",
+          },
+        }}
+      />,
+    );
+    expect(errorFoodHtml).toContain(
+      "Koneksi terputus saat memeriksa interaksi obat–makanan.",
+    );
+    expect(errorFoodHtml).toContain("Coba muat ulang");
+
+    const byokRestoredFoodHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialAccessNotice={{
+          type: "byok_required",
+          isInvalidKey: false,
+          message: "Perlu BYOK tab 1.",
+        }}
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "error",
+          accessNotice: {
+            type: "byok_required",
+            isInvalidKey: false,
+            message: "Perlu BYOK tab makanan.",
+          },
+        }}
+      />,
+    );
+    expect(byokRestoredFoodHtml).toContain(
+      "Kunci API pribadi tersimpan di browser Anda.",
+    );
+    expect(byokRestoredFoodHtml).toContain("Periksa interaksi");
+    expect(
+      (byokRestoredFoodHtml.match(/data-variant="default"/g) ?? []).length,
+    ).toBe(1);
+
+    mockHasByokKey = false;
+    try {
+      const byokGateDiseaseHtml = renderToStaticMarkup(
+        <InteractionCheckerWorkspace
+          initialResult={sampleFullResponse}
+          initialActiveResultTab="disease"
+          initialAccessNotice={{
+            type: "byok_required",
+            isInvalidKey: false,
+            message: "Perlu BYOK tab 1.",
+          }}
+          initialDiseaseTabState={{
+            ...createInitialContextualTabState(),
+            status: "error",
+            accessNotice: {
+              type: "byok_required",
+              isInvalidKey: false,
+              message: "Perlu BYOK tab penyakit.",
+            },
+          }}
+        />,
+      );
+      expect(byokGateDiseaseHtml).toContain("Perlu BYOK tab penyakit.");
+      expect(byokGateDiseaseHtml).toContain("Atur API Key (BYOK)");
+      expect(
+        (byokGateDiseaseHtml.match(/data-variant="default"/g) ?? []).length,
+      ).toBe(1);
+    } finally {
+      mockHasByokKey = true;
+    }
+  });
+});
