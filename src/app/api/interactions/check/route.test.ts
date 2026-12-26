@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiAccessDeniedError } from "@/lib/auth/ai-access";
-import { verifyInteractionBatchToken } from "@/lib/clinical/interaction-batch-token";
+import {
+  verifyContextualSessionToken,
+  verifyInteractionBatchToken,
+} from "@/lib/clinical/interaction-batch-token";
 import {
   MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP,
   type InteractionCheckResponse,
@@ -310,5 +313,79 @@ describe("POST /api/interactions/check", () => {
       secret: "route-test-secret-key-32-chars",
     });
     expect(verified.ok).toBe(true);
+  });
+
+  it("menerbitkan contextualSessionToken HMAC non-kosong saat resolvedIngredients.length > 0", async () => {
+    process.env.INTERACTION_BATCH_SECRET = "route-test-secret-key-32-chars";
+    mockGetAuthenticatedUser.mockResolvedValue({ id: "user-contextual-1" });
+
+    mockRunInteractionCheck.mockResolvedValue({
+      resolvedIngredients: [
+        {
+          norm: "warfarin",
+          displayName: "Warfarin",
+          usanName: "Warfarin",
+          searchTerms: ["Warfarin"],
+          sourceBrands: [],
+          sourceItems: [
+            { inputIndex: 0, label: "Warfarin", sourceType: "text" },
+          ],
+        },
+        {
+          norm: "ibuprofen",
+          displayName: "Ibuprofen",
+          usanName: "Ibuprofen",
+          searchTerms: ["Ibuprofen"],
+          sourceBrands: [],
+          sourceItems: [
+            { inputIndex: 1, label: "Ibuprofen", sourceType: "text" },
+          ],
+        },
+      ],
+      unresolvedItems: [],
+      duplications: [],
+      interactions: [],
+      stats: {
+        totalInputItems: 2,
+        totalActiveIngredients: 2,
+        totalPairsChecked: 1,
+        duplicationCount: 0,
+        majorCount: 0,
+        moderateCount: 0,
+        minorCount: 0,
+        noneCount: 1,
+        unknownCount: 0,
+        unverifiedCount: 0,
+        cacheHits: 1,
+        cacheMisses: 0,
+        drugsComGroundedCount: 1,
+        secondaryGroundedCount: 0,
+      },
+      aiAccessUsed: false,
+      quota: null,
+      disclaimer: "Disclaimer",
+    });
+
+    const res = await POST(
+      makePostRequest({
+        items: [{ name: "Warfarin" }, { name: "Ibuprofen" }],
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as InteractionCheckResponse;
+    expect(typeof json.contextualSessionToken).toBe("string");
+    expect(json.contextualSessionToken!.length).toBeGreaterThan(0);
+
+    const verified = verifyContextualSessionToken({
+      token: json.contextualSessionToken!,
+      expectedUserId: "user-contextual-1",
+      requestedDrugNorms: ["warfarin", "ibuprofen"],
+      secret: "route-test-secret-key-32-chars",
+    });
+    expect(verified.ok).toBe(true);
+    if (verified.ok) {
+      expect(verified.quotaConsumed).toBe(false);
+    }
   });
 });

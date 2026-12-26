@@ -177,6 +177,8 @@ export interface InteractionCheckResponse {
   continuationToken?: string | null;
   /** Ukuran batch disarankan untuk klien (default 4 pasangan per request). */
   batchSize?: number;
+  /** Token sesi HMAC-SHA256 (TTL 15 menit) untuk Tab Obat–Makanan dan Obat–Penyakit. */
+  contextualSessionToken?: string | null;
 }
 
 export interface ResolvedAiAccessForInteraction {

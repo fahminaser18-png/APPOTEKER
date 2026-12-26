@@ -11,7 +11,10 @@ import {
   runInteractionCheck,
   type ResolvedAiAccessForInteraction,
 } from "@/lib/clinical/interaction-engine";
-import { createInteractionBatchToken } from "@/lib/clinical/interaction-batch-token";
+import {
+  createContextualSessionToken,
+  createInteractionBatchToken,
+} from "@/lib/clinical/interaction-batch-token";
 import { isGeminiProviderAuthError } from "@/lib/services/interaction-lazy-cache";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
@@ -108,6 +111,14 @@ export async function POST(request: Request) {
         pairKeys: result.pendingPairs.map((pair) => pair.pairKey),
       });
       result.batchSize = INTERACTION_PROGRESSIVE_BATCH_SIZE;
+    }
+
+    if (result.resolvedIngredients.length > 0) {
+      result.contextualSessionToken = createContextualSessionToken({
+        userId: authUser.id,
+        drugNorms: result.resolvedIngredients.map((entry) => entry.norm),
+        quotaConsumed: result.aiAccessUsed,
+      });
     }
 
     return NextResponse.json(result, {

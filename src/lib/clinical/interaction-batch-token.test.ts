@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONTEXTUAL_SESSION_TOKEN_TTL_MS,
   INTERACTION_BATCH_TOKEN_TTL_MS,
+  createContextualSessionToken,
   createInteractionBatchToken,
   resolveInteractionBatchSecret,
+  verifyContextualSessionToken,
   verifyInteractionBatchToken,
 } from "@/lib/clinical/interaction-batch-token";
 
@@ -123,5 +126,87 @@ describe("interaction-batch-token (HMAC-SHA256 stateless continuation)", () => {
     expect(() => resolveInteractionBatchSecret({})).toThrow(
       /INTERACTION_BATCH_SECRET|SUPABASE_SERVICE_ROLE_KEY/,
     );
+  });
+});
+
+describe("contextualSessionToken (HMAC-SHA256 for Food & Disease tabs)", () => {
+  const secret = "test-secret-contextual-32-chars!!";
+
+  it("verifies valid contextual session token and preserves quotaConsumed flag", () => {
+    const nowMs = 1_700_000_000_000;
+    const token = createContextualSessionToken({
+      userId: "user-1",
+      drugNorms: ["Warfarin", "Ibuprofen"],
+      quotaConsumed: true,
+      nowMs,
+      secret,
+    });
+
+    const verified = verifyContextualSessionToken({
+      token,
+      expectedUserId: "user-1",
+      requestedDrugNorms: ["warfarin", "ibuprofen"],
+      nowMs: nowMs + 60_000,
+      secret,
+    });
+
+    expect(verified).toEqual({
+      ok: true,
+      userId: "user-1",
+      expiresAt: nowMs + CONTEXTUAL_SESSION_TOKEN_TTL_MS,
+      allowedDrugNorms: new Set(["warfarin", "ibuprofen"]),
+      quotaConsumed: true,
+    });
+  });
+
+  it("rejects expired, user-mismatched, tampered, and out-of-scope drugNorm requests", () => {
+    const nowMs = 1_700_000_000_000;
+    const token = createContextualSessionToken({
+      userId: "user-1",
+      drugNorms: ["warfarin", "ibuprofen"],
+      quotaConsumed: false,
+      nowMs,
+      secret,
+    });
+
+    expect(
+      verifyContextualSessionToken({
+        token,
+        expectedUserId: "user-1",
+        requestedDrugNorms: ["warfarin"],
+        nowMs: nowMs + CONTEXTUAL_SESSION_TOKEN_TTL_MS + 1,
+        secret,
+      }),
+    ).toEqual({ ok: false, reason: "expired" });
+
+    expect(
+      verifyContextualSessionToken({
+        token,
+        expectedUserId: "user-2",
+        requestedDrugNorms: ["warfarin"],
+        nowMs,
+        secret,
+      }),
+    ).toEqual({ ok: false, reason: "user_mismatch" });
+
+    expect(
+      verifyContextualSessionToken({
+        token,
+        expectedUserId: "user-1",
+        requestedDrugNorms: ["warfarin", "simvastatin"],
+        nowMs,
+        secret,
+      }),
+    ).toEqual({ ok: false, reason: "drug_not_allowed" });
+
+    expect(
+      verifyContextualSessionToken({
+        token: `${token}tampered`,
+        expectedUserId: "user-1",
+        requestedDrugNorms: ["warfarin"],
+        nowMs,
+        secret,
+      }),
+    ).toEqual({ ok: false, reason: "invalid_signature" });
   });
 });
