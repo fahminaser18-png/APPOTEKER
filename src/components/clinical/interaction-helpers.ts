@@ -7,6 +7,10 @@ import type {
   DailyFeatureQuotaSnapshot,
 } from "@/lib/auth/features";
 import {
+  flattenAndSortContextualOutcomes,
+  type ContextualDrugOutcome,
+} from "@/lib/clinical/contextual-interactions";
+import {
   MAX_INTERACTION_ITEMS_SERVER_SAFETY_CAP,
   computeInteractionStats,
   sortInteractionResults,
@@ -630,6 +634,31 @@ export function mergeRetriedPairIntoResult(
 }
 
 /**
+ * Menggabungkan hasil verifikasi kontekstual (makanan/penyakit) per zat aktif tanpa
+ * menduplikasi `drugNorm`, serta mempertahankan tag merek asal bila respons baru kosong.
+ */
+export function mergeContextualDrugOutcomes(
+  current: readonly ContextualDrugOutcome[],
+  incoming: readonly ContextualDrugOutcome[],
+): ContextualDrugOutcome[] {
+  const byNorm = new Map<string, ContextualDrugOutcome>();
+  for (const item of current) {
+    byNorm.set(item.drugNorm, item);
+  }
+  for (const nextItem of incoming) {
+    const existing = byNorm.get(nextItem.drugNorm);
+    byNorm.set(nextItem.drugNorm, {
+      ...nextItem,
+      sourceBrands:
+        nextItem.sourceBrands.length > 0
+          ? nextItem.sourceBrands
+          : (existing?.sourceBrands ?? []),
+    });
+  }
+  return Array.from(byNorm.values());
+}
+
+/**
  * Menggabungkan satu batch hasil pemeriksaan interaksi progresif ke dalam state hasil utama,
  * menyortir ulang tingkat keparahan (Major di atas), mengurangi daftar pending, dan menghitung ulang statistik.
  */
@@ -837,6 +866,91 @@ function formatPairWithBrands(interaction: InteractionPairOutcome): string {
   return `${partA} + ${partB}`;
 }
 
+function formatContextualDrugLabel(
+  drugDisplay: string,
+  sourceBrands: readonly string[],
+): string {
+  return sourceBrands.length > 0
+    ? `${drugDisplay} [${sourceBrands.join(", ")}]`
+    : drugDisplay;
+}
+
+function formatContextualClipboardSection(
+  heading: string,
+  outcomes: readonly ContextualDrugOutcome[] | undefined,
+): string[] {
+  if (!outcomes || outcomes.length === 0) {
+    return [];
+  }
+
+  const { notableItems, noneDrugs } = flattenAndSortContextualOutcomes(outcomes);
+  if (notableItems.length === 0 && noneDrugs.length === 0) {
+    return [];
+  }
+
+  const sectionLines: string[] = ["", heading];
+
+  for (const item of notableItems) {
+    const severityMeta = getSeverityDisplayMeta(
+      item.severity,
+      item.verificationStatus,
+    );
+    const drugLabel = formatContextualDrugLabel(
+      item.drugDisplay,
+      item.sourceBrands,
+    );
+    const targetSuffix = item.targetLabelId ? ` × ${item.targetLabelId}` : "";
+
+    sectionLines.push(
+      `- [${severityMeta.badgeLabel.toUpperCase()}] ${drugLabel}${targetSuffix}`,
+    );
+    if (item.summaryId) {
+      sectionLines.push(`  Ringkasan: ${item.summaryId}`);
+    }
+    if (item.mechanismId) {
+      sectionLines.push(`  Mekanisme: ${item.mechanismId}`);
+    }
+    if (item.clinicalEffectId) {
+      sectionLines.push(`  Dampak Klinis: ${item.clinicalEffectId}`);
+    }
+    if (item.managementId) {
+      sectionLines.push(`  Manajemen Apoteker: ${item.managementId}`);
+    }
+    if (item.monitoringParameters.length > 0) {
+      sectionLines.push(
+        `  Parameter Monitoring: ${item.monitoringParameters.join(", ")}`,
+      );
+    }
+
+    const sourceInfo = getInteractionSourceLabel({
+      sourceTier: item.sourceTier,
+      primarySource: item.primarySource,
+    });
+    if (sourceInfo) {
+      const tierNote = sourceInfo.isSecondary
+        ? " (Sumber Klinis Sekunder)"
+        : "";
+      sectionLines.push(`  Sumber Referensi: ${sourceInfo.label}${tierNote}`);
+    }
+
+    const sortedLinks = sortReferenceLinksForDisplay(item.referenceLinks);
+    if (sortedLinks.length > 0) {
+      sectionLines.push(`  Tautan Utama: ${sortedLinks[0].href}`);
+    }
+  }
+
+  if (noneDrugs.length > 0) {
+    const labels = noneDrugs.map((d) =>
+      formatContextualDrugLabel(d.drugDisplay, d.sourceBrands),
+    );
+    sectionLines.push(
+      `Obat tanpa interaksi bermakna (${noneDrugs.length}): ${labels.join(", ")}`,
+    );
+  }
+
+  return sectionLines;
+}
+
 /**
  * Menyusun ringkasan interaksi obat dalam format teks klinis terstruktur
  * untuk catatan SOAP apoteker atau komunikasi kepada dokter.
@@ -844,6 +958,10 @@ function formatPairWithBrands(interaction: InteractionPairOutcome): string {
 export function formatInteractionSummaryForClipboard(
   items: readonly InteractionBuilderItem[],
   result: InteractionCheckResponse,
+  contextual?: {
+    foodResults?: readonly ContextualDrugOutcome[];
+    diseaseResults?: readonly ContextualDrugOutcome[];
+  },
 ): string {
   const lines: string[] = [];
 
@@ -948,6 +1066,19 @@ export function formatInteractionSummaryForClipboard(
       lines.push(`- ${formatPairWithBrands(interaction)}`);
     }
   }
+
+  lines.push(
+    ...formatContextualClipboardSection(
+      "INTERAKSI OBAT–MAKANAN:",
+      contextual?.foodResults,
+    ),
+  );
+  lines.push(
+    ...formatContextualClipboardSection(
+      "INTERAKSI OBAT–PENYAKIT:",
+      contextual?.diseaseResults,
+    ),
+  );
 
   lines.push("");
   lines.push(`Catatan: ${result.disclaimer}`);

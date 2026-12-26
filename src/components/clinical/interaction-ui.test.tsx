@@ -18,6 +18,7 @@ import {
   formatInteractionSummaryForClipboard,
   mapInteractionApiError,
   mergeBatchResultsIntoInteractionResponse,
+  mergeContextualDrugOutcomes,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
   selectFocusedDisplayReferenceLinks,
@@ -38,6 +39,7 @@ import {
   InteractionQuotaExceededNotice,
   ProgressiveBatchStatusCard,
   mapPrescriptionOcrApiError,
+  runProgressiveContextualBatchLoop,
   runProgressiveInteractionBatchLoop,
   shouldShowAllClearInteractionBanner,
 } from "@/components/clinical/InteractionCheckerWorkspace";
@@ -54,6 +56,7 @@ import type {
   InteractionCheckResponse,
   InteractionPairOutcome,
 } from "@/lib/clinical/interaction-engine";
+import type { ContextualDrugOutcome } from "@/lib/clinical/contextual-interactions";
 import type {
   BrandSearchItem,
   GenericSearchItem,
@@ -2166,5 +2169,101 @@ describe("Final Whole-Branch Review Fixes", () => {
     expect(step3Html).toContain('aria-current="step"');
 
     mockPathname = "/interaksi";
+  });
+});
+
+describe("Contextual Food & Disease helpers, progressive loop, and SOAP export", () => {
+  it("merges retried contextual outcomes without duplicating drugNorm and appends Food/Disease sections to SOAP clipboard", () => {
+    const initialUnverified: ContextualDrugOutcome = {
+      drugNorm: "warfarin",
+      drugDisplay: "Warfarin",
+      drugUsan: "Warfarin",
+      interactionType: "food",
+      overallStatus: "unknown",
+      verificationStatus: "unverified",
+      entries: [],
+      sourceBrands: ["Simarc-2"],
+      referenceLinks: [],
+      primarySource: "Belum Terverifikasi",
+      sourceTier: null,
+      fromCache: false,
+      verifiedAt: null,
+    };
+
+    const retriedVerified: ContextualDrugOutcome = {
+      ...initialUnverified,
+      overallStatus: "has_interactions",
+      verificationStatus: "verified",
+      sourceBrands: [],
+      primarySource: "Drugs.com",
+      sourceTier: "drugs_com",
+      verifiedAt: "2026-12-26T00:00:00.000Z",
+      entries: [
+        {
+          entryKey: "warfarin::food::alkohol",
+          targetLabelId: "Alkohol",
+          category: "alcohol",
+          severity: "major",
+          summaryId: "Alkohol meningkatkan risiko perdarahan bersama warfarin.",
+          mechanismId: "Modulasi metabolisme CYP2C9.",
+          clinicalEffectId: "Fluktuasi INR dan perdarahan.",
+          managementId: "Hindari konsumsi alkohol berlebih dan pantau INR.",
+          monitoringParameters: ["INR"],
+        },
+      ],
+      referenceLinks: [
+        {
+          title: "Warfarin Food Interactions — Drugs.com",
+          url: "https://www.drugs.com/food-interactions/warfarin.html",
+          domain: "drugs.com",
+          isSpecificInteractionPage: true,
+          verifiedFromGrounding: true,
+        },
+      ],
+    };
+
+    const merged = mergeContextualDrugOutcomes([initialUnverified], [retriedVerified]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].verificationStatus).toBe("verified");
+    expect(merged[0].sourceBrands).toEqual(["Simarc-2"]);
+
+    const soap = formatInteractionSummaryForClipboard([], sampleFullResponse, {
+      foodResults: merged,
+    });
+    expect(soap).toContain("INTERAKSI OBAT–MAKANAN:");
+    expect(soap).toContain("[MAJOR] Warfarin [Simarc-2] × Alkohol");
+    expect(soap).not.toContain("INTERAKSI OBAT–PENYAKIT:");
+  });
+
+  it("runProgressiveContextualBatchLoop sends 3-drug chunks and aborts cleanly", async () => {
+    const controller = new AbortController();
+    const seenChunkSizes: number[] = [];
+    const pendingDrugs = ["warfarin", "ibuprofen", "captopril", "metformin"].map((n) => ({
+      drugNorm: n,
+      displayName: n,
+      usanName: n,
+      searchTerms: [n],
+      sourceBrands: [],
+    }));
+
+    const outcome = await runProgressiveContextualBatchLoop({
+      type: "disease",
+      pendingDrugs,
+      sessionToken: "tok-1",
+      signal: controller.signal,
+      fetchFn: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { drugs: unknown[] };
+        seenChunkSizes.push(body.drugs.length);
+        controller.abort();
+        return new Response(
+          JSON.stringify({ drugResults: [], refreshedSessionToken: "tok-2" }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+      onChunkSuccess: vi.fn(),
+    });
+
+    expect(seenChunkSizes).toEqual([3]);
+    expect(outcome).toEqual({ status: "aborted" });
   });
 });

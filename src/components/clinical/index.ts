@@ -65,6 +65,7 @@ export {
   getInteractionSourceLabel,
   getSeverityDisplayMeta,
   mapInteractionApiError,
+  mergeContextualDrugOutcomes,
   mergeRetriedPairIntoResult,
   removeInteractionBuilderItem,
   selectFocusedDisplayReferenceLinks,

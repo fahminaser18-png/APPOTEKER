@@ -18,6 +18,7 @@ export {
   ScreeningLoadingSkeleton,
   SelectedDrugRow,
   mapPrescriptionOcrApiError,
+  runProgressiveContextualBatchLoop,
   runProgressiveInteractionBatchLoop,
   shouldShowAllClearInteractionBanner,
   type InteractionByokGateNoticeProps,

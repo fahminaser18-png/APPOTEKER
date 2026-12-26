@@ -23,6 +23,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { buildAiRequestHeaders } from "@/lib/client/byok-storage";
 import {
+  CONTEXTUAL_BATCH_SIZE,
+  type ContextualDrugOutcome,
+  type ContextualInteractionType,
+  type PendingContextualDrug,
+} from "@/lib/clinical/contextual-interactions";
+import {
   isRecognizedLocalDrugName,
   splitAndNormalizeDrugName,
 } from "@/lib/clinical/drug-name-aliases";
@@ -182,6 +188,93 @@ export async function runProgressiveInteractionBatchLoop(params: {
     }
 
     return { status: "completed" };
+  } catch (error: unknown) {
+    if (isAbortException(error, params.signal)) {
+      return { status: "aborted" };
+    }
+    return { status: "network_error" };
+  }
+}
+
+export async function runProgressiveContextualBatchLoop(params: {
+  type: ContextualInteractionType;
+  pendingDrugs: readonly PendingContextualDrug[];
+  sessionToken: string;
+  batchSize?: number;
+  signal: AbortSignal;
+  fetchFn?: typeof fetch;
+  buildHeaders?: () => HeadersInit;
+  onChunkSuccess: (
+    outcomes: ContextualDrugOutcome[],
+    completed: number,
+    total: number,
+    refreshedSessionToken?: string | null,
+  ) => void;
+}): Promise<ProgressiveBatchLoopOutcome> {
+  const total = params.pendingDrugs.length;
+  const chunkSize = Math.max(1, params.batchSize ?? CONTEXTUAL_BATCH_SIZE);
+  const doFetch = params.fetchFn ?? fetch;
+  const getHeaders =
+    params.buildHeaders ??
+    (() => buildAiRequestHeaders({ "Content-Type": "application/json" }));
+
+  let completedCount = 0;
+  let activeToken = params.sessionToken;
+
+  try {
+    for (let i = 0; i < total; i += chunkSize) {
+      if (params.signal.aborted) {
+        return { status: "aborted" };
+      }
+
+      const chunk = params.pendingDrugs.slice(i, i + chunkSize);
+      const res = await doFetch("/api/interactions/contextual", {
+        method: "POST",
+        headers: getHeaders(),
+        body: JSON.stringify({
+          type: params.type,
+          sessionToken: activeToken,
+          drugs: chunk,
+          batchMode: "full",
+        }),
+        signal: params.signal,
+        cache: "no-store",
+      });
+
+      if (!res.ok) {
+        const errPayload = (await res
+          .json()
+          .catch(() => ({}))) as InteractionApiErrorPayload;
+        const mappedError = mapInteractionApiError(res.status, errPayload);
+        if (mappedError.type === "auth_required") {
+          return { status: "auth_required" };
+        }
+        return { status: "error", mappedError };
+      }
+
+      const data = (await res.json().catch(() => ({}))) as {
+        drugResults?: ContextualDrugOutcome[];
+        refreshedSessionToken?: string | null;
+      };
+      if (params.signal.aborted) {
+        return { status: "aborted" };
+      }
+
+      if (data.refreshedSessionToken) {
+        activeToken = data.refreshedSessionToken;
+      }
+
+      const outcomes = Array.isArray(data.drugResults) ? data.drugResults : [];
+      completedCount = Math.min(completedCount + chunk.length, total);
+      params.onChunkSuccess(
+        outcomes,
+        completedCount,
+        total,
+        data.refreshedSessionToken ?? null,
+      );
+    }
+
+    return params.signal.aborted ? { status: "aborted" } : { status: "completed" };
   } catch (error: unknown) {
     if (isAbortException(error, params.signal)) {
       return { status: "aborted" };
