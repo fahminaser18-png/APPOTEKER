@@ -47,9 +47,18 @@ const contextualRequestSchema = z.object({
   batchMode: z.enum(["full", "progressive"]).optional().default("progressive"),
 });
 
+function sanitizeErrorForLog(error: unknown): string {
+  const raw =
+    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+}
+
 /**
- * Deduplicates requested drugs by lowercase `drugNorm` and reconstructs canonical
- * `displayName`, `usanName`, and `searchTerms` server-side to prevent client tampering.
+ * Deduplicates requested drugs by lowercase `drugNorm`, rejects non-canonical or
+ * invalid `drugNorm` values, and reconstructs canonical `displayName`, `usanName`,
+ * and `searchTerms` server-side to prevent client tampering.
  */
 function canonicalizeContextualDrugs(
   drugs: readonly PendingContextualDrug[],
@@ -63,13 +72,15 @@ function canonicalizeContextualDrugs(
     seen.add(key);
 
     const normalized = normalizeDrugIngredient(key);
+    if (!normalized || normalized.norm !== key) {
+      return null;
+    }
+
     out.push({
-      drugNorm: key,
-      displayName: normalized?.displayName ?? drug.displayName,
-      usanName: normalized?.usanName ?? drug.usanName,
-      searchTerms: normalized?.searchTerms?.length
-        ? normalized.searchTerms
-        : drug.searchTerms,
+      drugNorm: normalized.norm,
+      displayName: normalized.displayName,
+      usanName: normalized.usanName,
+      searchTerms: normalized.searchTerms,
       sourceBrands: drug.sourceBrands,
     });
   }
@@ -254,9 +265,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan internal.";
-    console.error("[POST /api/interactions/contextual] Error:", message);
+    console.error(
+      "[POST /api/interactions/contextual] Error:",
+      sanitizeErrorForLog(error),
+    );
     return NextResponse.json(
       {
         code: "INTERNAL_ERROR",
