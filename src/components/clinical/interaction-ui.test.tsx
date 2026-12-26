@@ -55,6 +55,7 @@ import {
   useInteractionSession,
 } from "@/components/clinical/interaction-session-context";
 import {
+  buildPendingContextualDrugs,
   computeContextualByokRestored,
   executeContextualSingleDrugRetry,
   executeContextualTabLoad,
@@ -3349,5 +3350,107 @@ describe("3-Tab InteractionResultsView (Obat–Obat, Obat–Makanan, Obat–Peny
     } finally {
       mockHasByokKey = true;
     }
+  });
+
+  it("includes incomplete-screening warning in SOAP clipboard for partial Food/Disease pending counts", () => {
+    const partialSoap = formatInteractionSummaryForClipboard([], sampleFullResponse, {
+      foodResults: [],
+      foodPendingCount: 2,
+      diseaseResults: [
+        {
+          drugNorm: "paracetamol",
+          drugDisplay: "Paracetamol",
+          drugUsan: "Acetaminophen",
+          interactionType: "disease",
+          overallStatus: "none",
+          verificationStatus: "verified",
+          entries: [],
+          sourceBrands: [],
+          referenceLinks: [],
+          primarySource: "Drugs.com",
+          sourceTier: "drugs_com",
+          fromCache: true,
+          verifiedAt: "2026-12-26T00:00:00.000Z",
+        },
+      ],
+      diseasePendingCount: 1,
+    });
+
+    expect(partialSoap).toContain("INTERAKSI OBAT–MAKANAN:");
+    expect(partialSoap).toContain(
+      "PERHATIAN: Pemeriksaan belum selesai (2 zat aktif belum diverifikasi).",
+    );
+    expect(partialSoap).toContain("INTERAKSI OBAT–PENYAKIT:");
+    expect(partialSoap).toContain(
+      "PERHATIAN: Pemeriksaan belum selesai (1 zat aktif belum diverifikasi).",
+    );
+  });
+
+  it("uses contextual title in ProgressiveBatchStatusCard, slices searchTerms to 12, and keeps mobile touch targets on BYOK-restored CTA", () => {
+    const batchingFoodHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "batching",
+          batchProgress: { completed: 1, total: 3 },
+          pendingDrugs: [
+            {
+              drugNorm: "ibuprofen",
+              displayName: "Ibuprofen",
+              usanName: "Ibuprofen",
+              searchTerms: ["Ibuprofen"],
+              sourceBrands: [],
+            },
+          ],
+        }}
+      />,
+    );
+    expect(batchingFoodHtml).toContain("Memeriksa interaksi obat–makanan");
+
+    const compactDiseaseBatchHtml = renderToStaticMarkup(
+      <ProgressiveBatchStatusCard
+        completed={2}
+        total={5}
+        hasVisibleResults
+        title="Memeriksa interaksi obat–penyakit"
+        onStop={vi.fn()}
+      />,
+    );
+    expect(compactDiseaseBatchHtml).toContain("Memeriksa interaksi obat–penyakit");
+    expect(compactDiseaseBatchHtml).toContain(
+      'aria-label="Memeriksa interaksi obat–penyakit"',
+    );
+
+    const manyTermsResult: InteractionCheckResponse = {
+      ...sampleFullResponse,
+      resolvedIngredients: [
+        {
+          ...sampleFullResponse.resolvedIngredients[0],
+          searchTerms: Array.from({ length: 16 }, (_, idx) => `term-${idx + 1}`),
+        },
+      ],
+    };
+    const pending = buildPendingContextualDrugs(manyTermsResult);
+    expect(pending[0].searchTerms).toHaveLength(12);
+    expect(pending[0].searchTerms[11]).toBe("term-12");
+
+    const byokRestoredFoodHtml = renderToStaticMarkup(
+      <InteractionCheckerWorkspace
+        initialResult={sampleFullResponse}
+        initialActiveResultTab="food"
+        initialFoodTabState={{
+          ...createInitialContextualTabState(),
+          status: "error",
+          accessNotice: {
+            type: "byok_required",
+            isInvalidKey: false,
+            message: "Perlu BYOK tab makanan.",
+          },
+        }}
+      />,
+    );
+    expect(byokRestoredFoodHtml).toContain("min-h-11 shrink-0 gap-2 px-4 text-xs font-medium md:min-h-9");
   });
 });

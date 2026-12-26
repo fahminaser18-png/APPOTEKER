@@ -162,6 +162,7 @@ function ContextualTabPanel({
     <div className="flex flex-col gap-5">
       {tabState.status === "batching" ? (
         <ProgressiveBatchStatusCard
+          title={loadingTitle}
           completed={tabState.batchProgress?.completed ?? 0}
           total={
             tabState.batchProgress?.total ??
@@ -195,7 +196,7 @@ function ContextualTabPanel({
             <Button
               type="button"
               onClick={() => void handleRetryContextualTab(type)}
-              className="h-9 shrink-0 gap-2 px-4 text-xs font-medium"
+              className="min-h-11 shrink-0 gap-2 px-4 text-xs font-medium md:min-h-9"
             >
               <RefreshCw
                 className="size-4"

@@ -289,6 +289,7 @@ export interface ProgressiveBatchStatusCardProps {
   onStop: () => void;
   hasVisibleResults?: boolean;
   stageText?: string;
+  title?: string;
 }
 
 export function ProgressiveBatchStatusCard({
@@ -297,6 +298,7 @@ export function ProgressiveBatchStatusCard({
   onStop,
   hasVisibleResults = false,
   stageText = SCREENING_LOADING_STAGES[1],
+  title = "Memeriksa interaksi obat",
 }: ProgressiveBatchStatusCardProps) {
   const safeTotal = Math.max(1, total);
   const clampedCompleted = Math.min(Math.max(0, completed), safeTotal);
@@ -306,9 +308,9 @@ export function ProgressiveBatchStatusCard({
     return (
       <div className="flex flex-col gap-4" aria-busy="true">
         <ClinicalLoadingCard
-          title="Memeriksa interaksi obat"
+          title={title}
           subtitle={stageText}
-          ariaLabel="Sedang memeriksa interaksi obat"
+          ariaLabel={title}
           progress={{ completed: clampedCompleted, total: safeTotal }}
           action={
             <Button
@@ -332,7 +334,7 @@ export function ProgressiveBatchStatusCard({
     <section
       role="status"
       aria-live="polite"
-      aria-label="Memeriksa interaksi obat"
+      aria-label={title}
       className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -343,9 +345,7 @@ export function ProgressiveBatchStatusCard({
             aria-hidden="true"
           />
           <div className="flex flex-wrap items-baseline gap-2">
-            <p className="text-sm font-medium text-foreground">
-              Memeriksa interaksi obat
-            </p>
+            <p className="text-sm font-medium text-foreground">{title}</p>
             {safeTotal > 1 ? (
               <span className="font-mono text-xs font-medium tabular-nums text-muted-foreground">
                 {clampedCompleted}/{safeTotal}
@@ -369,7 +369,7 @@ export function ProgressiveBatchStatusCard({
       {/* GPU-composited scaleX progress bar (zero layout width animation) */}
       <div
         role="progressbar"
-        aria-label="Progres pemeriksaan interaksi obat"
+        aria-label={`Progres ${title.toLowerCase()}`}
         aria-valuemin={0}
         aria-valuemax={safeTotal}
         aria-valuenow={clampedCompleted}

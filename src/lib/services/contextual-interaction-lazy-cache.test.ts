@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PendingContextualDrug } from "@/lib/clinical/contextual-interactions";
 import {
   extractOpenFdaContextualEvidence,
+  fetchCachedContextualBatch,
   isContextualCacheStale,
   isSpecificDrugsComContextualUrl,
   mapCachedContextualRowToOutcome,
   resolveContextualDrugsWithConcurrency,
   resolveContextualDrugWithLazyCache,
+  searchTavilySmpcContextual,
   type CachedContextualInteractionRow,
   type ContextualLazyCacheDeps,
 } from "@/lib/services/contextual-interaction-lazy-cache";
@@ -347,5 +350,201 @@ describe("contextual-interaction-lazy-cache", () => {
         deps: authDeps,
       }),
     ).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it("blocks combo-drug Drugs.com slugs while allowing explicit single-drug salt/route/form qualifiers", () => {
+    expect(
+      isSpecificDrugsComContextualUrl(
+        "https://www.drugs.com/food-interactions/amoxicillin-clavulanate.html",
+        "food",
+        ["amoxicillin"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComContextualUrl(
+        "https://www.drugs.com/disease-interactions/amlodipine-valsartan.html",
+        "disease",
+        ["amlodipine"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComContextualUrl(
+        "https://www.drugs.com/food-interactions/sulfamethoxazole-trimethoprim.html",
+        "food",
+        ["sulfamethoxazole"],
+      ),
+    ).toBe(false);
+    expect(
+      isSpecificDrugsComContextualUrl(
+        "https://www.drugs.com/food-interactions/warfarin-sodium.html",
+        "food",
+        ["warfarin"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComContextualUrl(
+        "https://www.drugs.com/food-interactions/metformin-oral.html",
+        "food",
+        ["metformin"],
+      ),
+    ).toBe(true);
+    expect(
+      isSpecificDrugsComContextualUrl(
+        "https://www.drugs.com/disease-interactions/amlodipine-besylate-oral-tablets.html",
+        "disease",
+        ["amlodipine"],
+      ),
+    ).toBe(true);
+  });
+
+  it("enforces medicines.org.uk and ema.europa.eu hostname allowlist in searchTavilySmpcContextual", async () => {
+    const cinnarizineDrug: PendingContextualDrug = {
+      drugNorm: "cinnarizine",
+      displayName: "Cinnarizine",
+      usanName: "Cinnarizine",
+      searchTerms: ["cinnarizine"],
+      sourceBrands: [],
+    };
+    const mockFetchOffDomain = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Cinnarizine SmPC",
+              url: "https://example.com/cinnarizine-smpc",
+              content: "Cinnarizine 4.5 interaction with alcohol and food in elderly patients.",
+            },
+            {
+              title: "Cinnarizine SmPC Spoof",
+              url: "https://not-medicines.org.uk/cinnarizine-smpc",
+              content: "Cinnarizine 4.5 interaction with alcohol and food in elderly patients.",
+            },
+            {
+              title: "Cinnarizine 15 mg Tablets — EMC",
+              url: "https://www.medicines.org.uk/emc/product/1234/smpc",
+              content: "Cinnarizine 4.5 interaction with alcohol and CNS depressants.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const acceptedEmc = await searchTavilySmpcContextual(cinnarizineDrug, "food", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: mockFetchOffDomain,
+    });
+    expect(acceptedEmc).toHaveLength(1);
+    expect(acceptedEmc[0].url).toBe(
+      "https://www.medicines.org.uk/emc/product/1234/smpc",
+    );
+    expect(acceptedEmc[0].domain).toBe("medicines.org.uk");
+
+    const mockFetchEma = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "Cinnarizine EMA EPAR",
+              url: "https://sub.ema.europa.eu/en/documents/cinnarizine",
+              content: "Cinnarizine 4.3 contraindications and 4.4 warnings summary text.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const acceptedEma = await searchTavilySmpcContextual(cinnarizineDrug, "disease", {
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: mockFetchEma,
+    });
+    expect(acceptedEma).toHaveLength(1);
+    expect(acceptedEma[0].domain).toBe("sub.ema.europa.eu");
+  });
+
+  it("logs unexpected failures in fetchCachedContextualBatch, resolveContextualDrugWithLazyCache, and extractOpenFdaContextualEvidence with secret redaction", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const fakeSupabase = {
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              in: async () => ({
+                data: null,
+                error: { message: "relation timeout" },
+              }),
+            }),
+          }),
+        }),
+      } as unknown as SupabaseClient;
+
+      const rows = await fetchCachedContextualBatch(fakeSupabase, "food", ["warfarin"]);
+      expect(rows).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[contextual-interaction-lazy-cache] Gagal baca cache Supabase:",
+        "relation timeout",
+      );
+
+      warnSpy.mockClear();
+      const nonAuthDeps: ContextualLazyCacheDeps = {
+        searchDrugsCom: vi.fn().mockResolvedValue([
+          {
+            sourceKind: "drugs_com",
+            title: "Warfarin Food Interactions — Drugs.com",
+            url: "https://www.drugs.com/food-interactions/warfarin.html",
+            domain: "drugs.com",
+            isSpecificInteractionPage: true,
+            excerpt: "Warfarin + Vitamin K: Maintain consistent intake.",
+          },
+        ]),
+        fetchOpenFda: vi.fn().mockResolvedValue([]),
+        searchSmpc: vi.fn().mockResolvedValue([]),
+        synthesize: vi
+          .fn()
+          .mockRejectedValue(
+            new Error(
+              "Request failed api_key=openfda-secret key=query-secret AIzaSyHiddenGeminiKey123",
+            ),
+          ),
+        upsertCacheRow: vi.fn(),
+        now: () => Date.parse("2026-12-26T00:00:00.000Z"),
+      };
+      const outcome = await resolveContextualDrugWithLazyCache({
+        drug: warfarinDrug,
+        type: "food",
+        apiKey: "test-key",
+        deps: nonAuthDeps,
+      });
+      expect(outcome.verificationStatus).toBe("unverified");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const synthLog = String(warnSpy.mock.calls[0]?.[0] ?? "");
+      expect(synthLog).not.toContain("openfda-secret");
+      expect(synthLog).not.toContain("query-secret");
+      expect(synthLog).not.toContain("AIzaSyHiddenGeminiKey123");
+      expect(synthLog).toContain("[REDACTED]");
+      expect(synthLog).toContain("[REDACTED_KEY]");
+
+      warnSpy.mockClear();
+      const failingOpenFda = vi
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            "fetch failed https://api.fda.gov/drug/label.json?search=x&api_key=fda-secret-999&key=alt-secret",
+          ),
+        ) as unknown as typeof fetch;
+      const fdaRes = await extractOpenFdaContextualEvidence("Warfarin", "food", {
+        fetchImpl: failingOpenFda,
+      });
+      expect(fdaRes).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const fdaLog = String(warnSpy.mock.calls[0]?.[0] ?? "");
+      expect(fdaLog).not.toContain("fda-secret-999");
+      expect(fdaLog).not.toContain("alt-secret");
+      expect(fdaLog).toContain("api_key=[REDACTED]");
+      expect(fdaLog).toContain("key=[REDACTED]");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

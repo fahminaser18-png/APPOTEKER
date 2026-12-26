@@ -562,4 +562,62 @@ describe("POST /api/interactions/contextual", () => {
     expect(nonCanonicalAliasRes.headers.get("Cache-Control")).toBe("no-store");
     expect((await nonCanonicalAliasRes.json()).code).toBe("VALIDATION_ERROR");
   });
+
+  it("redacts header-based BYOK keys, api_key params, and AIza keys in 500 error logs", async () => {
+    const warnErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      const token = createContextualSessionToken({
+        userId: "user-1",
+        drugNorms: ["warfarin"],
+        quotaConsumed: true,
+        secret: TEST_SECRET,
+      });
+
+      mockFetchCachedContextualBatch.mockResolvedValueOnce([]);
+      mockResolveAiAccess.mockResolvedValueOnce({
+        ok: true,
+        apiKey: "server-key",
+        quota: null,
+      });
+      mockResolveContextualDrugsWithConcurrency.mockRejectedValueOnce(
+        new Error(
+          "Upstream failed with x-goog-api-key: secret-goog x-byok-gemini-key=secret-byok x-gemini-api-key: secret-gemini api_key=secret-query AIzaSySecretKeyValue123456",
+        ),
+      );
+
+      const res = await POST(
+        new Request("http://localhost/api/interactions/contextual", {
+          method: "POST",
+          body: JSON.stringify({
+            type: "food",
+            sessionToken: token,
+            drugs: [
+              {
+                drugNorm: "warfarin",
+                displayName: "Warfarin",
+                usanName: "Warfarin",
+                searchTerms: ["warfarin"],
+                sourceBrands: [],
+              },
+            ],
+          }),
+        }),
+      );
+
+      expect(res.status).toBe(500);
+      expect(warnErrorSpy).toHaveBeenCalledTimes(1);
+      const logged = String(warnErrorSpy.mock.calls[0]?.[1] ?? "");
+      expect(logged).not.toContain("secret-goog");
+      expect(logged).not.toContain("secret-byok");
+      expect(logged).not.toContain("secret-gemini");
+      expect(logged).not.toContain("secret-query");
+      expect(logged).not.toContain("AIzaSySecretKeyValue123456");
+      expect(logged).toContain("[REDACTED]");
+      expect(logged).toContain("[REDACTED_KEY]");
+    } finally {
+      warnErrorSpy.mockRestore();
+    }
+  });
 });

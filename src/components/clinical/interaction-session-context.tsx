@@ -1241,13 +1241,23 @@ export function InteractionSessionProvider({
 
   const handleCopySummary = React.useCallback(async () => {
     if (!result) return;
+    const includeFood =
+      foodTabState.status !== "idle" &&
+      (foodTabState.drugResults.length > 0 ||
+        foodTabState.pendingDrugs.length > 0);
+    const includeDisease =
+      diseaseTabState.status !== "idle" &&
+      (diseaseTabState.drugResults.length > 0 ||
+        diseaseTabState.pendingDrugs.length > 0);
     const formatted = formatInteractionSummaryForClipboard(items, result, {
-      foodResults:
-        foodTabState.status === "ready" ? foodTabState.drugResults : undefined,
-      diseaseResults:
-        diseaseTabState.status === "ready"
-          ? diseaseTabState.drugResults
-          : undefined,
+      foodResults: includeFood ? foodTabState.drugResults : undefined,
+      diseaseResults: includeDisease ? diseaseTabState.drugResults : undefined,
+      foodPendingCount: includeFood
+        ? foodTabState.pendingDrugs.length
+        : undefined,
+      diseasePendingCount: includeDisease
+        ? diseaseTabState.pendingDrugs.length
+        : undefined,
     });
 
     try {
@@ -1271,8 +1281,10 @@ export function InteractionSessionProvider({
     }
   }, [
     diseaseTabState.drugResults,
+    diseaseTabState.pendingDrugs.length,
     diseaseTabState.status,
     foodTabState.drugResults,
+    foodTabState.pendingDrugs.length,
     foodTabState.status,
     items,
     result,

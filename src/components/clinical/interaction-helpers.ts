@@ -878,17 +878,25 @@ function formatContextualDrugLabel(
 function formatContextualClipboardSection(
   heading: string,
   outcomes: readonly ContextualDrugOutcome[] | undefined,
+  pendingCount = 0,
 ): string[] {
-  if (!outcomes || outcomes.length === 0) {
-    return [];
-  }
-
-  const { notableItems, noneDrugs } = flattenAndSortContextualOutcomes(outcomes);
-  if (notableItems.length === 0 && noneDrugs.length === 0) {
+  const safeOutcomes = outcomes ?? [];
+  const { notableItems, noneDrugs } =
+    flattenAndSortContextualOutcomes(safeOutcomes);
+  if (
+    notableItems.length === 0 &&
+    noneDrugs.length === 0 &&
+    pendingCount <= 0
+  ) {
     return [];
   }
 
   const sectionLines: string[] = ["", heading];
+  if (pendingCount > 0) {
+    sectionLines.push(
+      `PERHATIAN: Pemeriksaan belum selesai (${pendingCount} zat aktif belum diverifikasi).`,
+    );
+  }
 
   for (const item of notableItems) {
     const severityMeta = getSeverityDisplayMeta(
@@ -961,6 +969,8 @@ export function formatInteractionSummaryForClipboard(
   contextual?: {
     foodResults?: readonly ContextualDrugOutcome[];
     diseaseResults?: readonly ContextualDrugOutcome[];
+    foodPendingCount?: number;
+    diseasePendingCount?: number;
   },
 ): string {
   const lines: string[] = [];
@@ -1071,12 +1081,14 @@ export function formatInteractionSummaryForClipboard(
     ...formatContextualClipboardSection(
       "INTERAKSI OBAT–MAKANAN:",
       contextual?.foodResults,
+      contextual?.foodPendingCount,
     ),
   );
   lines.push(
     ...formatContextualClipboardSection(
       "INTERAKSI OBAT–PENYAKIT:",
       contextual?.diseaseResults,
+      contextual?.diseasePendingCount,
     ),
   );
 

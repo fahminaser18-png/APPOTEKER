@@ -35,6 +35,26 @@ describe("drug-name-aliases — Normalizer INN <-> USAN, Salt Stripping & Pemeca
       expect(stripPharmaceuticalSalts("Ferrous Sulfate")).toBe("ferrous sulfate");
       expect(stripPharmaceuticalSalts("Lithium Carbonate")).toBe("lithium carbonate");
     });
+
+    it("idempoten untuk pola <drug> <form/release> <salt> agar normalisasi ulang menghasilkan norm yang identik", () => {
+      const cases = [
+        "Metformin ER HCl",
+        "Diclofenac SR Sodium",
+        "Lidocaine Gel HCl",
+        "Ciprofloxacin IV Lactate",
+      ];
+
+      for (const raw of cases) {
+        const first = normalizeDrugIngredient(raw);
+        expect(first, raw).not.toBeNull();
+        const second = normalizeDrugIngredient(first!.norm);
+        expect(second, raw).not.toBeNull();
+        expect(second!.norm, raw).toBe(first!.norm);
+        expect(stripPharmaceuticalSalts(stripPharmaceuticalSalts(raw)), raw).toBe(
+          stripPharmaceuticalSalts(raw),
+        );
+      }
+    });
   });
 
   describe("normalizeDrugIngredient() — pemetaan INN Indonesia <-> USAN Drugs.com", () => {

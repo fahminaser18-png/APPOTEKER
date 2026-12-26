@@ -58,7 +58,7 @@ export function buildPendingContextualDrugs(
     drugNorm: ing.norm,
     displayName: ing.displayName,
     usanName: ing.usanName,
-    searchTerms: ing.searchTerms,
+    searchTerms: ing.searchTerms.slice(0, 12),
     sourceBrands: ing.sourceBrands,
   }));
 }

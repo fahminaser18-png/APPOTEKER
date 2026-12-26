@@ -127,6 +127,61 @@ function toSlugToken(input: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+const DRUGS_COM_SINGLE_DRUG_QUALIFIERS = new Set<string>([
+  "hcl",
+  "hydrochloride",
+  "sodium",
+  "potassium",
+  "calcium",
+  "magnesium",
+  "maleate",
+  "tartrate",
+  "citrate",
+  "sulfate",
+  "sulphate",
+  "phosphate",
+  "besylate",
+  "besilate",
+  "fumarate",
+  "succinate",
+  "mesylate",
+  "acetate",
+  "nitrate",
+  "bromide",
+  "chloride",
+  "oxide",
+  "oral",
+  "topical",
+  "ophthalmic",
+  "nasal",
+  "injection",
+  "intravenous",
+  "extended",
+  "release",
+  "er",
+  "xr",
+  "sr",
+  "cr",
+  "dr",
+  "tablets",
+  "capsules",
+  "cream",
+  "gel",
+  "ointment",
+  "suspension",
+  "solution",
+  "syrup",
+  "drops",
+  "inhalation",
+]);
+
+function redactSensitiveErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+    .replace(/\b((?:api_key|key)=)[^&\s]+/gi, "$1[REDACTED]");
+}
+
 function truncateCleanly(text: string, maxChars: number): string {
   const cleaned = normalizeWhitespace(text);
   if (cleaned.length <= maxChars) return cleaned;
@@ -168,9 +223,14 @@ export function isSpecificDrugsComContextualUrl(
   );
   if (candidateSlugs.has(slug)) return true;
 
-  const slugTokens = slug.split("-").filter(Boolean);
   for (const cand of candidateSlugs) {
-    if (slugTokens[0] === cand || slug.startsWith(`${cand}-`)) {
+    const prefix = `${cand}-`;
+    if (!slug.startsWith(prefix)) continue;
+    const trailingTokens = slug.slice(prefix.length).split("-").filter(Boolean);
+    if (
+      trailingTokens.length > 0 &&
+      trailingTokens.every((token) => DRUGS_COM_SINGLE_DRUG_QUALIFIERS.has(token))
+    ) {
       return true;
     }
   }
@@ -271,9 +331,8 @@ export async function searchTavilyDrugsComContextual(
 
     return items;
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[contextual-interaction-lazy-cache] Pass 1 Tavily Drugs.com gagal untuk ${drug.drugNorm} (${type}): ${message}`,
+      `[contextual-interaction-lazy-cache] Pass 1 Tavily Drugs.com gagal untuk ${drug.drugNorm} (${type}): ${redactSensitiveErrorMessage(error)}`,
     );
     return [];
   }
@@ -390,9 +449,8 @@ export async function extractOpenFdaContextualEvidence(
       },
     ];
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[contextual-interaction-lazy-cache] Pass 2 openFDA gagal untuk ${safe} (${type}): ${message}`,
+      `[contextual-interaction-lazy-cache] Pass 2 openFDA gagal untuk ${safe} (${type}): ${redactSensitiveErrorMessage(error)}`,
     );
     return [];
   }
@@ -455,6 +513,15 @@ export async function searchTavilySmpcContextual(
       const url = typeof raw.url === "string" ? raw.url.trim() : "";
       const parsed = parseSafeHttpUrl(url);
       if (!parsed) continue;
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+      if (
+        host !== "medicines.org.uk" &&
+        !host.endsWith(".medicines.org.uk") &&
+        host !== "ema.europa.eu" &&
+        !host.endsWith(".ema.europa.eu")
+      ) {
+        continue;
+      }
       const title = typeof raw.title === "string" ? normalizeWhitespace(raw.title) : "";
       const text =
         typeof raw.raw_content === "string" && raw.raw_content.trim().length > 100
@@ -472,7 +539,7 @@ export async function searchTavilySmpcContextual(
           sourceKind: "smpc",
           title: title || `${drug.displayName} — SmPC UK/EMA`,
           url,
-          domain: parsed.hostname.toLowerCase().replace(/^www\./, ""),
+          domain: host,
           isSpecificInteractionPage: false,
           excerpt: truncateCleanly(text, MAX_SMPC_CHARS),
         },
@@ -481,9 +548,8 @@ export async function searchTavilySmpcContextual(
 
     return [];
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[contextual-interaction-lazy-cache] Pass 2 Tavily SmPC gagal untuk ${drug.drugNorm} (${type}): ${message}`,
+      `[contextual-interaction-lazy-cache] Pass 2 Tavily SmPC gagal untuk ${drug.drugNorm} (${type}): ${redactSensitiveErrorMessage(error)}`,
     );
     return [];
   }
@@ -716,6 +782,9 @@ export async function resolveContextualDrugWithLazyCache(params: {
     if (isGeminiProviderAuthError(error)) {
       throw error;
     }
+    console.warn(
+      `[contextual-interaction-lazy-cache] Sintesis Gemini gagal untuk ${drug.drugNorm} (${type}): ${redactSensitiveErrorMessage(error)}`,
+    );
     return buildUnverifiedContextualOutcome(drug, type);
   }
 
@@ -808,7 +877,14 @@ export async function fetchCachedContextualBatch(
     .eq("interaction_type", type)
     .in("drug_norm", [...drugNorms]);
 
-  if (error || !Array.isArray(data)) return [];
+  if (error) {
+    console.warn(
+      "[contextual-interaction-lazy-cache] Gagal baca cache Supabase:",
+      error.message,
+    );
+    return [];
+  }
+  if (!Array.isArray(data)) return [];
   return data as CachedContextualInteractionRow[];
 }
 

@@ -52,7 +52,11 @@ function sanitizeErrorForLog(error: unknown): string {
     error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   return raw
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
-    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+    .replace(/\b((?:api_key|key)=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(
+      /(x-(?:goog-api|byok-gemini(?:-api)?|gemini-api)-key["']?\s*[:=]\s*["']?)[^\s,;'"}\]]+/gi,
+      "$1[REDACTED]",
+    );
 }
 
 /**

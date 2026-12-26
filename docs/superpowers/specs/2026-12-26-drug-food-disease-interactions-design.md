@@ -19,7 +19,7 @@
    - Jika Tab Obat–Obat 100% cache hit (`quotaConsumed: false`) **dan** Tab Makanan/Penyakit menemukan minimal 1 zat aktif belum ter-cache, server memanggil `resolveAiAccess({ featureKey: "interaction_check" })` **tepat 1 kali** lalu menerbitkan token sesi terbarui (`quotaConsumed: true`) agar tab berikutnya tidak terpotong lagi.
    - Pengguna BYOK tetap mengirim header HTTPS `x-gemini-api-key` tanpa penyimpanan di server (`AGENTS.md` §5.1).
 5. **Tampilan Konsisten & Aturan 3 Detik (`DESIGN.md`):**
-   - Semua hasil di Tab Obat–Makanan dan Obat–Penyakit ditampilkan sebagai **kartu dropdown tertutup secara default** (`defaultExpanded={false}`), diurutkan lintas seluruh obat berdasarkan keparahan: **Major → Moderate → Minor → Bukti Terbatas (`unknown`) → Belum Terverifikasi (`unverified`)**.
+   - Semua hasil di Tab Obat–Makanan dan Obat–Penyakit ditampilkan sebagai **kartu dropdown tertutup secara default** (`defaultExpanded={false}`), diurutkan lintas seluruh obat berdasarkan keparahan: **Major → Moderate → Minor → Belum Terverifikasi (`unverified`) → Bukti Terbatas (`unknown`)**.
    - Obat yang terbukti tidak memiliki interaksi makanan/penyakit dikelompokkan dalam bagian lipat di bawah (**`"Tidak Ditemukan Interaksi Makanan"`** / **`"Tidak Ditemukan Interaksi Penyakit"`**).
    - Saat loading memakai komponen bersama `ClinicalLoadingCard` + `ClinicalCardSkeleton` (zero teks teknis cache).
 
@@ -104,7 +104,7 @@ export interface ContextualInteractionEntry {
    - **SmPC UK/EMA Fallback (khusus bila openFDA juga kosong dan Tavily aktif, mis. obat non-AS seperti Cinnarizine/Flunarizine):** query terbatas `medicines.org.uk` / `ema.europa.eu` untuk section 4.3/4.4/4.5.
    - Jika seluruh sumber gagal diakses sementara (jaringan/timeout/Gemini error) → kembalikan `verificationStatus: "unverified"` (**tidak disimpan ke cache**, sehingga tombol Coba Verifikasi Ulang dapat dicoba lagi).
    - Jika sumber berhasil diakses tetapi tidak memuat bukti interaksi langsung → kembalikan `overall_status: "unknown"`, `entries: []` (disimpan ke cache sebagai **Bukti Terbatas**).
-3. **Sintesis Gemini (`temperature: 0`, `runGeminiProfileWithFallback("interaction")`, Zod strict):**
+3. **Sintesis Gemini (`temperature: 0`, `runGeminiProfileWithFallback("reasoning")`, Zod strict):**
    - Memecah semua interaksi bermakna pada halaman bukti menjadi array `entries` berbahasa Indonesia profesional untuk apoteker, mempertahankan angka/rentang/jeda jam secara persis, dan tidak menulis URL apa pun di output JSON.
    - `reference_links` disusun 100% di server dari URL bukti yang lolos gate.
 

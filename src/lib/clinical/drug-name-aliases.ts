@@ -1291,71 +1291,89 @@ function cleanDosageAndForm(raw: string): string {
   return tokens.join(" ").trim();
 }
 
+const MAX_SALT_NORMALIZATION_ITERATIONS = 5;
+
 /**
  * Membersihkan bentuk garam farmasi organik (hydrochloride, sodium, maleate,
  * besylate, tartrate, fumarate, potassium, calcium, mesylate, hidrat, dll.)
  * sambil menjaga keutuhan garam anorganik (Sodium Chloride, Calcium Carbonate, dll.).
  */
 export function stripPharmaceuticalSalts(raw: string): string {
-  const base = cleanDosageAndForm(raw);
-  if (!base) return "";
+  let current = raw;
 
-  const protectedMatch = PROTECTED_INORGANIC_MAP[base];
-  if (protectedMatch) {
-    return protectedMatch;
-  }
+  // Iterasi hingga titik tetap agar pola seperti "<drug> <form/release> <salt>"
+  // bersifat idempoten pada pemanggilan ulang (mis. "Metformin ER HCl" -> "metformin").
+  for (let i = 0; i < MAX_SALT_NORMALIZATION_ITERATIONS; i++) {
+    const prev = current;
+    const base = cleanDosageAndForm(current);
+    if (!base) return "";
 
-  let current = base;
+    const protectedBase = PROTECTED_INORGANIC_MAP[base];
+    if (protectedBase) {
+      return protectedBase;
+    }
 
-  // 1. Bersihkan sufiks garam multi-kata
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const suffix of MULTI_WORD_SALT_SUFFIXES) {
-      if (current.endsWith(` ${suffix}`)) {
-        const candidate = current.slice(0, -(suffix.length + 1)).trim();
-        if (candidate.length >= 2) {
-          current = candidate;
-          changed = true;
-          break;
+    current = base;
+
+    // 1. Bersihkan sufiks garam multi-kata
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const suffix of MULTI_WORD_SALT_SUFFIXES) {
+        if (current.endsWith(` ${suffix}`)) {
+          const candidate = current.slice(0, -(suffix.length + 1)).trim();
+          if (candidate.length >= 2) {
+            current = candidate;
+            changed = true;
+            break;
+          }
         }
       }
     }
-  }
 
-  // 2. Bersihkan sufiks garam tunggal dari belakang
-  const tokens = current.split(/\s+/).filter(Boolean);
-  while (tokens.length > 1) {
-    const last = tokens[tokens.length - 1];
-    if (SINGLE_WORD_SALT_SUFFIXES.has(last)) {
-      const candidate = tokens.slice(0, -1).join(" ");
-      if (PROTECTED_INORGANIC_MAP[current]) {
-        return PROTECTED_INORGANIC_MAP[current];
+    // 2. Bersihkan sufiks garam tunggal dari belakang
+    const tokens = current.split(/\s+/).filter(Boolean);
+    while (tokens.length > 1) {
+      const last = tokens[tokens.length - 1];
+      if (SINGLE_WORD_SALT_SUFFIXES.has(last)) {
+        const candidate = tokens.slice(0, -1).join(" ");
+        if (PROTECTED_INORGANIC_MAP[current]) {
+          return PROTECTED_INORGANIC_MAP[current];
+        }
+        if (candidate.length >= 2) {
+          tokens.pop();
+          current = candidate;
+          continue;
+        }
       }
-      if (candidate.length >= 2) {
-        tokens.pop();
-        current = candidate;
-        continue;
+      break;
+    }
+
+    // 3. Bersihkan prefiks kation gaya Indonesia/Inggris (mis. "Natrium Diklofenak", "Kalium Diklofenak")
+    // HANYA bila bukan garam anorganik terlindungi dan masih tersisa zat aktif valid.
+    if (tokens.length > 1 && SALT_PREFIXES.has(tokens[0])) {
+      const fullNow = tokens.join(" ");
+      if (!PROTECTED_INORGANIC_MAP[fullNow]) {
+        const rest = tokens.slice(1).join(" ");
+        if (rest.length >= 3 && !SINGLE_WORD_SALT_SUFFIXES.has(rest)) {
+          tokens.shift();
+          current = rest;
+        }
       }
     }
-    break;
-  }
 
-  // 3. Bersihkan prefiks kation gaya Indonesia/Inggris (mis. "Natrium Diklofenak", "Kalium Diklofenak")
-  // HANYA bila bukan garam anorganik terlindungi dan masih tersisa zat aktif valid.
-  if (tokens.length > 1 && SALT_PREFIXES.has(tokens[0])) {
-    const fullNow = tokens.join(" ");
-    if (!PROTECTED_INORGANIC_MAP[fullNow]) {
-      const rest = tokens.slice(1).join(" ");
-      if (rest.length >= 3 && !SINGLE_WORD_SALT_SUFFIXES.has(rest)) {
-        tokens.shift();
-        current = rest;
-      }
+    current = normalizeWhitespace(current);
+    const protectedCurrent = PROTECTED_INORGANIC_MAP[current];
+    if (protectedCurrent) {
+      return protectedCurrent;
+    }
+
+    if (current === prev) {
+      break;
     }
   }
 
-  const finalText = normalizeWhitespace(current);
-  return PROTECTED_INORGANIC_MAP[finalText] ?? finalText;
+  return PROTECTED_INORGANIC_MAP[current] ?? current;
 }
 
 function toNormalizedFromEntry(entry: AliasEntry): NormalizedDrugIngredient {
