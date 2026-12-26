@@ -1061,6 +1061,11 @@ export function InteractionSessionProvider({
       }
 
       abortContextualTab(type);
+      updateContextualTabState(type, (prev) =>
+        prev.retryingDrugNorm === null
+          ? prev
+          : { ...prev, retryingDrugNorm: null },
+      );
       const controller = new AbortController();
       controllerRef.current = controller;
 

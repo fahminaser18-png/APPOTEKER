@@ -2768,6 +2768,7 @@ describe("ContextualInteractionCard rendering (collapsed default & expanded deta
       drugResults: [existingOutcome],
       pendingDrugs: [pendingDrug],
       batchWasStopped: true,
+      retryingDrugNorm: "captopril",
       accessNotice: { type: "error", message: "Terputus" },
     };
 
@@ -2825,6 +2826,7 @@ describe("ContextualInteractionCard rendering (collapsed default & expanded deta
     expect(state.status).toBe("ready");
     expect(state.pendingDrugs).toHaveLength(0);
     expect(state.batchWasStopped).toBe(false);
+    expect(state.retryingDrugNorm).toBeNull();
     expect(state.drugResults.map((d) => d.drugNorm)).toEqual([
       "acetaminophen",
       "captopril",
@@ -2917,13 +2919,16 @@ describe("ContextualInteractionCard rendering (collapsed default & expanded deta
     expect(html).toContain('data-disease-byok-restored="false"');
   });
 
-  it("preserves prior session token when a re-check is not yet replaced and surfaces session-expired error on tab load without token", async () => {
+  it("surfaces explicit session-expired error and clears retryingDrugNorm when contextual tab loads without a session token", async () => {
     const coordinator: ContextualSessionCoordinator = {
       activeSessionToken: null,
       sessionEpoch: 1,
       inFlightInitialTokenPromise: null,
     };
-    let state = createInitialContextualTabState();
+    let state: ContextualTabSessionState = {
+      ...createInitialContextualTabState(),
+      retryingDrugNorm: "captopril",
+    };
 
     await executeContextualTabLoad({
       type: "disease",
@@ -2945,6 +2950,7 @@ describe("ContextualInteractionCard rendering (collapsed default & expanded deta
     });
 
     expect(state.status).toBe("error");
+    expect(state.retryingDrugNorm).toBeNull();
     expect(state.accessNotice?.type).toBe("error");
     if (state.accessNotice?.type === "error") {
       expect(state.accessNotice.message).toContain(

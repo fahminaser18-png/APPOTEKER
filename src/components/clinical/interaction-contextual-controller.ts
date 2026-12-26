@@ -129,6 +129,7 @@ function handleContextualLoopFailure(params: {
       batchWasStopped: false,
       accessNotice: null,
       byokMaskedAtError: null,
+      retryingDrugNorm: null,
     }));
   } else if (loopOutcome.status === "aborted") {
     updateState((prev) => ({
@@ -239,6 +240,7 @@ export async function executeContextualTabLoad(
         message: CONTEXTUAL_SESSION_EXPIRED_MESSAGE,
       },
       byokMaskedAtError: null,
+      retryingDrugNorm: null,
     }));
     return;
   }
@@ -266,6 +268,7 @@ export async function executeContextualTabLoad(
           message: CONTEXTUAL_SESSION_EXPIRED_MESSAGE,
         },
         byokMaskedAtError: null,
+        retryingDrugNorm: null,
       }));
       return;
     }
@@ -279,6 +282,7 @@ export async function executeContextualTabLoad(
       batchWasStopped: false,
       accessNotice: null,
       byokMaskedAtError: null,
+      retryingDrugNorm: null,
     }));
 
     const loopOutcome = await runProgressiveContextualBatchLoop({
@@ -359,6 +363,7 @@ export async function executeContextualTabLoad(
         message: CONTEXTUAL_SESSION_EXPIRED_MESSAGE,
       },
       byokMaskedAtError: null,
+      retryingDrugNorm: null,
     }));
     return;
   }
